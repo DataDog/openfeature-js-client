@@ -1,4 +1,5 @@
 import { display } from '@datadog/browser-core'
+import type { EvaluationDiagnostics } from '@datadog/flagging-core'
 import {
   type AssignmentCache,
   acknowledgesExperimentationOptOut,
@@ -18,9 +19,23 @@ import type {
   ProviderMetadata,
   ResolutionDetails,
 } from '@openfeature/web-sdk'
-import { ErrorCode, GeneralError, InvalidContextError, ProviderEvents, ProviderStatus } from '@openfeature/web-sdk'
+import {
+  ErrorCode,
+  GeneralError,
+  InvalidContextError,
+  ProviderEvents,
+  ProviderStatus,
+  StandardResolutionReasons,
+} from '@openfeature/web-sdk'
 import { hasIndexedDB } from '../cache/helpers'
 import { IndexedDBFlagsCache } from '../cache/indexeddb-flags-cache'
+import {
+  bindDebugSignal,
+  configurationDebugFields,
+  configurationSummaryFields,
+  debugForSignal,
+  registerDebugLogger,
+} from '../debug'
 import {
   ASSIGNMENT_AUTHORIZATION_FAILED,
   extractAssignmentToken,
@@ -32,6 +47,8 @@ import {
   validateAndBuildFlaggingConfiguration,
 } from '../domain/configuration'
 import { createRequestDiagnostics, type FetchTrigger } from '../transport/requestDiagnostics'
+import { cloneSigningContext } from '../transport/responseSigning/context'
+import { ResponseVerificationError } from '../transport/responseSigning/verification'
 import { toProviderErrorEvent } from './error-event'
 import {
   bindEvaluationTelemetryResult,
@@ -87,6 +104,8 @@ export class DatadogProvider extends DatadogProviderBase {
   private flagEvaluationTransport?: FlagEvaluationTransport
   private lifecycleTelemetry?: ReturnType<typeof createLifecycleTelemetry>
   private initializationStarted = false
+  private verificationError: ResponseVerificationError | undefined
+  private proofExpirySignaled = false
 
   // TODO: Migrate this manual context plumbing to a provider `before` hook once
   // @openfeature/web-sdk supports returned EvaluationContext values for web hooks.
@@ -109,6 +128,8 @@ export class DatadogProvider extends DatadogProviderBase {
   // Retain this boundary across failures/close while the old assignments remain.
   private assignmentSubjectIsolationRequired = false
   private flagsConfiguration: FlagsConfiguration | undefined
+  // Separate from observation/bootstrap/persistence: only this provider can establish verification.
+  private verifiedConfiguration: FlagsConfiguration | undefined
   private flagsCache: IndexedDBFlagsCache | undefined
 
   private exposureCache: AssignmentCache | undefined
@@ -134,13 +155,14 @@ export class DatadogProvider extends DatadogProviderBase {
   private contextUpdateAbortController: AbortController = new AbortController()
 
   constructor(options: FlaggingInitConfiguration) {
-    super()
-    this.experimentationOptOutMode = getExperimentationOptOutMode(options)
+    super(options)
+    registerDebugLogger(this.metadata, this.debug)
+    this.experimentationOptOutMode = getExperimentationOptOutMode(options, this.debug)
     this.requestDiagnostics = createRequestDiagnostics()
-    this.configuration = validateAndBuildFlaggingConfiguration(options)
+    this.configuration = validateAndBuildFlaggingConfiguration(options, this.debug)
     const getTrackingContext = () => this.effectiveTrackingContext()
     this.telemetryPolicy = createEvaluationTelemetryPolicy(this.metadata, options, getTrackingContext)
-    registerDatadogProvider(this.metadata)
+    registerDatadogProvider(this.metadata, options.recordExposures !== false)
 
     this.isRumIntegrationEnabled = options.enableRumFeatureFlagTracking ?? true
     this.tracking = createProviderTracking({
@@ -150,19 +172,56 @@ export class DatadogProvider extends DatadogProviderBase {
       getTransport: () => this.flagEvaluationTransport,
       getTrackingContext,
       telemetryPolicy: this.telemetryPolicy,
+      debug: this.debug,
     })
     this.hooks = this.tracking.hooks
     this.exposureCache = this.tracking.exposureCache
 
-    if (hasIndexedDB()) {
+    if (hasIndexedDB() && this.configuration?.responseSigning?.mode !== 'required') {
       this.flagsCache = new IndexedDBFlagsCache(
         options.clientToken,
-        canonicalizeFlagSelection(options.flagSelection).selection
+        canonicalizeFlagSelection(options.flagSelection).selection,
+        this.configuration?.responseSigning?.cacheNamespace,
+        this.debug
       )
     }
 
-    this.flagsConfiguration = options.initialFlagsConfiguration
+    this.flagsConfiguration =
+      this.configuration?.responseSigning?.mode === 'required' ? undefined : options.initialFlagsConfiguration
+    this.configurationSource = this.flagsConfiguration ? 'initial_configuration' : 'none'
     this.status = ProviderStatus.NOT_READY
+    this.debug.event('cache.configured', () => ({
+      cache: 'assignments',
+      backend: this.flagsCache ? 'indexeddb' : 'memory',
+      initialConfiguration: options.initialFlagsConfiguration,
+      initialConfigurationAccepted: !!this.flagsConfiguration,
+      signingMode: this.configuration?.responseSigning?.mode ?? 'off',
+      persistence:
+        this.configuration?.responseSigning?.mode === 'required'
+          ? 'stored_assignments_are_not_verified_proofs'
+          : 'context_matched',
+    }))
+  }
+
+  private contextRevision = 0
+  private configurationRevision = 0
+  private configurationSource = 'none'
+  private closed = false
+
+  protected debugEvaluationFields(): Record<string, unknown> {
+    return {
+      ...configurationSummaryFields(this.flagsConfiguration),
+      expirationPolicy:
+        this.configuration?.responseSigning?.mode === 'required' ? 'verified_proof_expiry' : 'no_sdk_ttl',
+      signingMode: this.configuration?.responseSigning?.mode ?? 'off',
+      contextRevision: this.contextRevision,
+      configurationRevision: this.configurationRevision,
+      source: this.configurationSource,
+      state: this.status,
+      effectiveContext: this.evaluationContext,
+      pendingContext: this.requestedEvaluationContext,
+      closed: this.closed,
+    }
   }
 
   async initialize(context: EvaluationContext = {}): Promise<void> {
@@ -178,16 +237,22 @@ export class DatadogProvider extends DatadogProviderBase {
       }
     }
     const telemetry = this.lifecycleTelemetry
+    this.closed = false
+    this.debug.event('init.started', () => ({ context, state: this.status }))
     this.exposureCacheReady = this.tracking.initialize()
     try {
-      return await this.setContext(context, 'initialization')
+      await this.setContext(context, 'initialization')
+      this.debug.event('init.completed', () => this.debugEvaluationFields())
     } catch (error) {
       telemetry?.settle('failed')
+      this.debug.event('init.failed', () => ({ error, ...this.debugEvaluationFields() }))
       throw error
     }
   }
 
   async onClose(): Promise<void> {
+    this.closed = true
+    this.debug.event('shutdown.started', () => ({ state: this.status, contextRevision: this.contextRevision }))
     try {
       this.lifecycleTelemetry?.stop()
     } catch {
@@ -205,6 +270,13 @@ export class DatadogProvider extends DatadogProviderBase {
       this.initializationStarted = false
     }
     this.status = ProviderStatus.NOT_READY
+    this.debug.event('shutdown.completed', () => ({
+      state: this.status,
+      assignmentsRetained: true,
+      persistentCacheRetained: true,
+      request: 'aborted',
+      transportDrain: 'best_effort',
+    }))
   }
 
   public onContextChange(_oldContext: EvaluationContext, context: EvaluationContext): Promise<void> {
@@ -212,16 +284,31 @@ export class DatadogProvider extends DatadogProviderBase {
   }
 
   private setContext(context: EvaluationContext, trigger: FetchTrigger = 'context_change'): Promise<void> {
+    const revision = ++this.contextRevision
+    const debug = this.debug.child({ contextRevision: revision, requestId: revision })
     const { context: targetingContext, assignmentToken: suppliedToken } = extractAssignmentToken(context)
     const assignmentToken = normalizeAssignmentToken(suppliedToken)
     const effectiveContext = this.isRumIntegrationEnabled
-      ? enrichEvaluationContextWithRumUser(targetingContext)
+      ? enrichEvaluationContextWithRumUser(targetingContext, debug)
       : targetingContext
     // RUM user attributes must never supply or restore an assignment credential.
-    const { context: evaluationContext } = extractAssignmentToken(effectiveContext)
+    const { context: sanitizedContext } = extractAssignmentToken(effectiveContext)
+    const evaluationContext: EvaluationContext = this.configuration?.responseSigning
+      ? cloneSigningContext(sanitizedContext)
+      : sanitizedContext
+    debug.event('context.accepted', () => ({
+      rawContext: targetingContext,
+      effectiveContext,
+      previousRequestedContext: this.requestedEvaluationContext,
+      assignmentContext: this.evaluationContext,
+      trigger,
+      closed: this.closed,
+      targetingKeyPresent: !!evaluationContext.targetingKey,
+    }))
     // Apply telemetry admission before the ordinary assignment refresh completes.
     this.telemetryPolicy.setContext(evaluationContext)
     this.requestedEvaluationContext = evaluationContext
+    this.verificationError = undefined
     // Missing/unusable tokens preserve ordinary no-token behavior, but must not
     // remove a boundary already established by a request or server rejection.
     this.assignmentSubjectIsolationRequired ||= assignmentToken !== undefined
@@ -229,6 +316,7 @@ export class DatadogProvider extends DatadogProviderBase {
     if (this.status === ProviderStatus.NOT_READY) {
       // we're initializing, no status changes necessary
     } else {
+      debug.event('provider.state_changed', () => ({ previousState: this.status, state: ProviderStatus.RECONCILING }))
       this.status = ProviderStatus.RECONCILING
       this.events.emit(ProviderEvents.Reconciling)
     }
@@ -241,6 +329,18 @@ export class DatadogProvider extends DatadogProviderBase {
 
     const signal = this.contextUpdateAbortController.signal
     this.requestDiagnostics.accept(signal, trigger)
+    bindDebugSignal(signal, debug)
+    if (debug.enabled)
+      signal.addEventListener(
+        'abort',
+        () =>
+          debug.event('fetch.cancelled', () => ({
+            reason: signal.reason,
+            action: 'abort_signal',
+            customTransportMayContinue: true,
+          })),
+        { once: true }
+      )
 
     // Important: OF SDK awaits for all onContextChange calls to exit
     // before marking the provider as ready. Make sure to respect
@@ -252,12 +352,19 @@ export class DatadogProvider extends DatadogProviderBase {
         this.maybeClearExposureCache(result.config, { signal }).then(
           () => result,
           // Ignore exposure cache errors. They should not prevent us from using the latest configuration.
-          () => result
+          (error) => {
+            debug.event('cache.reset_failed', () => ({ cache: 'exposures', error, action: 'use_configuration' }))
+            return result
+          }
         )
       )
       .then(
-        ({ config, fromCache }) => {
+        ({ config, fromCache, source }) => {
           if (signal.aborted) {
+            debug.event('configuration.discarded', () => ({
+              reason: this.closed ? 'closed' : 'superseded',
+              currentRevision: this.contextRevision,
+            }))
             // Follow the newer update, or the settled promise installed by onClose.
             return this.latestContextUpdate
           }
@@ -267,16 +374,56 @@ export class DatadogProvider extends DatadogProviderBase {
           // single microtask (i.e., without any await/promise
           // scheduling).
 
+          if (
+            this.configuration?.responseSigning?.mode === 'required' &&
+            !this.configuration.responseSigning.isVerified(config, evaluationContext)
+          ) {
+            debug.event('configuration.rejected', () => ({
+              reason: 'expired_proof',
+              stage: 'installation',
+              action: 'retain_previous_configuration',
+            }))
+            debug.event('provider.state_changed', () => ({
+              previousState: this.status,
+              state: ProviderStatus.ERROR,
+              reason: 'expired_proof',
+            }))
+            this.status = ProviderStatus.ERROR
+            const error = new ResponseVerificationError('expired-proof')
+            this.verificationError = error
+            this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
+            throw error
+          }
+          const recoveredFromExpiry = this.proofExpirySignaled
+          this.proofExpirySignaled = false
+          this.configurationRevision++
+          this.configurationSource = source
           this.flagsConfiguration = config
+          if (this.configuration?.responseSigning?.isVerified(config, evaluationContext))
+            this.verifiedConfiguration = config
           this.assignmentSubjectIsolationRequired = false
           // Same-subject fallback can have older attributes. Keep its original
           // context for evaluation and telemetry; do not relabel or re-cache it.
           this.evaluationContext = fromCache ? (config.precomputed?.context ?? evaluationContext) : evaluationContext
+          const previousState = this.status
           this.status = fromCache ? ProviderStatus.STALE : ProviderStatus.READY
+          debug.event('configuration.installed', () => ({
+            ...configurationDebugFields(config),
+            source,
+            configurationRevision: this.configurationRevision,
+            fromCache,
+          }))
+          debug.event('provider.state_changed', () => ({
+            previousState,
+            state: this.status,
+            source,
+            configurationRevision: this.configurationRevision,
+          }))
           // Report fallback errors only after the update survives cache reconciliation.
           if (fromCache) this.lifecycleTelemetry?.providerError()
           this.lifecycleTelemetry?.settle(config.precomputed ? (fromCache ? 'cached_fallback' : 'ready') : 'failed')
           this.events.emit(ProviderEvents.ConfigurationChanged)
+          if (recoveredFromExpiry && !fromCache) this.events.emit(ProviderEvents.Ready)
 
           if (this.status === ProviderStatus.STALE) {
             // HACK: returning from onContextChange causes the OF SDK
@@ -293,12 +440,27 @@ export class DatadogProvider extends DatadogProviderBase {
         },
         (error) => {
           if (signal.aborted) {
+            debug.event('configuration.discarded', () => ({
+              reason: this.closed ? 'closed' : 'superseded',
+              currentRevision: this.contextRevision,
+            }))
             // Follow the newer update, or the settled promise installed by onClose.
             return this.latestContextUpdate
           } else {
             // Otherwise, this is a legitimate error
+            this.verificationError = error instanceof ResponseVerificationError ? error : undefined
             this.assignmentSubjectIsolationRequired ||=
               error instanceof GeneralError && error.message === ASSIGNMENT_AUTHORIZATION_FAILED
+            debug.event('configuration.failed', () => ({
+              error,
+              action: 'retain_previous_configuration',
+              ...this.debugEvaluationFields(),
+            }))
+            debug.event('provider.state_changed', () => ({
+              previousState: this.status,
+              state: ProviderStatus.ERROR,
+              error,
+            }))
             this.status = ProviderStatus.ERROR
             this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
             throw error
@@ -317,44 +479,97 @@ export class DatadogProvider extends DatadogProviderBase {
   private async retrieveFlagsConfiguration(
     context: EvaluationContext,
     { signal, assignmentToken }: { signal: AbortSignal; assignmentToken?: unknown }
-  ): Promise<{ config: FlagsConfiguration; fromCache: boolean }> {
+  ): Promise<{ config: FlagsConfiguration; fromCache: boolean; source: string }> {
     if (!this.configuration) {
       throw new Error('Invalid configuration')
     }
+    const debug = debugForSignal(signal)
     const optedOut = experimentationOptOutPolicy(context, this.experimentationOptOutMode)
     if (optedOut === undefined) throw new InvalidContextError(INVALID_EXPERIMENTATION_OPT_OUT)
+    const signing = this.configuration.responseSigning
     let allowSameSubject = this.assignmentSubjectIsolationRequired
     const canUse = (config: FlagsConfiguration | undefined) =>
-      this.canUseConfiguration(config, context, allowSameSubject)
+      this.canUseConfiguration(config, context, allowSameSubject) &&
+      (signing?.mode !== 'required' || signing.isVerified(config, context))
     const retainedConfig = this.flagsConfiguration
 
-    // Prefer current config over cache if it matches the requested context
-    const cachedConfigPromise = canUse(retainedConfig)
-      ? Promise.resolve(retainedConfig)
-      : this.flagsCache?.get(context, optedOut)
+    const memorySource = this.configurationSource === 'initial_configuration' ? 'initial_configuration' : 'memory'
+    // Prefer verified memory, then current config, before persistent cache.
+    const verifiedMemoryEligible =
+      signing?.isVerified(this.verifiedConfiguration, context) && canUse(this.verifiedConfiguration)
+    const memoryEligible = !verifiedMemoryEligible && canUse(retainedConfig)
+    const cachedConfigPromise = verifiedMemoryEligible
+      ? Promise.resolve(this.verifiedConfiguration)
+      : memoryEligible
+        ? Promise.resolve(retainedConfig)
+        : this.flagsCache?.get(context, optedOut, ...(debug.enabled ? ([debug] as const) : ([] as const)))
+    debug.event('cache.eligibility', () => ({
+      requestedContext: context,
+      ...configurationDebugFields(retainedConfig),
+      eligible: memoryEligible,
+      verifiedMemoryEligible,
+      optedOut,
+      signingMode: signing?.mode ?? 'off',
+    }))
 
     try {
       const config = await this.configuration.fetchFlagsConfiguration(context, { signal, assignmentToken })
       signal.throwIfAborted()
+      if (signing?.mode === 'required' && !signing.isVerified(config, context))
+        throw new ResponseVerificationError('expired-proof')
       if (config.precomputed) {
         this.lifecycleTelemetry?.configurationReceived()
       } else if (config.precomputedError) {
         this.lifecycleTelemetry?.providerError()
       }
-      this.flagsCache?.set(config, context, optedOut)
-      return { config, fromCache: false }
+      this.flagsCache?.set(config, context, optedOut, signal, ...(debug.enabled ? ([debug] as const) : ([] as const)))
+      return { config, fromCache: false, source: 'network' }
     } catch (err) {
       if (!signal.aborted && err instanceof GeneralError && err.message === ASSIGNMENT_AUTHORIZATION_FAILED) {
         display.warn(`Assignment download failed: ${ASSIGNMENT_AUTHORIZATION_FAILED}`)
         allowSameSubject = true
       }
+      debug.event('configuration.refresh_failed', () => ({
+        error: err,
+        action: 'check_eligible_fallback',
+        sameSubjectRequired: allowSameSubject,
+        signingMode: signing?.mode ?? 'off',
+      }))
       // Try to recover with current/cached config
       try {
-        const config = await waitWithAbort(signal, canUse(retainedConfig) ? retainedConfig : cachedConfigPromise)
+        const fallback =
+          signing?.isVerified(this.verifiedConfiguration, context) && canUse(this.verifiedConfiguration)
+            ? this.verifiedConfiguration
+            : canUse(retainedConfig)
+              ? retainedConfig
+              : cachedConfigPromise
+        const config = await waitWithAbort(signal, fallback)
         if (config && canUse(config)) {
-          return { config, fromCache: true }
+          debug.event('cache.fallback', () => ({
+            error: err,
+            requestedContext: context,
+            ...configurationDebugFields(config),
+            source:
+              config === this.verifiedConfiguration
+                ? 'verified_memory'
+                : config === retainedConfig
+                  ? memorySource
+                  : 'indexeddb',
+          }))
+          return {
+            config,
+            fromCache: true,
+            source:
+              config === this.verifiedConfiguration
+                ? 'verified_memory'
+                : config === retainedConfig
+                  ? memorySource
+                  : 'indexeddb',
+          }
         }
-      } catch (err) {}
+      } catch (cacheError) {
+        debug.event('cache.fallback_failed', () => ({ cacheError }))
+      }
 
       if (!signal.aborted) this.lifecycleTelemetry?.providerError()
       throw err
@@ -396,6 +611,12 @@ export class DatadogProvider extends DatadogProviderBase {
     const prevCreatedAt = this.flagsConfiguration?.precomputed?.response.data.attributes.createdAt
     const newCreatedAt = newFlagsConfiguration.precomputed?.response.data.attributes.createdAt
     if (prevCreatedAt !== undefined && prevCreatedAt !== newCreatedAt) {
+      this.debug.event('cache.reset', () => ({
+        cache: 'exposures',
+        reason: 'configuration_timestamp_changed',
+        prevCreatedAt,
+        newCreatedAt,
+      }))
       await waitWithAbort(signal, this.exposureCache?.clear())
     }
   }
@@ -405,13 +626,19 @@ export class DatadogProvider extends DatadogProviderBase {
     flagKey: string,
     defaultValue: FlagTypeToValue<T>,
     _context: EvaluationContext,
-    _logger: Logger
+    _logger: Logger,
+    diagnostics?: EvaluationDiagnostics
   ): ResolutionDetails<FlagTypeToValue<T>> {
     if (
       this.assignmentSubjectIsolationRequired &&
       experimentationOptOutPolicy(this.requestedEvaluationContext, this.experimentationOptOutMode) !== undefined &&
       !this.canUseConfiguration(this.flagsConfiguration, this.requestedEvaluationContext, true)
     ) {
+      this.debug.event('authorization.isolation', () => ({
+        flagKey,
+        reason: 'assignments_do_not_match_requested_subject',
+        action: 'runtime_default',
+      }))
       return bindEvaluationTelemetryResult(
         { value: defaultValue, reason: 'ERROR', errorCode: ErrorCode.GENERAL },
         this.telemetryPolicy,
@@ -420,15 +647,47 @@ export class DatadogProvider extends DatadogProviderBase {
     }
     const optOutEnabled = this.experimentationOptOutMode !== ExperimentationOptOutMode.Disabled
     const context = optOutEnabled ? this.requestedEvaluationContext : (this.evaluationContext ?? {})
-    const result = evaluatePrecomputedConfiguration(
-      this.flagsConfiguration,
-      type,
-      flagKey,
-      defaultValue,
-      context,
-      this.experimentationOptOutMode,
-      _logger
-    )
+    const signing = this.configuration?.responseSigning
+    const unverified =
+      signing?.mode === 'required' && !signing.isVerified(this.flagsConfiguration, this.requestedEvaluationContext)
+    const expired = unverified && signing.isExpired(this.flagsConfiguration, this.requestedEvaluationContext)
+    const expiryMessage = 'The verified flag configuration proof has expired'
+    if (
+      expired &&
+      !this.proofExpirySignaled &&
+      (this.status === ProviderStatus.READY || this.status === ProviderStatus.STALE)
+    ) {
+      this.proofExpirySignaled = true
+      this.debug.event('signing.expired', () => ({
+        configurationRevision: this.configurationRevision,
+        action: 'runtime_default_until_verified_refresh',
+      }))
+      this.debug.event('provider.state_changed', () => ({
+        previousState: this.status,
+        state: ProviderStatus.ERROR,
+        reason: 'expired_proof',
+      }))
+      this.status = ProviderStatus.ERROR
+      this.events.emit(ProviderEvents.Error, toProviderErrorEvent(new GeneralError(expiryMessage)))
+    }
+    const verificationMessage = expired ? expiryMessage : unverified ? this.verificationError?.message : undefined
+    const result: ResolutionDetails<FlagTypeToValue<T>> = verificationMessage
+      ? {
+          value: defaultValue,
+          reason: StandardResolutionReasons.ERROR,
+          errorCode: ErrorCode.GENERAL,
+          errorMessage: verificationMessage,
+        }
+      : evaluatePrecomputedConfiguration(
+          unverified ? undefined : this.flagsConfiguration,
+          type,
+          flagKey,
+          defaultValue,
+          context,
+          this.experimentationOptOutMode,
+          _logger,
+          diagnostics
+        )
     // A well-formed context is waiting for usable assignments, not invalid.
     const awaitingAssignments =
       optOutEnabled &&
@@ -444,13 +703,14 @@ export class DatadogProvider extends DatadogProviderBase {
     // Prepare the exposure decision before the SDK freezes the metadata for
     // hooks: the one verdict shared by the Datadog path and the customer hook.
     stampExposureCacheVerdict({ ...boundResult, flagKey }, this.effectiveTrackingContext(), this.exposureCache)
-    // Bind the evaluated context (for example the RUM-enriched subject) to
-    // successful results so customer hooks read the same identity the exposure
-    // event reports. Error results without metadata keep their existing shape.
+    // Bind the effective context (for example the RUM-enriched subject) to
+    // metadata-bearing results so tracking keeps the requested identity before
+    // the first configuration is accepted and the accepted identity during refresh.
+    // Error results without metadata keep their existing shape.
     return bindEvaluationTelemetryResult(
       boundResult,
       this.telemetryPolicy,
-      optOutEnabled || boundResult.flagMetadata !== undefined ? context : undefined
+      optOutEnabled || boundResult.flagMetadata !== undefined ? this.effectiveTrackingContext() : undefined
     )
   }
 }

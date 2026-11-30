@@ -1,4 +1,9 @@
-import type { AssignmentCache, FlagsConfiguration, FlagTypeToValue } from '@datadog/flagging-core'
+import type {
+  AssignmentCache,
+  EvaluationDiagnostics,
+  FlagsConfiguration,
+  FlagTypeToValue,
+} from '@datadog/flagging-core'
 import {
   completeExposureDecision,
   evaluate,
@@ -16,8 +21,16 @@ import type {
   ResolutionDetails,
 } from '@openfeature/web-sdk'
 import { InvalidContextError, ParseError, ProviderEvents, ProviderNotReadyError } from '@openfeature/web-sdk'
+import {
+  configurationDebugFields,
+  configurationSummaryFields,
+  type DebugConfiguration,
+  debugOptions,
+  evaluationDebug,
+  registerDebugLogger,
+} from '../debug'
 import { extractAssignmentToken } from '../domain/assignment-token'
-import type { EvaluationTelemetryOptOutConfiguration } from '../domain/configuration'
+import type { EvaluationTelemetryOptOutConfiguration, ProviderRecordingConfiguration } from '../domain/configuration'
 import { withCoreConfigurationId } from './core-provider-metadata'
 import { toProviderErrorEvent } from './error-event'
 import {
@@ -32,15 +45,21 @@ import {
 } from './experimentation-opt-out'
 import { registerDatadogProvider, supportsExposureAdmission } from './exposure-scope'
 import { stampExposureCacheVerdict } from './exposures'
+import { getPrecomputedDependencyEvaluations } from './precomputed-dependencies'
 import { DatadogProviderBase } from './provider-base'
 
 export interface DatadogCoreProviderConfiguration
-  extends EvaluationTelemetryOptOutConfiguration, ExperimentationOptOutConfiguration {
+  extends
+    ProviderRecordingConfiguration,
+    EvaluationTelemetryOptOutConfiguration,
+    ExperimentationOptOutConfiguration,
+    DebugConfiguration {
   /**
    * Exposure cache shared with a tracking controller
    * (`createDatadogExposureLoggingHook().exposureCache`). Enables the exposure
    * deduplication verdict in flag metadata, used by the public `ExposureHook`.
-   * Without it, evaluations carry no exposure verdict.
+   * Without it, evaluations carry no exposure verdict. Ignored when
+   * `recordExposures` is false.
    */
   exposureCache?: AssignmentCache
 }
@@ -52,7 +71,11 @@ export class DatadogCoreProvider extends DatadogProviderBase {
   readonly hooks: Hook[] = [
     {
       finally: (context, details) => {
-        if (supportsExposureAdmission(context)) completeExposureDecision(details)
+        if (!supportsExposureAdmission(context)) return
+        for (const dependency of getPrecomputedDependencyEvaluations(details)) {
+          if (dependency.isPresentInAssignment) completeExposureDecision(dependency)
+        }
+        completeExposureDecision(details)
       },
     },
   ]
@@ -70,11 +93,27 @@ export class DatadogCoreProvider extends DatadogProviderBase {
   private readonly exposureCache: AssignmentCache | undefined
 
   constructor(options: DatadogCoreProviderConfiguration = {}) {
-    super()
-    this.experimentationOptOutMode = getExperimentationOptOutMode(options)
-    this.exposureCache = options.exposureCache
+    super(options)
+    registerDebugLogger(this.metadata, this.debug)
+    this.debug.event('init.configuration', () => ({
+      mode: 'application_managed',
+      automaticFetch: false,
+      automaticTracking: false,
+      options: debugOptions(options),
+    }))
+    this.experimentationOptOutMode = getExperimentationOptOutMode(options, this.debug)
+    if (this.debug.enabled)
+      this.hooks.push({
+        before: (context) =>
+          evaluationDebug(context.context, this.debug, 'before').event('evaluation.requested', () => ({ context })),
+        finally: (context, details) =>
+          evaluationDebug(context.context, this.debug).event('evaluation.returned', () => ({ context, details })),
+      })
+    const recordExposures = options.recordExposures !== false
+    // Without exposures, the shared cache is neither read nor written.
+    this.exposureCache = recordExposures ? options.exposureCache : undefined
     this.telemetryPolicy = createEvaluationTelemetryPolicy(this.metadata, options)
-    registerDatadogProvider(this.metadata)
+    registerDatadogProvider(this.metadata, recordExposures)
   }
 
   getConfiguration(): FlagsConfiguration | undefined {
@@ -85,6 +124,12 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     const hadEvaluatableConfiguration = this.canEvaluateCurrentContext()
     this.flagsConfiguration = configuration
     this.flagsConfigurationId = this.computeConfigurationId(configuration)
+    this.debug.event('configuration.installed', () => ({
+      ...configurationDebugFields(configuration),
+      configurationId: this.flagsConfigurationId,
+      source: 'application',
+      context: this.context,
+    }))
 
     if (this.context === undefined) return
 
@@ -102,29 +147,57 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     this.events.emit(ProviderEvents.ConfigurationChanged)
   }
 
+  protected debugEvaluationFields(): Record<string, unknown> {
+    return {
+      ...configurationSummaryFields(this.flagsConfiguration),
+      configurationId: this.flagsConfigurationId,
+      context: this.context,
+      source: 'application_managed',
+    }
+  }
+
+  async onClose(): Promise<void> {
+    this.debug.event('shutdown.completed', () => ({
+      owner: 'application',
+      configurationRetained: true,
+      trackingShutdown: 'application_managed',
+    }))
+  }
+
   async initialize(context: EvaluationContext = {}): Promise<void> {
     context = extractAssignmentToken(context).context
+    this.debug.event('init.started', () => ({ context }))
     this.telemetryPolicy.setContext(context)
     this.context = context
 
     const error = toOpenFeatureError(
       getFlagsConfigurationError(this.flagsConfiguration, this.context, this.experimentationOptOutMode)
     )
-    if (error) throw error
+    if (error) {
+      this.debug.event('init.failed', () => ({ error, context }))
+      throw error
+    }
     // The shared IndexedDB-backed cache loads asynchronously; cache.init() is
     // idempotent and returns the same promise the tracking controller awaits,
     // so evaluations cannot run before the persisted entries are loaded.
     await this.exposureCache?.init()
+    this.debug.event('init.completed', () => this.debugEvaluationFields())
   }
 
   onContextChange(_oldContext: EvaluationContext, newContext: EvaluationContext): void {
     newContext = extractAssignmentToken(newContext).context
+    this.debug.event('context.accepted', () => ({
+      oldContext: _oldContext,
+      newContext,
+      assignmentContext: this.flagsConfiguration?.precomputed?.context,
+    }))
     this.telemetryPolicy.setContext(newContext)
     this.context = newContext
     const error = toOpenFeatureError(
       getFlagsConfigurationError(this.flagsConfiguration, this.context, this.experimentationOptOutMode)
     )
     if (error) {
+      this.debug.event('context.rejected', () => ({ error, newContext }))
       throw error
     }
   }
@@ -134,11 +207,21 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     flagKey: string,
     defaultValue: FlagTypeToValue<T>,
     context: EvaluationContext,
-    logger: Logger
+    logger: Logger,
+    diagnostics?: EvaluationDiagnostics
   ): ResolutionDetails<FlagTypeToValue<T>> {
     context = extractAssignmentToken(context).context
     const result = withCoreConfigurationId(
-      evaluate(this.flagsConfiguration, type, flagKey, defaultValue, context, logger, this.experimentationOptOutMode),
+      evaluate(
+        this.flagsConfiguration,
+        type,
+        flagKey,
+        defaultValue,
+        context,
+        logger,
+        this.experimentationOptOutMode,
+        diagnostics
+      ),
       this.flagsConfigurationId
     )
     // Stamp after the configuration id so the cache entry includes it; before

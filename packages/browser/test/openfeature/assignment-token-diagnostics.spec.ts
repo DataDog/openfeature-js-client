@@ -1,6 +1,7 @@
 import { inspect, TextEncoder } from 'node:util'
 import { addTelemetryDebug, display } from '@datadog/browser-core'
 import { OpenFeature, ProviderEvents } from '@openfeature/web-sdk'
+import { withStore } from '../../src/cache/indexeddb-store'
 import { DatadogProvider } from '../../src/openfeature/provider'
 import { fetchPrecomputedConfiguration } from '../../src/transport/fetchConfiguration'
 import response from '../data/precomputed-v1.json'
@@ -61,6 +62,7 @@ describe('assignment credential diagnostic isolation', () => {
   })
   afterEach(async () => {
     await OpenFeature.clearProviders()
+    await withStore('readwrite', (store) => store.count())
     OpenFeature.setLogger(console)
     jest.restoreAllMocks()
   })
@@ -113,7 +115,7 @@ describe('assignment credential diagnostic isolation', () => {
       'response-body rejection',
       async () => {
         const result = success()
-        jest.spyOn(result, 'json').mockRejectedValue(leakingError())
+        jest.spyOn(result, 'text').mockRejectedValue(leakingError())
         return result
       },
       'ParseError',
@@ -122,7 +124,7 @@ describe('assignment credential diagnostic isolation', () => {
       'response-body cancellation',
       async () => {
         const result = success()
-        jest.spyOn(result, 'json').mockRejectedValue(new DOMException(jwt, 'AbortError'))
+        jest.spyOn(result, 'text').mockRejectedValue(new DOMException(jwt, 'AbortError'))
         return result
       },
       'AbortError',
@@ -148,7 +150,7 @@ describe('assignment credential diagnostic isolation', () => {
     expectNoCredential([caught, errors.mock.calls, loggedData()])
   })
 
-  it('redacts an echoed server diagnostic header from both console and debug telemetry', async () => {
+  it('reports an echoed server diagnostic header as unknown in both console and debug telemetry', async () => {
     const provider = new DatadogProvider({
       ...options,
       flagSelection: { tags: ['beta'] },
@@ -161,7 +163,7 @@ describe('assignment credential diagnostic isolation', () => {
     await OpenFeature.setProviderAndWait(provider, context)
     expect(OpenFeature.getClient().getBooleanValue('boolean-flag', false)).toBe(true)
     expect(display.error).toHaveBeenCalledTimes(1)
-    expect(addTelemetryDebug).toHaveBeenCalledWith('Flag selection ignored', { reason: 'redacted' })
+    expect(addTelemetryDebug).toHaveBeenCalledWith('Flag selection ignored', { reason: 'unknown' })
     await OpenFeature.clearProviders()
     expectNoCredential(loggedData())
   })
@@ -189,6 +191,43 @@ describe('assignment credential diagnostic isolation', () => {
     expect(diagnostics.some((record) => record.type === 'sdk_diagnostic')).toBe(true)
     expect(diagnostics.some((record) => record.flag?.key === 'boolean-flag')).toBe(true)
     expectNoCredential([errors.mock.calls, loggedData()])
+  })
+
+  it.each([
+    [
+      'transport failure',
+      async () => {
+        throw leakingError()
+      },
+    ],
+    ['invalid JSON', async () => new Response(jwt, { status: 200 })],
+    ['HTTP failure', async () => new Response(jwt, { status: 503 })],
+  ] as const)('keeps credentials out of enabled debug logs on %s', async (_name, fetch) => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {})
+    const caught = await fetchPrecomputedConfiguration({
+      ...options,
+      context,
+      debugMode: true,
+      fetch,
+    }).catch((error: unknown) => error)
+    expect(caught).toBeInstanceOf(Error)
+    expect(log).toHaveBeenCalled()
+    expectNoCredential([caught, log.mock.calls])
+  })
+
+  it('keeps reserved context credentials out of enabled provider and tracking logs', async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {})
+    const provider = new DatadogProvider({
+      ...options,
+      debugMode: true,
+      trackExposures: false,
+      enableFlagEvaluationTracking: false,
+      flagConfigurationFetch: async () => success(),
+    })
+    await OpenFeature.setProviderAndWait(provider, context)
+    expect(OpenFeature.getClient().getBooleanValue('boolean-flag', false)).toBe(true)
+    await OpenFeature.clearProviders()
+    expectNoCredential(log.mock.calls)
   })
 
   it('also sanitizes standalone assignment fetching', async () => {
@@ -234,7 +273,7 @@ describe('assignment credential diagnostic isolation', () => {
   it('preserves existing response-body errors when there is no assignment token', async () => {
     const original = new SyntaxError('invalid response')
     const result = success()
-    jest.spyOn(result, 'json').mockRejectedValue(original)
+    jest.spyOn(result, 'text').mockRejectedValue(original)
     await expect(
       fetchPrecomputedConfiguration({
         ...options,

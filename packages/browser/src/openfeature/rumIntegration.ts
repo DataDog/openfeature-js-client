@@ -1,6 +1,8 @@
 import { type Context, getGlobalObject } from '@datadog/browser-core'
 import type { EvaluationContext, EvaluationDetails, FlagValue, Hook, HookContext } from '@openfeature/web-sdk'
+import { createDebugLogger, type DebugConfiguration, type DebugLogger, evaluationDebug, NO_DEBUG } from '../debug'
 import { type EvaluationTelemetryPolicy, withEvaluationTelemetryPolicy } from './evaluation-telemetry-policy'
+import { getPrecomputedDependencyEvaluations } from './precomputed-dependencies'
 import type { DatadogTrackingHook } from './tracking'
 
 export interface DDRum {
@@ -9,11 +11,15 @@ export interface DDRum {
   getUser?: () => Context
 }
 
-export function enrichEvaluationContextWithRumUser(context: EvaluationContext): EvaluationContext {
+export function enrichEvaluationContextWithRumUser(
+  context: EvaluationContext,
+  debug: DebugLogger = NO_DEBUG
+): EvaluationContext {
   try {
     const globalObject = getGlobalObject<{ DD_RUM?: DDRum }>()
     const user = globalObject.DD_RUM?.getUser?.()
     if (!user) {
+      debug.event('context.rum_enrichment', () => ({ available: false, context, action: 'use_application_context' }))
       return context
     }
 
@@ -30,33 +36,69 @@ export function enrichEvaluationContextWithRumUser(context: EvaluationContext): 
       }
     }
 
+    debug.event('context.rum_enrichment', () => ({
+      user,
+      accepted: rumUserContext,
+      applicationContext: context,
+      precedence: 'application',
+      refresh: 'on_context_update',
+    }))
     return {
       ...rumUserContext,
       // RUM provides defaults; context explicitly supplied through OpenFeature remains authoritative.
       ...context,
     }
-  } catch {
+  } catch (error) {
+    debug.event('context.rum_enrichment_failed', () => ({ error, action: 'use_application_context' }))
     return context
   }
 }
 
-export function createRumTrackingHook(policy?: EvaluationTelemetryPolicy): Hook {
+export function createRumTrackingHook(policy?: EvaluationTelemetryPolicy, debug: DebugLogger = NO_DEBUG): Hook {
   return withEvaluationTelemetryPolicy(
     {
       finally: (_hookContext: HookContext, details: EvaluationDetails<FlagValue>) => {
+        const evaluation = evaluationDebug(_hookContext.context, debug)
         if (details.errorCode || details.reason === 'ERROR' || details.variant == null) {
+          evaluation.event('rum.annotation', () => ({
+            details,
+            outcome: 'skipped',
+            reason: 'evaluation_error_or_no_variant',
+          }))
           return
         }
         const globalObject = getGlobalObject<{ DD_RUM?: DDRum }>()
-        globalObject.DD_RUM?.addFeatureFlagEvaluation?.(details.flagKey, details.variant)
+        const record = (flagKey: string, variant: string) => {
+          try {
+            const rum = globalObject.DD_RUM
+            const annotate = rum?.addFeatureFlagEvaluation
+            if (annotate != null) Reflect.apply(annotate, rum, [flagKey, variant])
+            evaluation.event('rum.annotation', () => ({
+              flagKey,
+              value: variant,
+              outcome: annotate != null ? 'handed_to_rum' : 'rum_unavailable',
+              downstreamDelivery: 'not_observable',
+            }))
+          } catch (error) {
+            // One RUM failure must not suppress the remaining dependency graph.
+            evaluation.event('rum.annotation_failed', () => ({ flagKey, value: variant, error }))
+          }
+        }
+        for (const dependency of getPrecomputedDependencyEvaluations(details)) {
+          if (dependency.isPresentInAssignment && dependency.variant != null) {
+            record(dependency.flagKey, dependency.variant)
+          }
+        }
+        record(details.flagKey, details.variant)
       },
     },
-    policy
+    policy,
+    debug
   )
 }
 
-export function createDatadogRumTrackingHook(): DatadogTrackingHook {
+export function createDatadogRumTrackingHook(options: DebugConfiguration = {}): DatadogTrackingHook {
   return {
-    hooks: [createRumTrackingHook()],
+    hooks: [createRumTrackingHook(undefined, createDebugLogger(options.debugMode, 'rum'))],
   }
 }

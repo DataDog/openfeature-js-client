@@ -1,18 +1,27 @@
 import {
   acknowledgesExperimentationOptOut,
-  buildEndpointHost,
   type CanonicalFlagSelection,
   canonicalizeFlagSelection,
   experimentationOptOutPolicy,
+  FLAG_KEY_SHA256_CAPABILITY,
   type FlagSelection,
   type FlagsConfiguration,
   INVALID_EXPERIMENTATION_OPT_OUT,
+  parsePrecomputedConfigurationJson,
   parsePrecomputedConfigurationResponse,
-  SUPPORTED_FLAGS_CAPABILITIES,
 } from '@datadog/flagging-core'
 import { timeStampNow } from '@datadog/js-core/time'
 import type { EvaluationContext } from '@openfeature/web-sdk'
 import { InvalidContextError, ParseError } from '@openfeature/web-sdk'
+import {
+  createDebugLogger,
+  type DebugConfiguration,
+  type DebugLogger,
+  debugEndpointSource,
+  debugForSignal,
+  diagnosticResponse,
+  NO_DEBUG,
+} from '../debug'
 import {
   ASSIGNMENT_AUTHORIZATION_FAILED,
   ASSIGNMENT_TOKEN_HEADER,
@@ -25,14 +34,23 @@ import {
   type ExperimentationOptOutConfiguration,
   getExperimentationOptOutMode,
 } from '../openfeature/experimentation-opt-out'
+import { buildConfigurationUrl } from './configurationEndpoint'
+import { debugFetch } from './debugFetch'
+
 import { reportDroppedFlagSelection, reportIgnoredFlagSelection } from './flagSelection'
 import { serializeRequestBody } from './requestDiagnostics'
+import { cloneSigningContext } from './responseSigning/context'
+import type { ResponseSigningController } from './responseSigning/controller'
+
+import { ResponseVerificationError } from './responseSigning/verification'
+
+export { buildConfigurationUrl } from './configurationEndpoint'
 
 const sourcePayload = {
   sdk_name: 'browser',
   sdk_version: __BUILD_ENV__SDK_VERSION__,
 }
-const capabilitiesHeader = [...SUPPORTED_FLAGS_CAPABILITIES].sort().join(',')
+const capabilitiesHeader = FLAG_KEY_SHA256_CAPABILITY
 
 type JSONAPIError = {
   errors: {
@@ -43,6 +61,7 @@ type JSONAPIError = {
 interface ConfigurationRequestOptions {
   clientToken: string
   applicationId?: string
+  service?: string | null
   env?: string | null
   site?: string
   customHeaders?: Record<string, string>
@@ -52,9 +71,11 @@ interface ConfigurationRequestOptions {
   signal?: AbortSignal
 }
 
-interface ConfigurationFetchOptions {
+interface ConfigurationFetchOptions extends DebugConfiguration {
   clientToken: string
   env: string
+  /** The service name. It is sent as `dd-service` as fetch sends it, so usage can be split by service. */
+  service?: string | null
   site?: string
   fetch?: typeof globalThis.fetch
   signal?: AbortSignal
@@ -64,9 +85,16 @@ export interface PrecomputedConfigurationFetchOptions
   extends ConfigurationFetchOptions, ExperimentationOptOutConfiguration {
   applicationId?: string
   context: EvaluationContext
+  /**
+   * Load only the flags that match these tags or key patterns. See the README for the matching rules and limits.
+   * A selection over a limit is not sent, and the full configuration is loaded.
+   */
+  flagSelection?: FlagSelection
 }
 
 export interface RulesConfigurationFetchOptions extends ConfigurationFetchOptions {
+  /** The RUM application ID. It is sent as `dd-application-id`, so usage can be split by application. */
+  applicationId?: string
   /**
    * Load only the flags that match these tags or key patterns. See the README for the matching rules and limits.
    * A selection over a limit is not sent, and the full configuration is loaded.
@@ -88,39 +116,25 @@ export async function getErrorMessage(response: Response) {
   return response.statusText || 'Unknown error'
 }
 
-export function buildConfigurationUrl(options: ConfigurationRequestOptions, endpoint: 'precomputed' | 'rules'): URL {
-  let url: URL
-  if (options.flaggingProxy?.match('https?://')) {
-    // If flaggingProxy has a protocol, use it as-is
-    url = new URL(`${options.flaggingProxy}`)
-  } else if (options.flaggingProxy) {
-    // Otherwise, prepend https:// to the proxy
-    url = new URL(`https://${options.flaggingProxy}`)
-  } else {
-    const host = buildEndpointHost(options.site || 'datadoghq.com', endpoint === 'rules' ? 'ufc-client' : 'preview')
-    url = new URL(
-      endpoint === 'rules'
-        ? `https://${host}/api/v2/feature-flagging/config/rules-based/client`
-        : `https://${host}/precompute-assignments`
-    )
-  }
-
-  url.searchParams.set('dd_env', options.env || '')
-  return url
-}
-
 export function buildConfigurationHeaders(
   options: ConfigurationRequestOptions,
   contentHeaders: Record<string, string>,
   endpoint: 'precomputed' | 'rules'
 ): Record<string, string> {
+  // Fetch joins case-distinct keys into one value, so a custom header replaces the SDK header in any letter case.
+  const customHeaderNames = new Set(Object.keys(options.customHeaders ?? {}).map((name) => name.toLowerCase()))
+  // Customer proxies can opt in through customHeaders after allowing it in CORS.
+  const service =
+    options.flaggingProxy || customHeaderNames.has('dd-service') ? undefined : serviceHeaderValue(options.service)
   return {
     ...contentHeaders,
     ...(options.overwriteRequestHeaders
       ? {}
       : {
           'dd-client-token': options.clientToken,
-          ...(endpoint === 'precomputed' && options.applicationId && { 'dd-application-id': options.applicationId }),
+          ...(options.applicationId &&
+            !customHeaderNames.has('dd-application-id') && { 'dd-application-id': options.applicationId }),
+          ...(service && { 'dd-service': service }),
           ...(endpoint === 'rules' && {
             'DD-Client-Library-Language': sourcePayload.sdk_name,
             'DD-Client-Library-Version': sourcePayload.sdk_version,
@@ -130,15 +144,32 @@ export function buildConfigurationHeaders(
   }
 }
 
+function serviceHeaderValue(service: string | null | undefined): string | undefined {
+  if (!service) return undefined
+  try {
+    // fetch's own header rule: Headers trims the value and throws where fetch would, for example on
+    // a line break or above U+00FF. Then only this header is dropped, and the request still goes out.
+    return new Headers({ 'dd-service': service }).get('dd-service') || undefined
+  } catch {
+    return undefined
+  }
+}
+
 export async function fetchPrecomputedConfiguration(
   options: PrecomputedConfigurationFetchOptions
 ): Promise<FlagsConfiguration> {
-  return requestPrecomputedConfiguration(options)
+  const debug = createDebugLogger(options.debugMode, 'configuration_fetch')
+  const { selection, error } = canonicalizeFlagSelection(options.flagSelection)
+  if (error) reportDroppedFlagSelection(error)
+  debug.event('configuration.selection', () => ({ requested: options.flagSelection, effective: selection, error }))
+  return requestPrecomputedConfiguration(options, selection, undefined, debug)
 }
 
 async function requestPrecomputedConfiguration(
   options: PrecomputedConfigurationFetchOptions,
   flagSelection?: CanonicalFlagSelection,
+  signing?: ResponseSigningController,
+  debug: DebugLogger = NO_DEBUG,
   contextAssignmentToken?: unknown
 ): Promise<FlagsConfiguration> {
   // Also sanitize the standalone fetch API; it can be used without a provider.
@@ -146,9 +177,16 @@ async function requestPrecomputedConfiguration(
   const assignmentToken = normalizeAssignmentToken(
     contextAssignmentToken !== undefined ? contextAssignmentToken : extracted.assignmentToken
   )
-  options = { ...options, context: extracted.context }
-  const optedOut = experimentationOptOutPolicy(options.context, getExperimentationOptOutMode(options))
-  if (optedOut === undefined) throw new InvalidContextError(INVALID_EXPERIMENTATION_OPT_OUT)
+  options = { ...options, context: signing ? cloneSigningContext(extracted.context) : extracted.context }
+  debug.event('context.received', () => ({
+    context: options.context,
+    assignmentCredentialPresent: assignmentToken !== undefined,
+  }))
+  const optedOut = experimentationOptOutPolicy(options.context, getExperimentationOptOutMode(options, debug))
+  if (optedOut === undefined) {
+    debug.event('context.invalid', () => ({ context: options.context, reason: INVALID_EXPERIMENTATION_OPT_OUT }))
+    throw new InvalidContextError(INVALID_EXPERIMENTATION_OPT_OUT)
+  }
   const requestOptions: ConfigurationRequestOptions = options
   const url = buildConfigurationUrl(requestOptions, 'precomputed')
   const fetchedAt = timeStampNow()
@@ -175,72 +213,159 @@ async function requestPrecomputedConfiguration(
   // Stringify all context values
   const stringifiedContext: Record<string, string> = {}
   for (const [key, value] of Object.entries(options.context)) {
-    stringifiedContext[key] = typeof value === 'string' ? value : JSON.stringify(value)
+    try {
+      stringifiedContext[key] = typeof value === 'string' ? value : JSON.stringify(value)
+    } catch (error) {
+      debug.event('context.encoding_failed', () => ({ key, value, type: typeof value, error }))
+      throw error
+    }
   }
 
+  const targetingKey = options.context.targetingKey || ''
+  const body = serializeRequestBody(
+    {
+      data: {
+        type: 'precompute-assignments-request',
+        attributes: {
+          env: envPayload,
+          source: sourcePayload,
+          ...(optedOut && { evaluation_options: { experimentation_opt_out_mode: optedOut.mode } }),
+          subject: {
+            targeting_key: targetingKey,
+            targeting_attributes: stringifiedContext,
+          },
+          ...(flagSelection && {
+            flag_selection: { tags: flagSelection.tags, key_patterns: flagSelection.keyPatterns },
+          }),
+        },
+      },
+    },
+    options.signal
+  )
+  const signingRequest = signing?.prepare(url.toString(), defaultHeaders, body, debug)
   const fetchImplementation = options.fetch ?? globalThis.fetch
+  debug.event('context.normalized', () => ({
+    rawContext: options.context,
+    normalizedContext: stringifiedContext,
+    targetingKey,
+    optedOut,
+    flagSelection,
+    capabilities: capabilitiesHeader,
+  }))
   let response: Response
   try {
-    response = await fetchImplementation(url.toString(), {
-      method: 'POST',
-      headers: defaultHeaders,
-      signal: options.signal,
-      body: serializeRequestBody(
-        {
-          data: {
-            type: 'precompute-assignments-request',
-            attributes: {
-              env: envPayload,
-              source: sourcePayload,
-              ...(optedOut && { evaluation_options: { experimentation_opt_out_mode: optedOut.mode } }),
-              subject: {
-                targeting_key: options.context.targetingKey || '',
-                targeting_attributes: stringifiedContext,
-              },
-              ...(flagSelection && {
-                flag_selection: { tags: flagSelection.tags, key_patterns: flagSelection.keyPatterns },
-              }),
-            },
-          },
-        },
-        options.signal
-      ),
-    })
+    response = await debugFetch(
+      fetchImplementation,
+      url.toString(),
+      {
+        method: 'POST',
+        headers: signingRequest?.headers ?? defaultHeaders,
+        signal: options.signal,
+        body,
+        ...(signing && { redirect: 'error' as const }),
+      },
+      debug,
+      debugEndpointSource(url)
+    )
   } catch (error) {
     if (assignmentToken === undefined) throw error
     // Custom transports can include request headers in their message, stack,
     // cause or extra properties. Never forward the original error object.
     throw redactAssignmentError(error, new Error('Failed to fetch flag configuration: transport error'))
   }
-  if (await isAssignmentAuthorizationRejection(response)) throw assignmentAuthorizationError()
+  if (await isAssignmentAuthorizationRejection(response)) {
+    debug.event('authorization.rejected', () => ({
+      httpStatus: response.status,
+      reason: ASSIGNMENT_AUTHORIZATION_FAILED,
+      credentialPresent: assignmentToken !== undefined,
+      action: 'same_subject_fallback_only',
+    }))
+    throw assignmentAuthorizationError()
+  }
   if (!response.ok) {
     // A proxy may echo request headers in an error body. Do not expose that body
     // through OpenFeature errors when a credential was supplied.
     const errorMessage = assignmentToken === undefined ? await getErrorMessage(response) : `HTTP ${response.status}`
     throw new Error(`Failed to fetch flag configuration: ${errorMessage}`)
   }
-  if (flagSelection) reportIgnoredFlagSelection(response, assignmentToken !== undefined)
+  let signedResponse: Awaited<ReturnType<ResponseSigningController['read']>> | undefined
   let responseBody: unknown
   try {
-    responseBody = await response.json()
+    signedResponse = signing ? await signing.read(response, signingRequest, debug) : undefined
+    responseBody = signedResponse ? signedResponse.json : parsePrecomputedConfigurationJson(await response.text())
   } catch (error) {
+    debug.event('configuration.decode_failed', () => ({
+      stage: error instanceof ResponseVerificationError ? 'signature_verification' : 'body_read_or_json_decode',
+      httpStatus: response.status,
+      error:
+        assignmentToken === undefined || error instanceof ResponseVerificationError
+          ? error
+          : 'Assignment response is not valid JSON',
+      action: 'reject_response',
+    }))
+    // Verification failures contain fixed codes, not server or transport content.
+    if (error instanceof ResponseVerificationError) throw error
     if (assignmentToken === undefined) throw error
-    // JSON parser errors can quote response text, including echoed credentials.
     throw redactAssignmentError(error, new ParseError('Assignment response is not valid JSON'))
   }
-  const parsed = parsePrecomputedConfigurationResponse(responseBody)
+  const parsed = parsePrecomputedConfigurationResponse(
+    responseBody,
+    debug.enabled
+      ? (key, issue) => {
+          debug.event('configuration.flag_rejected', () => ({
+            flagKey: key,
+            ...issue,
+            actualType: typeof issue.actual,
+            rejectionScope: 'individual_flag',
+          }))
+        }
+      : undefined
+  )
+  debug.event('configuration.decoded', () => {
+    const raw = responseBody as { data?: { attributes?: { flags?: unknown } } } | null
+    const receivedFlags = raw?.data?.attributes?.flags
+    const receivedKeys = receivedFlags && typeof receivedFlags === 'object' ? Object.keys(receivedFlags) : []
+    const rejectedKeys =
+      'error' in parsed
+        ? receivedKeys
+        : [...new Set([...Object.keys(parsed.flagErrors ?? {}), ...Object.keys(parsed.invalidNumericSources ?? {})])]
+    const rejected = new Set(rejectedKeys)
+    const acceptedKeys =
+      'error' in parsed ? [] : Object.keys(parsed.response.data.attributes.flags).filter((key) => !rejected.has(key))
+    return {
+      response: 'error' in parsed ? undefined : diagnosticResponse(parsed.response),
+      parseError: 'error' in parsed ? parsed.error : undefined,
+      outcome: 'error' in parsed ? 'rejected' : 'decoded',
+      receivedCount: receivedKeys.length,
+      acceptedCount: acceptedKeys.length,
+      rejectedCount: rejectedKeys.length,
+      acceptedKeys,
+      rejectedKeys,
+      flagErrors: 'error' in parsed ? undefined : parsed.flagErrors,
+      invalidNumericSources: 'error' in parsed ? undefined : parsed.invalidNumericSources,
+      rejectionScope: 'error' in parsed ? 'response' : 'individual_flags',
+    }
+  })
   if ('error' in parsed) return { precomputedError: parsed.error }
   if (!acknowledgesExperimentationOptOut({ precomputed: parsed }, optedOut)) {
+    debug.event('configuration.rejected', () => ({
+      reason: 'experimentation_policy_mismatch',
+      optedOut,
+      response: diagnosticResponse(parsed.response),
+    }))
     throw new ParseError('The assignment response did not acknowledge experimentation opt-out')
   }
 
-  return {
+  const configuration: FlagsConfiguration = {
     precomputed: {
       ...parsed,
       context: options.context,
       fetchedAt,
     },
   }
+  signing?.admit(configuration, options.context, signedResponse?.proof, options.signal, debug)
+  if (flagSelection) reportIgnoredFlagSelection(response)
+  return configuration
 }
 
 function redactAssignmentError(error: unknown, fallback: Error): Error {
@@ -276,13 +401,29 @@ async function isAssignmentAuthorizationRejection(response: Response): Promise<b
   }
 }
 
-export function createFlagsConfigurationFetcher(initConfiguration: FlaggingInitConfiguration) {
+export function createFlagsConfigurationFetcher(
+  initConfiguration: FlaggingInitConfiguration,
+  // Internal: response signing has no public option yet. Only tests pass a controller.
+  signing?: ResponseSigningController,
+  debug: DebugLogger = NO_DEBUG
+) {
+  if (signing) initConfiguration = { ...initConfiguration, customHeaders: { ...initConfiguration.customHeaders } }
   // Validate the endpoint while building the provider, preserving the existing constructor behavior.
-  buildConfigurationUrl(initConfiguration, 'precomputed')
+  try {
+    buildConfigurationUrl(initConfiguration, 'precomputed')
+  } catch (error) {
+    debug.event('init.failed', () => ({ error, stage: 'endpoint' }))
+    throw error
+  }
   const { selection: flagSelection, error: flagSelectionError } = canonicalizeFlagSelection(
     initConfiguration.flagSelection
   )
   if (flagSelectionError) reportDroppedFlagSelection(flagSelectionError)
+  debug.event('configuration.selection', () => ({
+    requested: initConfiguration.flagSelection,
+    effective: flagSelection,
+    error: flagSelectionError,
+  }))
   return async (
     context: EvaluationContext,
     { signal, assignmentToken }: { signal?: AbortSignal; assignmentToken?: unknown } = {}
@@ -296,6 +437,8 @@ export function createFlagsConfigurationFetcher(initConfiguration: FlaggingInitC
         signal,
       },
       flagSelection,
+      signing,
+      signal ? debugForSignal(signal) : debug,
       assignmentToken
     )
     // Use the provider's existing context-matched cache fallback. Do not replace

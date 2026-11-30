@@ -57,7 +57,7 @@ function response(publicSalt: string | undefined = salt, value = true, createdAt
 }
 
 function fetchResponse(payload: unknown) {
-  return { ok: true, headers: new Headers(), json: async () => payload }
+  return { ok: true, headers: new Headers(), text: async () => JSON.stringify(await payload) }
 }
 
 describe('browser flag-key obfuscation', () => {
@@ -91,7 +91,8 @@ describe('browser flag-key obfuscation', () => {
       reason: 'TARGETING_MATCH',
       flagMetadata: { allocationKey: 'allocation-1', doLog: true, __dd_split_serial_id: 123 },
     })
-    const request = fetchMock.mock.calls[0][1]
+    const [url, request] = fetchMock.mock.calls[0]
+    expect(new URL(url).searchParams.get('cap_dependent-flags-variant-key')).toBe('v1')
     expect(request.headers['X-DD-FEATURE-FLAGS-CAPABILITIES']).toBe('assignment-encoding-flag-key-256-v1')
     expect(JSON.parse(request.body).data.attributes).not.toHaveProperty('supported_capabilities')
     expect(JSON.parse(request.body).data.attributes).toMatchObject({

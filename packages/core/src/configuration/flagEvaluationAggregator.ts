@@ -13,6 +13,7 @@ import {
 } from '../evaluation/split-features'
 import { getMD5Hash } from '../obfuscation'
 import { type TimeStamp, timeStampNow } from '../time'
+import { captureEvaluationContext, sanitizeEvaluationError } from './evaluation-privacy'
 import { createFlagEvaluationEvent } from './flagEvaluationEvent'
 import type { FlagEvaluationEvent } from './flagEvaluationEvent.types'
 
@@ -33,102 +34,118 @@ interface FlagEvaluationAggregationData {
   error?: string
 }
 
+export interface AggregationDiagnostic {
+  type: 'add' | 'flush'
+  aggregationId: string
+  aggregationSize: number
+  data: Readonly<FlagEvaluationAggregationData>
+  event?: FlagEvaluationEvent
+  trigger?: string
+}
+
 export class FlagEvaluationAggregator {
   private aggregatedData = new Map<string, FlagEvaluationAggregationData>()
+  private generation = 0
   private intervalId?: NodeJS.Timeout
   private readonly flushInterval: number
   private readonly onFlush: (events: FlagEvaluationEvent[]) => void
 
-  constructor(flushInterval: number, onFlush: (events: FlagEvaluationEvent[]) => void) {
+  constructor(
+    flushInterval: number,
+    onFlush: (events: FlagEvaluationEvent[]) => void,
+    private readonly observe?: (diagnostic: AggregationDiagnostic) => void
+  ) {
     this.flushInterval = flushInterval
     this.onFlush = onFlush
   }
 
   start(): void {
     this.intervalId = setInterval(() => {
-      this.flush()
+      this.flush('interval')
     }, this.flushInterval)
   }
 
-  stop(): void {
+  stop(trigger = 'shutdown'): void {
     if (this.intervalId) {
       clearInterval(this.intervalId)
       this.intervalId = undefined
     }
-    this.flush()
+    this.flush(trigger)
   }
 
   addEvaluation<T extends FlagValue>(context: EvaluationContext, details: EvaluationDetails<T>, error?: string): void {
-    const keyString = this.createAggregationKeyString(context, details, error)
+    const observeFullData = details.flagMetadata?.__dd_observe_full_evaluation_data === true
+    const capturedContext = captureEvaluationContext(context, observeFullData)
+    const sanitizedError = sanitizeEvaluationError(
+      error ?? details.errorCode ?? (details.reason === 'ERROR' ? 'GENERAL' : undefined)
+    )
+    const identity = {
+      flagKey: details.flagKey,
+      variantKey: details.variant,
+      allocationKey: details.flagMetadata?.allocationKey as string | undefined,
+      targetingRuleKey: details.flagMetadata?.targetingRuleKey as string | undefined,
+      ...capturedContext,
+      features: canonicalEvaluationFeatures(details.flagMetadata),
+      error: sanitizedError,
+    }
+    // Consent keeps protected and full-data evaluations in separate buckets even
+    // when their visible fields happen to match (for example, an empty key).
+    const keyString = `${observeFullData}:${getMD5Hash(JSON.stringify(identity))}`
     const timestamp = getEvaluationTimestamp(details)
 
     const existingData = this.aggregatedData.get(keyString)
     if (existingData) {
       existingData.count++
       existingData.lastEvaluation = timestamp
-      if (error) {
-        existingData.error = error
-      }
     } else {
-      const runtimeDefaultUsed = isRuntimeDefaultUsed(details)
-      const allocationKey = details.flagMetadata?.allocationKey as string
-      const targetingRuleKey = details.flagMetadata?.targetingRuleKey as string
-      const { targetingKey, ...targetingContext } = context
-
       this.aggregatedData.set(keyString, {
-        flagKey: details.flagKey,
-        variantKey: details.variant,
-        allocationKey,
-        targetingRuleKey,
-        targetingKey,
-        targetingContext,
-        features: readEvaluationFeatures(details.flagMetadata),
+        ...identity,
         count: 1,
         firstEvaluation: timestamp,
         lastEvaluation: timestamp,
-        runtimeDefaultUsed,
-        error,
+        runtimeDefaultUsed: isRuntimeDefaultUsed(details),
       })
+    }
+    this.notify(() => ({
+      type: 'add',
+      aggregationId: `${this.generation}:${keyString}`,
+      aggregationSize: this.aggregatedData.size,
+      data: this.aggregatedData.get(keyString)!,
+    }))
+  }
+
+  private notify(fields: () => AggregationDiagnostic): void {
+    if (this.observe) {
+      try {
+        this.observe(fields())
+      } catch {
+        /* Diagnostics cannot change aggregation or delivery. */
+      }
     }
   }
 
-  flush(): void {
+  flush(trigger = 'manual'): void {
     if (this.aggregatedData.size === 0) {
       return
     }
 
     const flushTimestamp = timeStampNow()
-    const events = Array.from(this.aggregatedData.values()).map((data) =>
-      createFlagEvaluationEvent(data, flushTimestamp)
-    )
+    const entries = Array.from(this.aggregatedData.entries())
+    const events = entries.map(([key, data]) => {
+      const event = createFlagEvaluationEvent(data, flushTimestamp)
+      this.notify(() => ({
+        type: 'flush',
+        aggregationId: `${this.generation}:${key}`,
+        aggregationSize: entries.length,
+        data,
+        event,
+        trigger,
+      }))
+      return event
+    })
+    this.generation++
     this.aggregatedData.clear()
     this.onFlush(events)
-  }
-
-  private createAggregationKeyString<T extends FlagValue>(
-    context: EvaluationContext,
-    details: EvaluationDetails<T>,
-    error?: string
-  ): string {
-    const allocationKey = details.flagMetadata?.allocationKey as string
-    const targetingRuleKey = details.flagMetadata?.targetingRuleKey as string
-    const { targetingKey, ...targetingContext } = context
-
-    // Hash the deterministic object representation
-    return getMD5Hash(
-      JSON.stringify({
-        flagKey: details.flagKey,
-        variant: details.variant || '',
-        allocationKey: allocationKey || '',
-        targetingRuleKey: targetingRuleKey || '',
-        targetingKey: targetingKey || '',
-        targetingContext,
-        // Canonical key-sorted form, so features split count buckets.
-        // The split serial id deliberately stays out of the bucket key.
-        features: canonicalEvaluationFeatures(details.flagMetadata),
-        error: error || '',
-      })
-    )
   }
 }
 

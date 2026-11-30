@@ -32,6 +32,7 @@ import type { UniversalFlagConfigurationV1 } from './configuration/ufc-v1'
 import { type ExperimentationOptOutMode, resolveExperimentationOptOutMode } from './experimentation-opt-out'
 import { InitializationController } from './initialization-controller'
 import { NodeProviderEventEmitter } from './provider-event-emitter'
+import { type SDKDiagnostic, SDKDiagnostics } from './sdk-diagnostics'
 
 const PROVIDER_EVENTS = {
   ConfigurationChanged: 'PROVIDER_CONFIGURATION_CHANGED' as ServerProviderEvents.ConfigurationChanged,
@@ -49,6 +50,8 @@ export interface DatadogNodeServerProviderOptions {
    * Log experiment exposures
    */
   exposureChannel: Channel<ExposureEvent>
+  /** Receives diagnostic observations without awaiting delivery. Omit to disable measurement. */
+  onDiagnostic?: (diagnostic: SDKDiagnostic) => void | Promise<void>
   /**
    * Internal sidecar consumed by the integration's root evaluation hook.
    * @internal
@@ -87,6 +90,7 @@ type StagedDependencyTelemetry = PreparedDependencyTelemetry & {
 export class DependencyTelemetrySidecar {
   private readonly batchesByMetadata = new WeakMap<object, StagedDependencyTelemetry>()
   private readonly batchesByContext = new WeakMap<object, StagedDependencyTelemetry>()
+  private readonly evaluationAliases = new WeakMap<object, StagedDependencyTelemetry>()
 
   constructor(readonly collectDependencyEvaluations = true) {}
 
@@ -98,11 +102,26 @@ export class DependencyTelemetrySidecar {
     }
   }
 
-  takeDependencyEvaluations(metadata: object | undefined, context?: object): readonly DependencyEvaluation[] {
-    const batch = this.getBatch(metadata, context)
+  associateDependencyEvaluations(alias: object, metadata: object | undefined): void {
+    const batch = metadata === undefined ? undefined : this.batchesByMetadata.get(metadata)
+    if (batch !== undefined && batch.dependencyEvaluations.length > 0) {
+      this.evaluationAliases.set(alias, batch)
+    }
+  }
+
+  takeDependencyEvaluations(
+    metadata: object | undefined,
+    alias?: object,
+    context?: object
+  ): readonly DependencyEvaluation[] {
+    const batch =
+      (metadata === undefined ? undefined : this.batchesByMetadata.get(metadata)) ??
+      (alias === undefined ? undefined : this.evaluationAliases.get(alias)) ??
+      (context === undefined ? undefined : this.batchesByContext.get(context))
     if (batch === undefined) {
       return []
     }
+    if (alias !== undefined) this.evaluationAliases.delete(alias)
     const evaluations = batch.dependencyEvaluations
     batch.dependencyEvaluations = []
     if (batch.dependencyExposures.length === 0) {
@@ -116,14 +135,10 @@ export class DependencyTelemetrySidecar {
       return []
     }
     const batch = this.batchesByMetadata.get(metadata)
-    if (batch === undefined) {
-      return []
-    }
+    if (batch === undefined) return []
     const exposures = batch.dependencyExposures
     batch.dependencyExposures = []
-    if (batch.dependencyEvaluations.length === 0) {
-      this.deleteBatch(batch)
-    }
+    if (batch.dependencyEvaluations.length === 0) this.deleteBatch(batch)
     return exposures
   }
 
@@ -141,20 +156,9 @@ export class DependencyTelemetrySidecar {
     }
   }
 
-  private getBatch(metadata: object | undefined, context: object | undefined): StagedDependencyTelemetry | undefined {
-    return (
-      (metadata === undefined ? undefined : this.batchesByMetadata.get(metadata)) ??
-      (context === undefined ? undefined : this.batchesByContext.get(context))
-    )
-  }
-
   private deleteBatch(batch: StagedDependencyTelemetry): void {
-    if (this.batchesByMetadata.get(batch.rootMetadata) === batch) {
-      this.batchesByMetadata.delete(batch.rootMetadata)
-    }
-    if (this.batchesByContext.get(batch.rootContext) === batch) {
-      this.batchesByContext.delete(batch.rootContext)
-    }
+    if (this.batchesByMetadata.get(batch.rootMetadata) === batch) this.batchesByMetadata.delete(batch.rootMetadata)
+    if (this.batchesByContext.get(batch.rootContext) === batch) this.batchesByContext.delete(batch.rootContext)
   }
 }
 
@@ -166,6 +170,8 @@ export class DatadogNodeServerProvider implements Provider {
   readonly hooks?: Hook[]
 
   private initController?: InitializationController
+  private readonly diagnostics?: SDKDiagnostics
+  private initialization?: Promise<void>
   readonly events: ProviderEventEmitter<ServerProviderEvents>
   private readonly exposureCache: AssignmentCache | undefined
   private readonly dependencyTelemetrySidecar: DependencyTelemetrySidecar
@@ -174,6 +180,7 @@ export class DatadogNodeServerProvider implements Provider {
   private readonly experimentationOptOutMode: ExperimentationOptOutMode
 
   constructor(private readonly options: DatadogNodeServerProviderOptions) {
+    this.diagnostics = options.onDiagnostic ? new SDKDiagnostics(options.onDiagnostic) : undefined
     this.experimentationOptOutMode = resolveExperimentationOptOutMode(options.experimentationOptOutMode)
     this.hooks = []
     this.events = new NodeProviderEventEmitter()
@@ -212,6 +219,8 @@ export class DatadogNodeServerProvider implements Provider {
       }
       return
     }
+
+    this.diagnostics?.configurationReceived()
 
     if (hadConfiguration && previousConfiguration !== configuration) {
       if (prevCreatedAt !== configuration.createdAt) {
@@ -252,21 +261,66 @@ export class DatadogNodeServerProvider implements Provider {
    * loading functionality via InitializationController.
    * See setConfiguration and setError for more details.
    */
-  async initialize(): Promise<void> {
+  initialize(): Promise<void> {
+    this.diagnostics?.start(this.configuration !== undefined)
     if (this.configuration) {
-      return
+      this.diagnostics?.finish('ready')
+      return Promise.resolve()
     }
 
+    const initialization = this.initializeConfiguration()
+    if (this.diagnostics) this.initialization = initialization
+    return initialization
+  }
+
+  private async initializeConfiguration(): Promise<void> {
     const timeoutMs = this.options.initializationTimeoutMs ?? DEFAULT_INITIALIZATION_TIMEOUT_MS
     this.initController = new InitializationController(timeoutMs, () =>
       this.setError(new Error(`Initialization timeout after ${timeoutMs}ms`))
     )
 
-    await this.initController.wait()
-    await this.exposureCache?.init()
-    if (!this.configuration) {
-      throw new Error('Flag configuration is unavailable')
+    try {
+      await this.initController.wait()
+      await this.exposureCache?.init()
+      if (!this.configuration) {
+        throw new Error('Flag configuration is unavailable')
+      }
+      this.diagnostics?.finish('ready')
+    } catch (error) {
+      this.diagnostics?.finish('failed')
+      throw error
+    } finally {
+      this.initialization = undefined
     }
+  }
+
+  /** Called by the integration once before a sequential configuration poll, including its retries. */
+  reportConfigurationFetchStart(): void {
+    this.diagnostics?.fetchStarted()
+  }
+
+  /** Called after the poll succeeds or exhausts retries; cancellations are not fetch failures. */
+  reportConfigurationFetchResult(success: boolean): void {
+    this.diagnostics?.fetchResult(success)
+  }
+
+  /**
+   * Waits for initialization that already received configuration or an error, then stops diagnostics permanently.
+   * Await this before closing diagnostic delivery. Initializing again does not restart diagnostics.
+   */
+  async onClose(): Promise<void> {
+    const diagnostics = this.diagnostics
+    if (!diagnostics) return
+    if (this.initialization && !this.initController?.isInitializing()) {
+      // Configuration or an error arrived. Let initialization finish, including cache setup,
+      // before closing diagnostics so a same-turn close preserves the actual outcome.
+      try {
+        await this.initialization
+      } catch {
+        // The initialization caller still receives the original rejection.
+      }
+    }
+    diagnostics.close()
   }
 
   async resolveBooleanEvaluation(
