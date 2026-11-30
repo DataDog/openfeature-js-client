@@ -357,6 +357,25 @@ describe('DatadogProvider', () => {
       ).toEqual([{ targetingKey: 'user', plan: 'null' }, { targetingKey: 'user' }])
     })
 
+    it('fetches the original context again after an unkeyed update supersedes it', async () => {
+      const context = { targetingKey: 'user', plan: null }
+      const unkeyed = { ...context, plan: (() => 1) as unknown as null }
+
+      await Promise.all([
+        provider.onContextChange({}, context),
+        provider.onContextChange(context, unkeyed),
+        provider.onContextChange(unkeyed, { ...context }),
+      ])
+
+      expect(
+        fetchMock.mock.calls.map(([, request]) => JSON.parse(request.body).data.attributes.subject.targeting_attributes)
+      ).toEqual([
+        { targetingKey: 'user', plan: 'null' },
+        { targetingKey: 'user' },
+        { targetingKey: 'user', plan: 'null' },
+      ])
+    })
+
     it.each([
       ['string', Object('pro'), '"pro"'],
       ['number', Object(7), '7'],
@@ -530,6 +549,45 @@ describe('DatadogProvider', () => {
         expect(mock).toHaveBeenCalledTimes(2)
         calls[1].resolve(makeFetchResponse(makeResponse('changed')))
         await changed
+      } finally {
+        await provider.onClose()
+      }
+    })
+
+    it('fetches again on initialize after an equivalent context change has settled', async () => {
+      const provider = new DatadogProvider(options)
+      const { mock, calls } = mockFetchDeferred()
+      const context = { targetingKey: 'user' }
+
+      try {
+        const updating = provider.onContextChange({}, context)
+        calls[0].resolve(makeFetchResponse(makeResponse('early')))
+        await updating
+
+        const initializing = provider.initialize({ ...context })
+        expect(mock).toHaveBeenCalledTimes(2)
+        calls[1].resolve(makeFetchResponse(makeResponse('initialized')))
+        await initializing
+        expect(provider.resolveStringEvaluation('string-flag', 'default', {}, console).value).toBe('initialized')
+      } finally {
+        await provider.onClose()
+      }
+    })
+
+    it('lets initialize share an equivalent pending context change without aborting it', async () => {
+      const provider = new DatadogProvider(options)
+      const { mock, calls } = mockFetchDeferred()
+      const context = { targetingKey: 'user' }
+
+      try {
+        const updating = provider.onContextChange({}, context)
+        const initializing = provider.initialize({ ...context })
+        expect(mock).toHaveBeenCalledTimes(1)
+        expect(mock.mock.calls[0][1].signal.aborted).toBe(false)
+
+        calls[0].resolve(makeFetchResponse(makeResponse('ready')))
+        await Promise.all([updating, initializing])
+        expect(provider.status).toBe(ProviderStatus.READY)
       } finally {
         await provider.onClose()
       }
