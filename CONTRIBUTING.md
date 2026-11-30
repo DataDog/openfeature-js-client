@@ -14,11 +14,19 @@ The project uses **independent versioning**, meaning each package can have its o
 
 ## Development Setup
 
+Before you start:
+
+- Use Node.js 24.x. CI and the release workflow use this version.
+- You do not install Yarn globally. The repository includes Yarn 4.10.3 in `.yarn/releases`.
+- The test fixtures are Git submodules. Clone with `--recurse-submodules`, or run `git submodule update --init --recursive` in an existing checkout.
+
 1. **Install dependencies:**
 
    ```bash
-   yarn install
+   yarn setup
    ```
+
+   `yarn setup` runs `yarn install` and then `yarn allow-scripts`. Yarn does not run install scripts (`enableScripts: false` in `.yarnrc.yml`). `yarn allow-scripts` runs only the install scripts that the `lavamoat` section of `package.json` allows. CI runs `yarn install --immutable && yarn allow-scripts`.
 
 2. **Build all packages:**
 
@@ -109,6 +117,8 @@ A release has three parts:
 
 You do not create or push tags by hand. The GitHub Release creates the tag.
 
+> **Legacy commands:** `package.json` still contains `yarn release`, `yarn release:all` and `yarn run version`. These commands are from the old Lerna process, which creates and pushes tags from your machine. Do not use them to release.
+
 ### Build Modes
 
 The project supports different build modes that affect how the SDK version is determined:
@@ -146,7 +156,7 @@ The project also supports different SDK setups:
 
 ### Creating a Release
 
-All packages are published with the `latest` npm tag, unless the GitHub Release is marked as a pre-release (see [Pre-releases](#pre-releases)).
+All packages are published with the `latest` npm tag, unless the GitHub Release is marked as a pre-release (see [Pre-releases](#pre-releases-optional)).
 
 #### Step 1: Create a Release Branch
 
@@ -257,7 +267,9 @@ When the release is published, GitHub creates the tag and the `release.yaml` wor
 
 4. For a browser or Node.js release in the same batch, create its GitHub Release only after npm has the new core version. The workflow waits up to 5 minutes for core and then fails.
 
-#### Pre-releases
+#### Pre-releases (Optional)
+
+A normal release does not use this step. The `release.yaml` workflow supports pre-releases, but the last pre-release was `v0.1.0-preview.14` in November 2025.
 
 Select **Set as a pre-release** on the GitHub Release to publish a pre-release:
 
