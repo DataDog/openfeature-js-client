@@ -32,6 +32,11 @@ import {
   experimentationOptOutPolicy,
   INVALID_EXPERIMENTATION_OPT_OUT,
 } from './experimentation-opt-out'
+import {
+  createParentEvaluationDetailsWire,
+  EXTENDED_EVALUATION_DETAILS_METADATA_KEY,
+  encodeExtendedEvaluationDetails,
+} from './extended-evaluation-details'
 import { evaluatePrecomputedConfiguration } from './precomputed-evaluation'
 import type { FlagEvaluation, ResolveFlagEvaluation } from './rules'
 import { type Flag, type UniversalFlagConfigurationV1, variantTypeToFlagValueType } from './ufc-v1'
@@ -248,8 +253,8 @@ export function evaluateRulesBasedConfigurationWithTrace<T extends FlagValueType
       evaluationTimestampMs,
       excludeExperiments,
       observeFullEvaluationData,
-      options.collectDependencyEvaluations !== false,
-      options.collectDependencyExposures !== false,
+      true,
+      true,
       options.diagnostics
     )
   } catch (error) {
@@ -260,9 +265,44 @@ export function evaluateRulesBasedConfigurationWithTrace<T extends FlagValueType
       dependencyExposures: [],
     }
   }
+  const details = attachExtendedEvaluationDetails(
+    { ...trace.details, flagMetadata: { ...trace.details.flagMetadata, ...metadata } },
+    trace.dependencyEvaluations,
+    trace.dependencyExposures,
+    evaluationTimestampMs,
+    observeFullEvaluationData
+  )
   return {
-    ...trace,
-    details: { ...trace.details, flagMetadata: { ...trace.details.flagMetadata, ...metadata } },
+    details,
+    dependencyEvaluations: options.collectDependencyEvaluations === false ? [] : trace.dependencyEvaluations,
+    dependencyExposures: options.collectDependencyExposures === false ? [] : trace.dependencyExposures,
+  }
+}
+
+function attachExtendedEvaluationDetails<T extends FlagValue>(
+  details: ResolutionDetails<T>,
+  dependencyEvaluations: readonly DependencyEvaluation[],
+  dependencyExposures: readonly DependencyExposureCandidate[],
+  evaluatedAtMs: number,
+  observeFullEvaluationData: boolean
+): ResolutionDetails<T> {
+  if (dependencyEvaluations.length === 0) return details
+  const present = new Set(dependencyExposures.map(({ flagKey }) => flagKey))
+  const encoded = encodeExtendedEvaluationDetails({
+    version: 1,
+    evaluatedAtMs,
+    observeFullEvaluationData,
+    parentEvaluations: dependencyEvaluations.map(({ flagKey, details: parentDetails }) =>
+      createParentEvaluationDetailsWire(flagKey, parentDetails, present.has(flagKey))
+    ),
+  })
+  if (encoded === undefined) return details
+  return {
+    ...details,
+    flagMetadata: {
+      ...details.flagMetadata,
+      [EXTENDED_EVALUATION_DETAILS_METADATA_KEY]: encoded,
+    },
   }
 }
 

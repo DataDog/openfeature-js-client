@@ -4,8 +4,11 @@ import {
   type FlagsConfiguration,
   type FlagTypeToValue,
   type PrecomputedConfiguration,
+  type PrecomputedDependencyEvaluation,
+  type PrecomputedFlag,
   type PrecomputedFlagMetadata,
 } from '../configuration'
+import { decryptDependencyFlagKey } from '../configuration/dependency-key-encryption'
 import {
   encodePrecomputedFlagKey,
   type FlagKeyObfuscation,
@@ -20,6 +23,12 @@ import {
   experimentationOptOutPolicy,
   INVALID_EXPERIMENTATION_OPT_OUT,
 } from './experimentation-opt-out'
+import {
+  createParentEvaluationDetailsWire,
+  EXTENDED_EVALUATION_DETAILS_METADATA_KEY,
+  encodeExtendedEvaluationDetails,
+  type ParentEvaluationDetailsWire,
+} from './extended-evaluation-details'
 import { getOwnProperty } from './getOwnProperty'
 import { createSplitFeatureMetadata, HAS_EVALUATION_FEATURES_METADATA_KEY } from './split-features'
 
@@ -66,10 +75,11 @@ export function evaluatePrecomputedConfiguration<T extends FlagValueType>(
   const selection = selectPrecomputedFlagsConfiguration(flagsConfiguration, context)
   // Capture the selected configuration's consent before evaluating the flag.
   // No usable configuration (including a context mismatch) defaults to protected mode.
-  const metadata = createEvaluationMetadata(
-    timeStampNow(),
-    selection.kind === 'precomputed' && selection.configuration.response.data.attributes.observeFullEvaluationData
-  )
+  const evaluatedAtMs = timeStampNow()
+  const observeFullEvaluationData =
+    selection.kind === 'precomputed' &&
+    selection.configuration.response.data.attributes.observeFullEvaluationData === true
+  const metadata = createEvaluationMetadata(evaluatedAtMs, observeFullEvaluationData)
   if (selection.kind === 'precomputed') {
     const details = evaluatePrecomputedFlag(
       selection.configuration,
@@ -80,7 +90,15 @@ export function evaluatePrecomputedConfiguration<T extends FlagValueType>(
       logger,
       diagnostics
     )
-    return { ...details, flagMetadata: { ...details.flagMetadata, ...metadata } }
+    return attachPrecomputedExtendedEvaluationDetails(
+      { ...details, flagMetadata: { ...details.flagMetadata, ...metadata } },
+      selection.configuration,
+      flagKey,
+      selection.encoding,
+      evaluatedAtMs,
+      observeFullEvaluationData,
+      logger
+    )
   }
 
   const { error } = selection
@@ -91,6 +109,111 @@ export function evaluatePrecomputedConfiguration<T extends FlagValueType>(
     flagMetadata: metadata,
     ...(error.errorMessage === undefined ? {} : { errorMessage: error.errorMessage }),
   }
+}
+
+function attachPrecomputedExtendedEvaluationDetails<T extends FlagValueType>(
+  details: ResolutionDetails<FlagTypeToValue<T>>,
+  precomputed: PrecomputedConfiguration,
+  rootFlagKey: string,
+  encoding: FlagKeyObfuscation | undefined,
+  evaluatedAtMs: number,
+  observeFullEvaluationData: boolean,
+  logger: Logger
+): ResolutionDetails<FlagTypeToValue<T>> {
+  const rootLookup = encoding ? encodePrecomputedFlagKey(rootFlagKey, encoding) : { key: rootFlagKey }
+  if ('error' in rootLookup) return details
+  const root = getOwnProperty(precomputed.response.data.attributes.flags, rootLookup.key)
+  if (root?.dependencyEvaluations === undefined || root.dependencyEvaluations.length === 0) return details
+  const parentEvaluations = createPrecomputedParentEvaluations(
+    precomputed,
+    rootFlagKey,
+    root.dependencyEvaluations,
+    encoding,
+    logger
+  )
+  if (parentEvaluations === undefined) return details
+  const encoded = encodeExtendedEvaluationDetails({
+    version: 1,
+    evaluatedAtMs,
+    observeFullEvaluationData,
+    parentEvaluations,
+  })
+  if (encoded === undefined) return details
+  return {
+    ...details,
+    flagMetadata: {
+      ...details.flagMetadata,
+      [EXTENDED_EVALUATION_DETAILS_METADATA_KEY]: encoded,
+    },
+  }
+}
+
+function createPrecomputedParentEvaluations(
+  precomputed: PrecomputedConfiguration,
+  rootFlagKey: string,
+  dependencies: readonly PrecomputedDependencyEvaluation[],
+  encoding: FlagKeyObfuscation | undefined,
+  logger: Logger
+): ParentEvaluationDetailsWire[] | undefined {
+  const parents: ParentEvaluationDetailsWire[] = []
+  for (const dependency of dependencies) {
+    const decoded = encoding
+      ? decryptDependencyFlagKey(dependency.flagKey, rootFlagKey, encoding)
+      : { key: dependency.flagKey }
+    if ('error' in decoded) return undefined
+    if ('errorCode' in dependency) {
+      parents.push({
+        flagKey: decoded.key,
+        reason: 'ERROR',
+        errorCode: dependency.errorCode,
+        runtimeDefault: true,
+        doLog: false,
+        isPresentInAssignment: false,
+      })
+      continue
+    }
+    const parent = lookupPrecomputedFlag(precomputed, decoded.key, encoding)
+    if (parent === undefined) return undefined
+    parents.push(createPrecomputedParentEvaluation(decoded.key, parent, dependency.isPresentInAssignment, logger))
+  }
+  return parents
+}
+
+function lookupPrecomputedFlag(
+  precomputed: PrecomputedConfiguration,
+  flagKey: string,
+  encoding: FlagKeyObfuscation | undefined
+): PrecomputedFlag | undefined {
+  const lookup = encoding ? encodePrecomputedFlagKey(flagKey, encoding) : { key: flagKey }
+  return 'error' in lookup ? undefined : getOwnProperty(precomputed.response.data.attributes.flags, lookup.key)
+}
+
+function createPrecomputedParentEvaluation(
+  flagKey: string,
+  flag: PrecomputedFlag,
+  isPresentInAssignment: boolean,
+  logger: Logger
+): ParentEvaluationDetailsWire {
+  const { entries: featureEntries, hasEvaluationFeatures } = createSplitFeatureMetadata(flag.features, logger)
+  return createParentEvaluationDetailsWire(
+    flagKey,
+    {
+      value: flag.variationValue,
+      variant: flag.variationKey,
+      reason: flag.reason,
+      flagMetadata: {
+        __dd_allocation_key: flag.allocationKey,
+        __dd_do_log: flag.doLog,
+        ...(typeof flag.serialId === 'number' ? { __dd_split_serial_id: flag.serialId } : {}),
+        allocationKey: flag.allocationKey,
+        variationType: flag.variationType,
+        doLog: flag.doLog,
+        ...featureEntries,
+        ...(hasEvaluationFeatures ? { [HAS_EVALUATION_FEATURES_METADATA_KEY]: true } : {}),
+      },
+    },
+    isPresentInAssignment
+  )
 }
 
 type PrecomputedFlagsConfigurationError = {

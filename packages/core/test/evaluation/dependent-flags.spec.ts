@@ -19,6 +19,10 @@ import {
   type UniversalFlagConfigurationV1,
 } from '../../src/evaluation'
 import { evaluateProtobufConfiguration } from '../../src/evaluation/evaluateProtobufConfiguration'
+import {
+  EXTENDED_EVALUATION_DETAILS_METADATA_KEY,
+  rehydrateEvaluationDetails,
+} from '../../src/evaluation/extended-evaluation-details'
 import { OperatorType } from '../../src/evaluation/rules'
 import { timeStampNow } from '../../src/time'
 
@@ -52,6 +56,36 @@ describe('dependent flag evaluation', () => {
       true,
       true,
     ])
+    expect(result.flagMetadata?.[EXTENDED_EVALUATION_DETAILS_METADATA_KEY]).toEqual(expect.any(String))
+    expect(
+      rehydrateEvaluationDetails({
+        ...result,
+        flagKey: 'root',
+        flagMetadata: result.flagMetadata ?? {},
+      }).parentEvaluations.map(({ flagKey, isPresentInAssignment }) => ({ flagKey, isPresentInAssignment }))
+    ).toEqual([
+      { flagKey: 'leaf', isPresentInAssignment: true },
+      { flagKey: 'middle', isPresentInAssignment: true },
+    ])
+  })
+
+  it('sets parent metadata when callers do not request the dependency trace', () => {
+    const result = evaluateRulesBasedConfiguration(
+      configuration({
+        root: dependentBooleanFlag('root', [flagCondition('prerequisite', OperatorType.ONE_OF, ['on'])]),
+        prerequisite: booleanFlag('prerequisite', 'on'),
+      }),
+      'boolean',
+      'root',
+      false,
+      { targetingKey: 'subject' },
+      logger
+    )
+
+    expect(
+      rehydrateEvaluationDetails({ ...result, flagKey: 'root', flagMetadata: result.flagMetadata ?? {} })
+        .parentEvaluations
+    ).toMatchObject([{ flagKey: 'prerequisite', value: true, variant: 'on', isPresentInAssignment: true }])
   })
 
   it('ignores future fields in a JSON flag-evaluation reference', () => {
@@ -96,6 +130,19 @@ describe('dependent flag evaluation', () => {
       },
     ])
     expect(trace.dependencyExposures).toEqual([])
+    const [missing] = rehydrateEvaluationDetails({
+      ...trace.details,
+      flagKey: 'root',
+      flagMetadata: trace.details.flagMetadata ?? {},
+    }).parentEvaluations
+    expect(missing).toMatchObject({
+      flagKey: 'missing',
+      reason: 'ERROR',
+      errorCode: 'FLAG_NOT_FOUND',
+      isPresentInAssignment: false,
+    })
+    expect(missing).not.toHaveProperty('value')
+    expect(missing).not.toHaveProperty('valueType')
   })
 
   it('does not read a memoized prerequisite configuration again', () => {

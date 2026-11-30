@@ -125,6 +125,8 @@ export type PrecomputedFlagMetadata = {
   __dd_split_serial_id?: number
   __dd_eval_timestamp_ms?: TimeStamp
   __dd_observe_full_evaluation_data?: boolean
+  /** Serialized Datadog-owned extended evaluation details envelope. */
+  __dd_extended_evaluation_details?: string
   // Stamped by the provider after a successful evaluation of an allocation that
   // logs exposures: true when this subject's exposure was already recorded.
   __dd_exposure_cache_hit?: boolean
