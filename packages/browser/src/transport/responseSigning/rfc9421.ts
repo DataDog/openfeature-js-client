@@ -20,8 +20,8 @@ import {
   type BareItem,
   type Dictionary,
   type InnerList,
-  isInnerList,
   type Item,
+  isInnerList,
   parseDictionary,
   serializeInnerList,
   serializeItem,
@@ -159,7 +159,9 @@ export type FieldLine = readonly [string, string]
 function linesOf(request: SigningRequest): readonly FieldLine[] {
   if (request.fieldLines) return request.fieldLines
   const lines: FieldLine[] = []
-  request.headers.forEach((value, name) => lines.push([name, value]))
+  request.headers.forEach((value, name) => {
+    lines.push([name, value])
+  })
   return lines
 }
 function requestValues(lines: readonly FieldLine[], name: string): string[] {

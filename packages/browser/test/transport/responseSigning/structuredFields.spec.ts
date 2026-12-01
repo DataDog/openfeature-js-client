@@ -3,8 +3,8 @@ import {
   type InnerList,
   isInnerList,
   parseDictionary,
-  serializeInnerList,
   StructuredFieldError,
+  serializeInnerList,
 } from '../../../src/transport/responseSigning/structuredFields'
 
 /** Parse one inner-list member and serialize it again. */

@@ -223,7 +223,51 @@ CORS, including `x-datadog-feature-flags-signing-chain` and `x-datadog-feature-f
 capability and signature version `1` are added only when signing is enabled. This protocol number
 is independent of X.509 v3 certificate encoding.
 
-Signed header lists:
+#### Protocol v2: RFC 9421 profile (prototype)
+
+Prototype only. Nothing in production uses v1 or v2. `protocolVersion` selects the protocol, and the default is `2`.
+Set `protocolVersion: 1` to use the v1 transcript, for example to compare the two:
+
+```typescript
+experimentalResponseSigning: { mode: 'observe', protocolVersion: 1 }
+```
+
+v2 is the FFE profile of RFC 9421 HTTP Message Signatures (ffe-system-test-data `response-signing/v2/PROFILE.md`).
+The roots, the chain rules, the time rules, the high-water mark, the leaf floor, the modes and the reason codes do
+not change. Only the request headers and the proof format change:
+
+- The request has `Accept-Signature` (label `ffe`, a new 16-byte nonce from `crypto.getRandomValues`, the v2 `tag`
+  and `alg`) and `Content-Digest` (SHA-256 of the exact request body). It has none of the v1 signing headers and no
+  `response-signing-v1` capability.
+- The response proof is `Signature-Input` and `Signature` (label `ffe`), with the leaf, chain and
+  `x-datadog-feature-flags-content-digest` headers. The signature is raw `r || s`, 64 bytes.
+- The SDK builds the signature base from its own copy of the request and from the response. It never uses a base
+  that the server sends, and it never logs the base.
+- The SDK acts on `dd-flag-selection-ignored` and `x-datadog-feature-flags-minimum-leaf-not-before` only when the
+  signature covers them.
+- CORS: a cross-origin page needs `Accept-Signature` and `Content-Digest` in `Access-Control-Allow-Headers`. It
+  also needs `Signature-Input`, `Signature`, `x-datadog-feature-flags-content-digest`,
+  `x-datadog-feature-flags-signing-certificate`, `x-datadog-feature-flags-signing-chain`, and each covered act-on
+  header in `Access-Control-Expose-Headers`. A header that is not exposed is absent for the SDK, so the response
+  fails with `missing-proof` or `invalid-proof`.
+- Fetch joins repeated response field lines with `, `. So the SDK rejects a comma in a covered response header,
+  except in the chain.
+
+v2 failures use the shared reason codes above. Debug logs (`signing.failed`) also report a fixed rule code in
+`rule`. These are the corpus `rejection_reason` values:
+
+| Reason code           | v2 rule codes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `unsupported-request` | `accept-signature`, `request-digest`, `duplicate-request-header`, `request-header-not-ascii`, `combined-semantic-header`, `request-shape` (browser only: not HTTPS, not POST, or too large)                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `missing-proof`       | `missing-proof`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `invalid-proof`       | `response-status`, `signature-input-syntax`, `signature-syntax`, `duplicate-proof`, `component-not-allowed`, `component-duplicate`, `required-component-missing`, `request-header-not-covered`, `parameter-alg`, `parameter-tag`, `parameter-nonce`, `parameter-keyid`, `parameter-created`, `parameter-expires`, `certificate-base64`, `certificate-size`, `chain-count`, `chain-encoding`, `covered-component-absent`, `header-value-not-ascii`, `combined-response-header`, `minimum-leaf-not-before-syntax` (browser only), `response-digest-syntax`, `signature-length`, `signature-encoding` |
+| `expired-proof`       | `response-time`, `certificate-time`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `invalid-certificate` | `chain` (browser only: one code for the v1 chain rules)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `revoked-certificate` | `leaf-floor`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `invalid-signature`   | `response-digest`, `signature-mismatch`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `response-too-large`  | `response-too-large`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+
+Signed header lists (v1):
 
 - The request header `x-datadog-feature-flags-signed-headers` names the request headers that the SDK bound. The
   names are lowercase, sorted, unique and joined by `,` with no spaces. The SDK lists each of `content-type`,

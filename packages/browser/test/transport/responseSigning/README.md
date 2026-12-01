@@ -32,3 +32,23 @@ named-bit-list regression is a synthetic native test in `verification.spec.ts`.
 
 These files are test inputs and are not included in the published SDK. Loading
 them adds no runtime network requests, certificate fetches or trust anchors.
+
+## Response signing v2 (RFC 9421 profile, prototype)
+
+`rfc9421Fixtures.ts` is an independent v2 test signer. It is written from
+`response-signing/v2/PROFILE.md` and RFC 9421 only, and does not call the SDK.
+It builds the request field lines, the signature base and a raw `r || s`
+signature with the chain credentials above.
+
+- `rfc9421.spec.ts` has one group for each verifier step and rule of PROFILE.md.
+  Each rejection asserts the shared reason code and the v2 rule code.
+- `structuredFields.spec.ts` tests the strict RFC 8941 parser and serializer.
+- `providerV2.spec.ts` tests v2 as the default protocol through the provider.
+- `rfc9421Conformance.spec.ts` runs every response case of
+  `response-signing/v2/corpus.json` and pins the SHA-256 of `v2/manifest.json`.
+  The response headers go through `Headers.append`, so repeated field lines
+  arrive joined with `, `, as in a browser. For an accepted case, the test
+  compares the base of the last WebCrypto `verify` call with `signature_base`.
+  For a rejected case, it asserts `sdk_reason`. It also asserts the rule code,
+  except for a case with `rule_code_informative` and for the v1 chain codes
+  (rule 8), which the browser reports as `chain` or `certificate-time`.

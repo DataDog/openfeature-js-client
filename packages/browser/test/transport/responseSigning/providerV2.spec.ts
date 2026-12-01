@@ -117,7 +117,9 @@ function response(signed: { status: number; headers: Headers; body: Uint8Array }
 function edge(options: SignOptions = {}, change?: (signed: ReturnType<typeof signV2>) => void) {
   return jest.fn(async (url: RequestInfo | URL, init: RequestInit = {}) => {
     const lines: Array<[string, string]> = []
-    new Headers(init.headers).forEach((value, name) => lines.push([name, value]))
+    new Headers(init.headers).forEach((value, name) => {
+      lines.push([name, value])
+    })
     const request: SigningRequest = {
       url: String(url),
       method: 'POST',

@@ -5,6 +5,7 @@
  */
 import { createHash, webcrypto } from 'node:crypto'
 import { TextDecoder, TextEncoder } from 'node:util'
+import { setBuildFloorForTests } from '../../../src/transport/responseSigning/exchange'
 import { forgetHighWaterMarks } from '../../../src/transport/responseSigning/minimumNotBefore'
 import {
   BUILD_FLOOR,
@@ -13,7 +14,6 @@ import {
   type SigningResponse,
   type VerificationFailure,
 } from '../../../src/transport/responseSigning/protocol'
-import { setBuildFloorForTests } from '../../../src/transport/responseSigning/exchange'
 import {
   acceptSignature as sdkAcceptSignature,
   signedRequestV2,
@@ -29,8 +29,8 @@ import {
   type SignOptions,
   signV2,
   TAG,
-  v2Request,
   type V2RequestOptions,
+  v2Request,
 } from './rfc9421Fixtures'
 
 beforeAll(() => setBuildFloorForTests(0))
