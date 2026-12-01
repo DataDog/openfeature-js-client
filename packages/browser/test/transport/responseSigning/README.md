@@ -51,4 +51,5 @@ signature with the chain credentials above.
   compares the base of the last WebCrypto `verify` call with `signature_base`.
   For a rejected case, it asserts `sdk_reason`. It also asserts the rule code,
   except for a case with `rule_code_informative` and for the v1 chain codes
-  (rule 8), which the browser reports as `chain` or `certificate-time`.
+  (rule 8), which the browser reports as `chain` or `certificate-time`. For a case with
+  `platform_dependent`, it asserts only that the verifier rejects.

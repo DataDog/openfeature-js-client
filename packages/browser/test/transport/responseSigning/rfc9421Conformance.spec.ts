@@ -15,7 +15,7 @@ import { verifyResponseV2 } from '../../../src/transport/responseSigning/rfc9421
 
 const directory = join(__dirname, '../../ffe-response-signing-data/response-signing/v2')
 /** Update with the submodule commit, after a review of the corpus changes. */
-const MANIFEST_SHA256 = 'd30d5b0557599880634b741c96f9931f276f04faa28a0bdeadcf0b77b5e72334'
+const MANIFEST_SHA256 = 'e2cf47dfbb5ac73b3668fde53d61044d6b66d220041f3ba0da450d2150c44753'
 
 interface Case {
   id: string
@@ -28,6 +28,8 @@ interface Case {
   rejection_reason: string | null
   sdk_reason?: string | null
   rule_code_informative?: boolean
+  /** The result depends on how the platform joins field lines: assert only a rejection. */
+  platform_dependent?: boolean
   signature_base?: string
   verified_response_headers?: Record<string, string>
 }
@@ -110,6 +112,7 @@ describe.each(corpus.cases.map((value) => [value.id, value] as const))('%s', (_,
         error = caught
       }
       expect(error).toBeInstanceOf(ResponseVerificationError)
+      if (vector.platform_dependent) return
       const { reason, rule } = error as ResponseVerificationError
       expect(reason).toBe(vector.sdk_reason)
       // The browser reports one generic code for the v1 chain rules (rule 8). Repeated-field-line codes are informative.
