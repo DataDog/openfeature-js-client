@@ -46,7 +46,10 @@ const MAX_CERTIFICATE = 4096
 const MAX_INTERMEDIATES = 3
 const MAX_BASE64_CERTIFICATE = 4 * Math.ceil(MAX_CERTIFICATE / 3)
 /** The P-256 group order n. */
-const P256_ORDER = BigInt('0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551')
+const P256_ORDER = Uint8Array.from(
+  'ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551'.match(/../g)!,
+  (pair) => parseInt(pair, 16)
+)
 
 /** Rule 2, request side: the components that a signature can cover with `;req`. */
 export const ALLOWED_REQUEST_HEADERS = [
@@ -346,8 +349,13 @@ function signatureBase(lines: string[], list: InnerList): Uint8Array {
   return utf8([...lines, `"@signature-params": ${serializeInnerList(list)}`].join('\n'))
 }
 
-function integer(bytes: Uint8Array): bigint {
-  return BigInt(`0x${hex(bytes) || '0'}`)
+/** 0 < value < n for a 32-byte big-endian integer. The bundle target has no BigInt. */
+function inScalarRange(value: Uint8Array): boolean {
+  if (value.every((byte) => byte === 0)) return false
+  for (let index = 0; index < 32; index++) {
+    if (value[index] !== P256_ORDER[index]) return value[index] < P256_ORDER[index]
+  }
+  return false
 }
 
 export async function verifyResponseV2(
@@ -463,9 +471,7 @@ export async function verifyResponseV2(
   // Step 11: rule 11. WebCrypto ECDSA takes raw r || s.
   const signature = signatureItem.value
   check(signature.length === 64, 'signature-length')
-  const r = integer(signature.slice(0, 32)),
-    s = integer(signature.slice(32))
-  check(r > BigInt(0) && r < P256_ORDER && s > BigInt(0) && s < P256_ORDER, 'signature-encoding')
+  check(inScalarRange(signature.slice(0, 32)) && inScalarRange(signature.slice(32)), 'signature-encoding')
   // Never log the base: it holds the client token and authorization in clear text.
   const base = signatureBase(baseLines, input)
   const subtle = cryptoProvider().subtle
