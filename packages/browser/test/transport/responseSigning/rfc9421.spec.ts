@@ -19,6 +19,7 @@ import {
   signedRequestV2,
   verifyResponseV2,
 } from '../../../src/transport/responseSigning/rfc9421'
+import { decodeBase64, parseCertificate } from '../../../src/transport/responseSigning/verification'
 import { FIXTURE_NOW, loadCredential, ROOT_A } from './chainFixtures'
 import {
   acceptSignature,
@@ -504,6 +505,13 @@ describe('steps 8 and 9: time, chain and client state (rules 8, 9 and 10)', () =
     const request = v2Request()
     const response = signV2(request, loadCredential('unrelated-root'))
     await expectRule(verify(request, response), 'chain', 'invalid-certificate')
+  })
+  test('v2 only: a root that issued the chain but is outside its validity is expired-proof (certificate-time)', async () => {
+    const rootNotBefore = parseCertificate(decodeBase64(ROOT_A, 4096), 'anchor').notBefore
+    const now = rootNotBefore - 100
+    const request = v2Request()
+    const response = signV2(request, credential, { now })
+    await expectRule(verify(request, response, now), 'certificate-time', 'expired-proof')
   })
   test('the v1 leaf floor applies to the v2 leaf', async () => {
     const { request, response } = signed()

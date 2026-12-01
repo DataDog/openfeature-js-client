@@ -604,7 +604,12 @@ export async function verifyChain(
   expiresAt: number,
   floorNow: number,
   storedMinimumNotBefore: (anchorKey: string) => number,
-  floors: ClockFloors
+  floors: ClockFloors,
+  /**
+   * v2 only: a root that links to the chain but is outside its validity at the proof times is `expired-proof`.
+   * v1 keeps `invalid-certificate` for it, as in #485.
+   */
+  anchorTimeIsExpiry = false
 ): Promise<VerifiedChain> {
   const leaf = parseCertificate(leafDer, 'leaf')
   // As the edge and the issuance policy: a leaf lives at most 120 h, plus 5 min of backdating. Leaf only.
@@ -648,8 +653,7 @@ export async function verifyChain(
       /* Try only explicitly configured anchors; never learn roots from the response. */
     }
   }
-  // As the certificate windows below: a root that links but is not valid at the proof times is a time failure.
-  requireCondition(anchor || !anchorOutsideValidity, 'expired-proof', 'certificate-time')
+  requireCondition(anchor || !anchorTimeIsExpiry || !anchorOutsideValidity, 'expired-proof', 'certificate-time')
   requireCondition(anchor, 'invalid-certificate', 'chain')
   // A clock set back below the last verified issued-at cannot make an older proof current again.
   requireCondition(

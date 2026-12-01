@@ -1110,3 +1110,13 @@ describe('leaf validity span', () => {
     }
   })
 })
+
+test('v1 keeps invalid-certificate for a root that issued the chain but is outside its validity (v2 differs)', async () => {
+  const rootNotBefore = parseCertificate(decodeBase64(ROOT_A, 4096), 'anchor').notBefore
+  const now = rootNotBefore - 100
+  const request = signingRequest()
+  const response = signedResponse(request, loadCredential('one-intermediate'), now)
+  await expect(verifyResponse(request, response, [ROOT_A], now)).rejects.toMatchObject({
+    reason: 'invalid-certificate',
+  })
+})

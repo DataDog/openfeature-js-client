@@ -221,7 +221,8 @@ export function createResponseSigningController(
       mode,
       stage,
       reason,
-      ...(rule && { rule }),
+      // v2 only, so that v1 debug events stay as in #485.
+      ...(rule && version === 2 && { rule }),
       action: mode === 'required' ? 'reject_response' : 'continue_unverified',
     }))
     if (mode === 'required')

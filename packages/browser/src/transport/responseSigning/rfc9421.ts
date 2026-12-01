@@ -465,7 +465,8 @@ export async function verifyResponseV2(
       expires,
       floorNow,
       storedMinimumNotBefore,
-      floors
+      floors,
+      true
     )
   } catch (error) {
     if (error instanceof ResponseVerificationError && !error.rule)

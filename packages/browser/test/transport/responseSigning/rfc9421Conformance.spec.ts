@@ -15,7 +15,7 @@ import { verifyResponseV2 } from '../../../src/transport/responseSigning/rfc9421
 
 const directory = join(__dirname, '../../ffe-response-signing-data/response-signing/v2')
 /** Update with the submodule commit, after a review of the corpus changes. */
-const MANIFEST_SHA256 = 'e2cf47dfbb5ac73b3668fde53d61044d6b66d220041f3ba0da450d2150c44753'
+const MANIFEST_SHA256 = '3e8669b0a51968479c8a1704fa933b583611b82d32585163a59e5eee1eaa243f'
 
 interface Case {
   id: string
