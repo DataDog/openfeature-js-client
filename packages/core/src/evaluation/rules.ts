@@ -25,6 +25,14 @@ export enum OperatorType {
 
 const supportedOperators = new Set<string>(Object.values(OperatorType))
 
+// A list of one element keeps the scan; a Set is not faster there.
+const MIN_INDEXED_LIST_LENGTH = 2
+
+// ONE_OF and NOT_ONE_OF lists that passed validation, with a Set of their elements. A list is
+// part of a configuration snapshot and must not change after its first evaluation, so the
+// list's identity is the key (see prepareUniversalFlagConfiguration).
+const validatedStringLists = new WeakMap<readonly unknown[], ReadonlySet<string> | undefined>()
+
 type NumericOperator = OperatorType.GTE | OperatorType.GT | OperatorType.LTE | OperatorType.LT
 
 type SemVerOperator =
@@ -142,7 +150,7 @@ function isValidOperatorOperand(operator: string, value: unknown): boolean {
     return typeof value === 'number' && Number.isFinite(value)
   }
   if (operator === OperatorType.ONE_OF || operator === OperatorType.NOT_ONE_OF) {
-    return Array.isArray(value) && value.every((item) => typeof item === 'string')
+    return isValidStringList(value)
   }
   if (operator === OperatorType.IS_NULL) {
     return typeof value === 'boolean'
@@ -337,8 +345,43 @@ function evaluateSemverCondition(
   }
 }
 
+/**
+ * @internal Validate a ONE_OF or NOT_ONE_OF list once and index it for membership tests. A
+ * list that passed stays valid: a later call costs one lookup instead of a walk over the list.
+ */
+export function isValidStringList(value: unknown): value is string[] {
+  if (!Array.isArray(value)) return false
+  if (validatedStringLists.has(value)) return true
+  if (!value.every((item) => typeof item === 'string')) return false
+  validatedStringLists.set(value, value.length >= MIN_INDEXED_LIST_LENGTH ? new Set(value) : undefined)
+  return true
+}
+
+/** @internal Index the ONE_OF and NOT_ONE_OF lists of a flag's rules ahead of its first evaluation. */
+export function prepareMembershipIndexes(allocations: readonly unknown[]): void {
+  for (const allocation of allocations) {
+    const rules = isRecord(allocation) ? allocation.rules : undefined
+    if (!Array.isArray(rules)) continue
+    for (const rule of rules) {
+      const conditions = isRecord(rule) ? rule.conditions : undefined
+      if (!Array.isArray(conditions)) continue
+      for (const condition of conditions) {
+        if (
+          isRecord(condition) &&
+          (condition.operator === OperatorType.ONE_OF || condition.operator === OperatorType.NOT_ONE_OF)
+        ) {
+          isValidStringList(condition.value)
+        }
+      }
+    }
+  }
+}
+
 function isOneOf(attributeValue: string, conditionValues: string[]) {
-  return conditionValues.includes(attributeValue)
+  // Set.has and Array.includes both use SameValueZero, so the index gives the scan's result.
+  // Lists that skipped validation (direct matchesRule callers) keep the scan.
+  const index = validatedStringLists.get(conditionValues)
+  return index ? index.has(attributeValue) : conditionValues.includes(attributeValue)
 }
 
 function isNotOneOf(attributeValue: string, conditionValues: string[]) {
