@@ -134,7 +134,7 @@ const RULES = {
   'chain-count': 'invalid-proof',
   'chain-encoding': 'invalid-proof',
   'covered-component-absent': 'invalid-proof',
-  'multiple-field-lines': 'invalid-proof',
+  'combined-response-header': 'invalid-proof',
   'header-value-not-ascii': 'invalid-proof',
   'minimum-leaf-not-before-syntax': 'invalid-proof',
   'response-time': 'expired-proof',
@@ -256,13 +256,15 @@ export function validateSigningRequestV2(request: SigningRequest): CheckedReques
     return check(false, 'accept-signature') as never
   }
   const members = dictionary.filter(([label]) => label === V2_LABEL)
-  check(members.length === 1 && isInnerList(members[0][1]), 'accept-signature')
+  // Exactly one member, label ffe.
+  check(dictionary.length === 1 && members.length === 1 && isInnerList(members[0][1]), 'accept-signature')
   const list = members[0][1] as InnerList
   const requested = components(list, 'accept-signature')
   const keys = requested.map(componentKey)
   check(new Set(keys).size === keys.length, 'accept-signature')
   check(
-    REQUESTED_COMPONENTS.every((component) => keys.includes(componentKey(component))),
+    keys.length === REQUESTED_COMPONENTS.length &&
+      REQUESTED_COMPONENTS.every((component) => keys.includes(componentKey(component))),
     'accept-signature'
   )
   check(
@@ -308,14 +310,13 @@ function derived(name: string, request: SigningRequest, url: URL): string {
 }
 
 /**
- * A covered response header value. Fetch joins repeated field lines with ", ", so a comma in a single-value header
- * means more than one line. The chain joins its entries with ',' and no space.
+ * A covered response header value. Rule 5: a comma is a reject, except in the chain, which joins its entries with ','.
+ * Fetch joins repeated field lines with ", ", so two lines also fail here.
  */
 function responseValue(headers: Headers, name: string): string {
   const value = headers.get(name)
   check(value !== null, 'covered-component-absent')
-  if (name === SIGNING_CHAIN_HEADER) check(!value.includes(', '), 'multiple-field-lines')
-  else if (name !== RESPONSE_DIGEST_HEADER) check(!value.includes(','), 'multiple-field-lines')
+  check(name === SIGNING_CHAIN_HEADER || !value.includes(','), 'combined-response-header')
   check(PRINTABLE_ASCII.test(value), 'header-value-not-ascii')
   return value.trim()
 }
@@ -372,12 +373,11 @@ export async function verifyResponseV2(
   check(isInnerList(input), 'signature-input-syntax')
   check(!isInnerList(signatureMember), 'signature-syntax')
   const signatureItem = signatureMember.item
-  check(signatureItem.type === 'bytes' && signatureItem.canonical, 'signature-syntax')
+  // Rule 6: the Signature member has no parameters.
+  check(signatureItem.type === 'bytes' && signatureItem.canonical && !signatureMember.params.length, 'signature-syntax')
   const certificateValue = proofHeader(response.headers, SIGNING_CERTIFICATE_HEADER)
   const chainValue = proofHeader(response.headers, SIGNING_CHAIN_HEADER)
   proofHeader(response.headers, RESPONSE_DIGEST_HEADER)
-  // A comma in the leaf header, or ", " in the chain, is a second field line of a proof header.
-  check(!certificateValue.includes(',') && !chainValue.includes(', '), 'duplicate-proof')
 
   // Step 4: rules 1, 2 and 3.
   const covered = components(input, 'component-not-allowed')
@@ -405,7 +405,7 @@ export async function verifyResponseV2(
   check(chainValue.length <= MAX_INTERMEDIATES * (MAX_BASE64_CERTIFICATE + 1) - 1, 'chain-count')
   const entries = chainValue.split(',')
   check(entries.length >= 1 && entries.length <= MAX_INTERMEDIATES, 'chain-count')
-  const intermediateDers = entries.map((entry) => base64(entry, MAX_CERTIFICATE, 'chain-encoding', 'chain-encoding'))
+  const intermediateDers = entries.map((entry) => base64(entry, MAX_CERTIFICATE, 'chain-encoding', 'certificate-size'))
   check(keyid === hex(await sha256(leafDer)), 'parameter-keyid')
 
   // Step 7: rule 5, and the signature base lines.

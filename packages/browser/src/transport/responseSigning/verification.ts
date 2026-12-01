@@ -619,6 +619,8 @@ export async function verifyChain(
   let anchor: ParsedCertificate | undefined
   let anchorKey = ''
   let effectiveNow = floorNow
+  /** A configured root links to the chain, but the proof or the clock is outside its validity. */
+  let anchorOutsideValidity = false
   for (const root of trustedRoots) {
     try {
       const candidateDer = decodeBase64(root, MAX_CERTIFICATE)
@@ -641,10 +643,13 @@ export async function verifyChain(
         effectiveNow = candidateNow
         break
       }
+      anchorOutsideValidity = true
     } catch {
       /* Try only explicitly configured anchors; never learn roots from the response. */
     }
   }
+  // As the certificate windows below: a root that links but is not valid at the proof times is a time failure.
+  requireCondition(anchor || !anchorOutsideValidity, 'expired-proof', 'certificate-time')
   requireCondition(anchor, 'invalid-certificate', 'chain')
   // A clock set back below the last verified issued-at cannot make an older proof current again.
   requireCondition(
