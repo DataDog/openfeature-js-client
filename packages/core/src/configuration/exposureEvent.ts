@@ -1,4 +1,5 @@
 import type { EvaluationContext, EvaluationDetails, FlagValue } from '@openfeature/core'
+import type { DatadogEvaluationDetails } from '../evaluation/extended-evaluation-details'
 import type { ExposureEvent } from './exposureEvent.types'
 
 export function createExposureEvent<T extends FlagValue>(
@@ -43,5 +44,28 @@ export function createExposureEvent(
       id,
       attributes,
     },
+  } satisfies ExposureEvent
+}
+
+/**
+ * Builds an exposure from rehydrated Datadog evaluation details without
+ * manufacturing OpenFeature flag metadata for dependency evaluations.
+ */
+export function createExposureEventFromEvaluationDetails(
+  context: EvaluationContext,
+  details: Pick<
+    DatadogEvaluationDetails,
+    'allocationKey' | 'doLog' | 'flagKey' | 'isPresentInAssignment' | 'serialId' | 'variant'
+  >
+): ExposureEvent | undefined {
+  if (!details.isPresentInAssignment || !details.doLog || !details.allocationKey || !details.variant) return undefined
+
+  const { targetingKey: id = '', ...attributes } = context
+  return {
+    allocation: { key: details.allocationKey },
+    flag: { key: details.flagKey },
+    variant: { key: details.variant },
+    ...(typeof details.serialId === 'number' ? { serial_id: details.serialId } : {}),
+    subject: { id, attributes },
   } satisfies ExposureEvent
 }

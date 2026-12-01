@@ -1,5 +1,6 @@
 import { ErrorCode, type EvaluationContext, type EvaluationDetails } from '@openfeature/core'
 import { FlagEvaluationAggregator } from '../../src/configuration/flagEvaluationAggregator'
+import type { DatadogEvaluationDetails } from '../../src/evaluation/extended-evaluation-details'
 
 describe('FlagEvaluationAggregator', () => {
   let aggregator: FlagEvaluationAggregator
@@ -45,6 +46,46 @@ describe('FlagEvaluationAggregator', () => {
         allocation: { key: 'allocation-123' },
         targeting_key: 'user123',
         timestamp: expect.any(Number),
+      }),
+    ])
+  })
+
+  it('aggregates rehydrated dependency details with routed evaluation features', () => {
+    const details: DatadogEvaluationDetails = {
+      flagKey: 'parent',
+      value: true,
+      valueType: 'boolean',
+      variant: 'parent-on',
+      reason: 'TARGETING_MATCH',
+      evaluatedAtMs: 1234,
+      observeFullEvaluationData: true,
+      allocationKey: 'parent-allocation',
+      targetingRuleKey: 'parent-rule',
+      serialId: 7,
+      doLog: true,
+      isPresentInAssignment: true,
+      features: {
+        evaluationEvent: { included: 'yes' },
+        exposureEvent: { excluded: 'no' },
+      },
+    }
+
+    aggregator.addDatadogEvaluation({ targetingKey: 'subject', country: 'CA' }, details)
+    aggregator.start()
+    jest.advanceTimersByTime(100)
+
+    expect(onFlushSpy).toHaveBeenCalledWith([
+      expect.objectContaining({
+        flag: { key: 'parent' },
+        variant: { key: 'parent-on' },
+        allocation: { key: 'parent-allocation' },
+        targeting_rule: { key: 'parent-rule' },
+        targeting_key: 'subject',
+        context: { evaluation: { country: 'CA' } },
+        features: { included: 'yes' },
+        first_evaluation: 1234,
+        last_evaluation: 1234,
+        runtime_default_used: false,
       }),
     ])
   })

@@ -36,6 +36,7 @@ import {
   createParentEvaluationDetailsWire,
   EXTENDED_EVALUATION_DETAILS_METADATA_KEY,
   encodeExtendedEvaluationDetails,
+  type ParentEvaluationDetailsWire,
 } from './extended-evaluation-details'
 import { evaluatePrecomputedConfiguration } from './precomputed-evaluation'
 import type { FlagEvaluation, ResolveFlagEvaluation } from './rules'
@@ -268,9 +269,7 @@ export function evaluateRulesBasedConfigurationWithTrace<T extends FlagValueType
   const details = attachExtendedEvaluationDetails(
     { ...trace.details, flagMetadata: { ...trace.details.flagMetadata, ...metadata } },
     trace.dependencyEvaluations,
-    trace.dependencyExposures,
-    evaluationTimestampMs,
-    observeFullEvaluationData
+    trace.dependencyExposures
   )
   return {
     details,
@@ -282,19 +281,17 @@ export function evaluateRulesBasedConfigurationWithTrace<T extends FlagValueType
 function attachExtendedEvaluationDetails<T extends FlagValue>(
   details: ResolutionDetails<T>,
   dependencyEvaluations: readonly DependencyEvaluation[],
-  dependencyExposures: readonly DependencyExposureCandidate[],
-  evaluatedAtMs: number,
-  observeFullEvaluationData: boolean
+  dependencyExposures: readonly DependencyExposureCandidate[]
 ): ResolutionDetails<T> {
   if (dependencyEvaluations.length === 0) return details
   const present = new Set(dependencyExposures.map(({ flagKey }) => flagKey))
+  const parentEvaluations = dependencyEvaluations.map(({ flagKey, details: parentDetails }) =>
+    createParentEvaluationDetailsWire(flagKey, parentDetails, present.has(flagKey))
+  )
+  if (parentEvaluations.some((parent) => parent === undefined)) return details
   const encoded = encodeExtendedEvaluationDetails({
     version: 1,
-    evaluatedAtMs,
-    observeFullEvaluationData,
-    parentEvaluations: dependencyEvaluations.map(({ flagKey, details: parentDetails }) =>
-      createParentEvaluationDetailsWire(flagKey, parentDetails, present.has(flagKey))
-    ),
+    parentEvaluations: parentEvaluations as ParentEvaluationDetailsWire[],
   })
   if (encoded === undefined) return details
   return {

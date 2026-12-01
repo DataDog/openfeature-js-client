@@ -28,6 +28,7 @@ import {
   EXTENDED_EVALUATION_DETAILS_METADATA_KEY,
   encodeExtendedEvaluationDetails,
   type ParentEvaluationDetailsWire,
+  toOpenFeatureErrorCode,
 } from './extended-evaluation-details'
 import { getOwnProperty } from './getOwnProperty'
 import { createSplitFeatureMetadata, HAS_EVALUATION_FEATURES_METADATA_KEY } from './split-features'
@@ -95,8 +96,6 @@ export function evaluatePrecomputedConfiguration<T extends FlagValueType>(
       selection.configuration,
       flagKey,
       selection.encoding,
-      evaluatedAtMs,
-      observeFullEvaluationData,
       logger
     )
   }
@@ -116,8 +115,6 @@ function attachPrecomputedExtendedEvaluationDetails<T extends FlagValueType>(
   precomputed: PrecomputedConfiguration,
   rootFlagKey: string,
   encoding: FlagKeyObfuscation | undefined,
-  evaluatedAtMs: number,
-  observeFullEvaluationData: boolean,
   logger: Logger
 ): ResolutionDetails<FlagTypeToValue<T>> {
   const rootLookup = encoding ? encodePrecomputedFlagKey(rootFlagKey, encoding) : { key: rootFlagKey }
@@ -134,8 +131,6 @@ function attachPrecomputedExtendedEvaluationDetails<T extends FlagValueType>(
   if (parentEvaluations === undefined) return details
   const encoded = encodeExtendedEvaluationDetails({
     version: 1,
-    evaluatedAtMs,
-    observeFullEvaluationData,
     parentEvaluations,
   })
   if (encoded === undefined) return details
@@ -165,8 +160,7 @@ function createPrecomputedParentEvaluations(
       parents.push({
         flagKey: decoded.key,
         reason: 'ERROR',
-        errorCode: dependency.errorCode,
-        runtimeDefault: true,
+        errorCode: toOpenFeatureErrorCode(dependency.errorCode),
         doLog: false,
         isPresentInAssignment: false,
       })
@@ -174,7 +168,14 @@ function createPrecomputedParentEvaluations(
     }
     const parent = lookupPrecomputedFlag(precomputed, decoded.key, encoding)
     if (parent === undefined) return undefined
-    parents.push(createPrecomputedParentEvaluation(decoded.key, parent, dependency.isPresentInAssignment, logger))
+    const parentEvaluation = createPrecomputedParentEvaluation(
+      decoded.key,
+      parent,
+      dependency.isPresentInAssignment,
+      logger
+    )
+    if (parentEvaluation === undefined) return undefined
+    parents.push(parentEvaluation)
   }
   return parents
 }
@@ -193,7 +194,7 @@ function createPrecomputedParentEvaluation(
   flag: PrecomputedFlag,
   isPresentInAssignment: boolean,
   logger: Logger
-): ParentEvaluationDetailsWire {
+): ParentEvaluationDetailsWire | undefined {
   const { entries: featureEntries, hasEvaluationFeatures } = createSplitFeatureMetadata(flag.features, logger)
   return createParentEvaluationDetailsWire(
     flagKey,

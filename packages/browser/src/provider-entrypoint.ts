@@ -1,3 +1,9 @@
+export {
+  type DatadogEvaluationDetails,
+  type ExtendedEvaluationDetails,
+  rehydrateEvaluationDetails,
+} from '@datadog/flagging-core'
+
 export type {
   EvaluationTelemetryOptOutConfiguration,
   FlaggingInitConfiguration,

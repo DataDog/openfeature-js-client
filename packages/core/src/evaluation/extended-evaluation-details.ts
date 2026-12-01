@@ -1,4 +1,4 @@
-import type { EvaluationDetails, FlagMetadata, FlagValue, ResolutionDetails } from '@openfeature/core'
+import type { ErrorCode, EvaluationDetails, FlagMetadata, FlagValue, ResolutionDetails } from '@openfeature/core'
 import { encodeUtf8 } from '../utf8'
 import {
   type FeatureValue,
@@ -20,11 +20,24 @@ const MAX_VALUE_NODES = 2 * 1024
 
 export type EvaluationValueType = 'boolean' | 'string' | 'integer' | 'double' | 'object'
 
-export type ExtendedEvaluationDetailsWireV1 = {
+export type ExtendedEvaluationDetailsWire = {
   version: 1
-  evaluatedAtMs: number
-  observeFullEvaluationData: boolean
   parentEvaluations: ParentEvaluationDetailsWire[]
+}
+
+export type FeatureMap = Record<string, FeatureValue>
+
+export type RoutedFeaturesWire = {
+  values: Array<[key: string, value: FeatureValue]>
+  publicHook?: number[]
+  exposureEvent?: number[]
+  evaluationEvent?: number[]
+}
+
+export type RoutedFeatures = {
+  publicHook?: FeatureMap
+  exposureEvent?: FeatureMap
+  evaluationEvent?: FeatureMap
 }
 
 export type ParentEvaluationDetailsWire = {
@@ -33,16 +46,15 @@ export type ParentEvaluationDetailsWire = {
   valueType?: EvaluationValueType
   variant?: string
   reason: string
-  errorCode?: string
+  errorCode?: ErrorCode
   sanitizedErrorMessage?: string
-  runtimeDefault: boolean
   allocationKey?: string
   targetingRuleKey?: string
   serialId?: number
   doLog: boolean
   isPresentInAssignment: boolean
   exposureCacheHit?: boolean
-  features?: Record<string, FeatureValue>
+  features?: RoutedFeaturesWire
 }
 
 export type DatadogEvaluationDetails<T extends FlagValue = FlagValue> = {
@@ -51,18 +63,17 @@ export type DatadogEvaluationDetails<T extends FlagValue = FlagValue> = {
   valueType?: EvaluationValueType
   variant?: string
   reason: string
-  errorCode?: string
+  errorCode?: ErrorCode
   errorMessage?: string
   evaluatedAtMs: number
   observeFullEvaluationData: boolean
-  runtimeDefault: boolean
   allocationKey?: string
   targetingRuleKey?: string
   serialId?: number
   doLog: boolean
   isPresentInAssignment: boolean
   exposureCacheHit?: boolean
-  features?: Record<string, FeatureValue>
+  features?: RoutedFeatures
 }
 
 export type ExtendedEvaluationDetails<T extends FlagValue = FlagValue> = DatadogEvaluationDetails<T> & {
@@ -77,14 +88,15 @@ export function createParentEvaluationDetailsWire(
   flagKey: string,
   details: Omit<ResolutionDetails<FlagValue>, 'value'> & { value?: FlagValue },
   isPresentInAssignment: boolean
-): ParentEvaluationDetailsWire {
+): ParentEvaluationDetailsWire | undefined {
   const metadata = details.flagMetadata
   const valueType = readValueType(metadata, details.value)
   const allocationKey = readStringMetadata(metadata, '__dd_allocation_key', 'allocationKey')
   const targetingRuleKey = readStringMetadata(metadata, 'targetingRuleKey')
   const serialId = readFiniteNumberMetadata(metadata, '__dd_split_serial_id')
   const exposureCacheHit = readBooleanMetadata(metadata, '__dd_exposure_cache_hit')
-  const features = readObserverFeatures(metadata)
+  const routedFeatures = readRoutedFeaturesWire(metadata)
+  if (!routedFeatures.valid) return undefined
   const succeeded = details.errorCode === undefined && details.reason !== 'ERROR'
   return {
     flagKey,
@@ -93,19 +105,18 @@ export function createParentEvaluationDetailsWire(
     ...(details.variant === undefined ? {} : { variant: details.variant }),
     reason: details.reason ?? 'UNKNOWN',
     ...(details.errorCode === undefined ? {} : { errorCode: details.errorCode }),
-    runtimeDefault: details.variant == null,
     ...(allocationKey === undefined ? {} : { allocationKey }),
     ...(targetingRuleKey === undefined ? {} : { targetingRuleKey }),
     ...(serialId === undefined ? {} : { serialId }),
     doLog: readBooleanMetadata(metadata, '__dd_do_log', 'doLog') === true,
     isPresentInAssignment,
     ...(exposureCacheHit === undefined ? {} : { exposureCacheHit }),
-    ...(features === undefined ? {} : { features }),
+    ...(routedFeatures.features === undefined ? {} : { features: routedFeatures.features }),
   }
 }
 
 /** Encodes the canonical V1 envelope. Invalid or excessive input is omitted. */
-export function encodeExtendedEvaluationDetails(wire: ExtendedEvaluationDetailsWireV1): string | undefined {
+export function encodeExtendedEvaluationDetails(wire: ExtendedEvaluationDetailsWire): string | undefined {
   try {
     const normalized = normalizeEnvelope(wire)
     if (normalized === undefined) return undefined
@@ -113,6 +124,31 @@ export function encodeExtendedEvaluationDetails(wire: ExtendedEvaluationDetailsW
     return encodeUtf8(encoded).length <= MAX_ENVELOPE_BYTES ? encoded : undefined
   } catch {
     return undefined
+  }
+}
+
+/**
+ * Adds immutable exposure-cache verdicts to dependency records before
+ * OpenFeature freezes the root metadata. A missing verdict remains absent.
+ * Invalid envelopes and callback failures leave the metadata unchanged.
+ */
+export function updateParentExposureCacheVerdicts(
+  metadata: FlagMetadata,
+  getVerdict: (parent: Readonly<ParentEvaluationDetailsWire>) => boolean | undefined
+): boolean {
+  try {
+    const envelope = decodeEnvelope(metadata)
+    if (envelope === undefined) return false
+    const parentEvaluations = envelope.parentEvaluations.map((parent) => {
+      const verdict = getVerdict(parent)
+      return verdict === undefined ? parent : { ...parent, exposureCacheHit: verdict }
+    })
+    const encoded = encodeExtendedEvaluationDetails({ ...envelope, parentEvaluations })
+    if (encoded === undefined) return false
+    metadata[EXTENDED_EVALUATION_DETAILS_METADATA_KEY] = encoded
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -132,12 +168,12 @@ export function rehydrateEvaluationDetails<T extends FlagValue>(
     ...root,
     parentEvaluations:
       envelope?.parentEvaluations.map((parent) =>
-        toDatadogParentDetails(parent, envelope.evaluatedAtMs, envelope.observeFullEvaluationData)
+        toDatadogParentDetails(parent, evaluatedAtMs, observeFullEvaluationData)
       ) ?? [],
   }
 }
 
-function decodeEnvelope(metadata: FlagMetadata | undefined): ExtendedEvaluationDetailsWireV1 | undefined {
+function decodeEnvelope(metadata: FlagMetadata | undefined): ExtendedEvaluationDetailsWire | undefined {
   try {
     const encoded = metadata?.[EXTENDED_EVALUATION_DETAILS_METADATA_KEY]
     if (typeof encoded !== 'string' || encodeUtf8(encoded).length > MAX_ENVELOPE_BYTES) return undefined
@@ -147,9 +183,8 @@ function decodeEnvelope(metadata: FlagMetadata | undefined): ExtendedEvaluationD
   }
 }
 
-function normalizeEnvelope(value: unknown): ExtendedEvaluationDetailsWireV1 | undefined {
+function normalizeEnvelope(value: unknown): ExtendedEvaluationDetailsWire | undefined {
   if (!isRecord(value) || value.version !== ENVELOPE_VERSION) return undefined
-  if (!isFiniteNumber(value.evaluatedAtMs) || typeof value.observeFullEvaluationData !== 'boolean') return undefined
   if (!Array.isArray(value.parentEvaluations) || value.parentEvaluations.length > MAX_PARENT_EVALUATIONS) {
     return undefined
   }
@@ -161,8 +196,6 @@ function normalizeEnvelope(value: unknown): ExtendedEvaluationDetailsWireV1 | un
   }
   return {
     version: ENVELOPE_VERSION,
-    evaluatedAtMs: value.evaluatedAtMs,
-    observeFullEvaluationData: value.observeFullEvaluationData,
     parentEvaluations,
   }
 }
@@ -170,18 +203,18 @@ function normalizeEnvelope(value: unknown): ExtendedEvaluationDetailsWireV1 | un
 function normalizeParent(value: unknown): ParentEvaluationDetailsWire | undefined {
   if (!isRecord(value)) return undefined
   if (!isBoundedString(value.flagKey) || !isBoundedString(value.reason)) return undefined
-  if (typeof value.runtimeDefault !== 'boolean' || typeof value.doLog !== 'boolean') return undefined
+  if (typeof value.doLog !== 'boolean') return undefined
   if (typeof value.isPresentInAssignment !== 'boolean') return undefined
   if (value.value !== undefined && !isBoundedFlagValue(value.value)) return undefined
   if (value.valueType !== undefined && !isEvaluationValueType(value.valueType)) return undefined
   if (!isOptionalBoundedString(value.variant)) return undefined
-  if (!isOptionalBoundedString(value.errorCode)) return undefined
+  if (value.errorCode !== undefined && !isOpenFeatureErrorCode(value.errorCode)) return undefined
   if (!isOptionalBoundedString(value.sanitizedErrorMessage)) return undefined
   if (!isOptionalBoundedString(value.allocationKey)) return undefined
   if (!isOptionalBoundedString(value.targetingRuleKey)) return undefined
   if (value.serialId !== undefined && !isFiniteNumber(value.serialId)) return undefined
   if (value.exposureCacheHit !== undefined && typeof value.exposureCacheHit !== 'boolean') return undefined
-  const features = normalizeFeatures(value.features)
+  const features = normalizeRoutedFeaturesWire(value.features)
   if (value.features !== undefined && features === undefined) return undefined
   return {
     flagKey: value.flagKey,
@@ -191,7 +224,6 @@ function normalizeParent(value: unknown): ParentEvaluationDetailsWire | undefine
     reason: value.reason,
     ...(value.errorCode === undefined ? {} : { errorCode: value.errorCode }),
     ...(value.sanitizedErrorMessage === undefined ? {} : { sanitizedErrorMessage: value.sanitizedErrorMessage }),
-    runtimeDefault: value.runtimeDefault,
     ...(value.allocationKey === undefined ? {} : { allocationKey: value.allocationKey }),
     ...(value.targetingRuleKey === undefined ? {} : { targetingRuleKey: value.targetingRuleKey }),
     ...(value.serialId === undefined ? {} : { serialId: value.serialId }),
@@ -213,7 +245,7 @@ function toDatadogRootDetails<T extends FlagValue>(
   const targetingRuleKey = readStringMetadata(metadata, 'targetingRuleKey')
   const serialId = readFiniteNumberMetadata(metadata, '__dd_split_serial_id')
   const exposureCacheHit = readBooleanMetadata(metadata, '__dd_exposure_cache_hit')
-  const features = readObserverFeatures(metadata)
+  const features = readRuntimeFeatures(metadata)
   const succeeded = details.errorCode === undefined && details.reason !== 'ERROR'
   return {
     flagKey: details.flagKey,
@@ -225,7 +257,6 @@ function toDatadogRootDetails<T extends FlagValue>(
     ...(details.errorMessage === undefined ? {} : { errorMessage: details.errorMessage }),
     evaluatedAtMs,
     observeFullEvaluationData,
-    runtimeDefault: details.variant == null,
     ...(allocationKey === undefined ? {} : { allocationKey }),
     ...(targetingRuleKey === undefined ? {} : { targetingRuleKey }),
     ...(serialId === undefined ? {} : { serialId }),
@@ -251,14 +282,13 @@ function toDatadogParentDetails(
     ...(parent.sanitizedErrorMessage === undefined ? {} : { errorMessage: parent.sanitizedErrorMessage }),
     evaluatedAtMs,
     observeFullEvaluationData,
-    runtimeDefault: parent.runtimeDefault,
     ...(parent.allocationKey === undefined ? {} : { allocationKey: parent.allocationKey }),
     ...(parent.targetingRuleKey === undefined ? {} : { targetingRuleKey: parent.targetingRuleKey }),
     ...(parent.serialId === undefined ? {} : { serialId: parent.serialId }),
     doLog: parent.doLog,
     isPresentInAssignment: parent.isPresentInAssignment,
     ...(parent.exposureCacheHit === undefined ? {} : { exposureCacheHit: parent.exposureCacheHit }),
-    ...(parent.features === undefined ? {} : { features: parent.features }),
+    ...(parent.features === undefined ? {} : { features: toRuntimeFeatures(parent.features) }),
   }
 }
 
@@ -331,47 +361,150 @@ function readBooleanMetadata(metadata: FlagMetadata | undefined, ...keys: string
   return undefined
 }
 
-function readObserverFeatures(metadata: FlagMetadata | undefined): Record<string, FeatureValue> | undefined {
-  if (metadata === undefined) return undefined
+type FeatureRoute = 'publicHook' | 'exposureEvent' | 'evaluationEvent'
+
+type RoutedFeaturesReadResult =
+  { valid: true; features: RoutedFeaturesWire | undefined } | { valid: false; features?: never }
+
+const FEATURE_ROUTES: FeatureRoute[] = ['publicHook', 'exposureEvent', 'evaluationEvent']
+
+function readRoutedFeaturesWire(metadata: FlagMetadata | undefined): RoutedFeaturesReadResult {
+  if (metadata === undefined) return { valid: true, features: undefined }
   try {
-    const entries = Object.entries(metadata)
-      .filter(
-        ([key, value]) =>
-          isFeatureMetadataKey(key) &&
-          (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean')
-      )
-      .sort(([left], [right]) => left.localeCompare(right))
-    if (entries.length === 0) return undefined
-    const features: Record<string, FeatureValue> = Object.create(null)
-    for (const [key, value] of entries) features[key] = value as FeatureValue
-    return features
+    const byKey = new Map<string, { value: FeatureValue; routes: Set<FeatureRoute> }>()
+    for (const [metadataKey, value] of Object.entries(metadata)) {
+      const feature = parseFeatureMetadataKey(metadataKey)
+      if (feature === undefined) continue
+      if (!isBoundedFeatureKey(feature.key) || !isBoundedFeatureValue(value)) return { valid: false }
+      const existing = byKey.get(feature.key)
+      if (existing !== undefined && existing.value !== value) return { valid: false }
+      if (existing === undefined) {
+        if (byKey.size >= MAX_FEATURES) return { valid: false }
+        byKey.set(feature.key, { value, routes: new Set([feature.route]) })
+      } else {
+        existing.routes.add(feature.route)
+      }
+    }
+    if (byKey.size === 0) return { valid: true, features: undefined }
+
+    const values = [...byKey.entries()]
+      .sort(([left], [right]) => compareFeatureKeys(left, right))
+      .map(([key, { value }]) => [key, value] as [string, FeatureValue])
+    const routeIndices: Record<FeatureRoute, number[]> = {
+      publicHook: [],
+      exposureEvent: [],
+      evaluationEvent: [],
+    }
+    values.forEach(([key], index) => {
+      for (const route of byKey.get(key)!.routes) routeIndices[route].push(index)
+    })
+    return {
+      valid: true,
+      features: {
+        values,
+        ...(routeIndices.publicHook.length === 0 ? {} : { publicHook: routeIndices.publicHook }),
+        ...(routeIndices.exposureEvent.length === 0 ? {} : { exposureEvent: routeIndices.exposureEvent }),
+        ...(routeIndices.evaluationEvent.length === 0 ? {} : { evaluationEvent: routeIndices.evaluationEvent }),
+      },
+    }
   } catch {
-    return undefined
+    return { valid: false }
   }
 }
 
-function isFeatureMetadataKey(key: string): boolean {
-  return (
-    key.startsWith(METADATA_FEATURE_PREFIX) ||
-    key.startsWith(METADATA_EXPOSURE_FEATURE_PREFIX) ||
-    key.startsWith(METADATA_EVALUATION_FEATURE_PREFIX)
-  )
+function parseFeatureMetadataKey(key: string): { key: string; route: FeatureRoute } | undefined {
+  if (key.startsWith(METADATA_FEATURE_PREFIX)) {
+    return { key: key.slice(METADATA_FEATURE_PREFIX.length), route: 'publicHook' }
+  }
+  if (key.startsWith(METADATA_EXPOSURE_FEATURE_PREFIX)) {
+    return { key: key.slice(METADATA_EXPOSURE_FEATURE_PREFIX.length), route: 'exposureEvent' }
+  }
+  if (key.startsWith(METADATA_EVALUATION_FEATURE_PREFIX)) {
+    return { key: key.slice(METADATA_EVALUATION_FEATURE_PREFIX.length), route: 'evaluationEvent' }
+  }
+  return undefined
 }
 
-function normalizeFeatures(value: unknown): Record<string, FeatureValue> | undefined {
+function normalizeRoutedFeaturesWire(value: unknown): RoutedFeaturesWire | undefined {
   if (value === undefined) return undefined
-  if (!isRecord(value)) return undefined
-  const entries = Object.entries(value)
-  if (entries.length > MAX_FEATURES) return undefined
-  const result: Record<string, FeatureValue> = Object.create(null)
-  for (const [key, feature] of entries) {
-    if (key.length === 0 || key.length > MAX_FEATURE_KEY_LENGTH) return undefined
-    if (typeof feature === 'number' && !Number.isFinite(feature)) return undefined
-    if (typeof feature === 'string' && feature.length > MAX_STRING_LENGTH) return undefined
-    if (typeof feature !== 'string' && typeof feature !== 'number' && typeof feature !== 'boolean') return undefined
-    result[key] = feature
+  if (!isRecord(value) || !Array.isArray(value.values) || value.values.length > MAX_FEATURES) return undefined
+
+  const indexedValues: Array<{ oldIndex: number; key: string; value: FeatureValue }> = []
+  const seenKeys = new Set<string>()
+  for (let oldIndex = 0; oldIndex < value.values.length; oldIndex++) {
+    const tuple = value.values[oldIndex]
+    if (!Array.isArray(tuple) || tuple.length !== 2) return undefined
+    const [key, feature] = tuple
+    if (!isBoundedFeatureKey(key) || !isBoundedFeatureValue(feature) || seenKeys.has(key)) return undefined
+    seenKeys.add(key)
+    indexedValues.push({ oldIndex, key, value: feature })
+  }
+
+  const normalizedRoutes = new Map<FeatureRoute, number[]>()
+  for (const route of FEATURE_ROUTES) {
+    const indices = normalizeRouteIndices(value[route], indexedValues.length)
+    if (value[route] !== undefined && indices === undefined) return undefined
+    if (indices !== undefined) normalizedRoutes.set(route, indices)
+  }
+
+  indexedValues.sort(({ key: left }, { key: right }) => compareFeatureKeys(left, right))
+  const newIndexByOldIndex = new Map(indexedValues.map(({ oldIndex }, newIndex) => [oldIndex, newIndex]))
+  const normalized: RoutedFeaturesWire = {
+    values: indexedValues.map(({ key, value: feature }) => [key, feature]),
+  }
+  for (const route of FEATURE_ROUTES) {
+    const indices = normalizedRoutes.get(route)
+    if (indices === undefined || indices.length === 0) continue
+    normalized[route] = indices.map((index) => newIndexByOldIndex.get(index)!).sort((left, right) => left - right)
+  }
+  return normalized
+}
+
+function normalizeRouteIndices(value: unknown, valueCount: number): number[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value)) return undefined
+  const indices: number[] = []
+  const seen = new Set<number>()
+  for (const index of value) {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= valueCount || seen.has(index)) return undefined
+    seen.add(index)
+    indices.push(index)
+  }
+  return indices
+}
+
+function readRuntimeFeatures(metadata: FlagMetadata | undefined): RoutedFeatures | undefined {
+  const result = readRoutedFeaturesWire(metadata)
+  return result.valid && result.features !== undefined ? toRuntimeFeatures(result.features) : undefined
+}
+
+function toRuntimeFeatures(features: RoutedFeaturesWire): RoutedFeatures {
+  const result: RoutedFeatures = {}
+  for (const route of FEATURE_ROUTES) {
+    const indices = features[route]
+    if (indices === undefined || indices.length === 0) continue
+    const map: FeatureMap = Object.create(null)
+    for (const index of indices) {
+      const [key, value] = features.values[index]
+      map[key] = value
+    }
+    result[route] = map
   }
   return result
+}
+
+function isBoundedFeatureKey(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= MAX_FEATURE_KEY_LENGTH
+}
+
+function isBoundedFeatureValue(value: unknown): value is FeatureValue {
+  if (typeof value === 'string') return value.length <= MAX_STRING_LENGTH
+  if (typeof value === 'number') return Number.isFinite(value)
+  return typeof value === 'boolean'
+}
+
+function compareFeatureKeys(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0
 }
 
 function isBoundedFlagValue(value: unknown): value is FlagValue {
@@ -393,6 +526,27 @@ function visitFlagValue(value: unknown, depth: number, state: { nodes: number })
 
 function isEvaluationValueType(value: unknown): value is EvaluationValueType {
   return value === 'boolean' || value === 'string' || value === 'integer' || value === 'double' || value === 'object'
+}
+
+// @openfeature/core exposes a runtime enum, but flagging-core otherwise keeps it
+// type-only so consumers do not acquire a new runtime dependency.
+const OPEN_FEATURE_ERROR_CODES = new Set<string>([
+  'PROVIDER_NOT_READY',
+  'PROVIDER_FATAL',
+  'FLAG_NOT_FOUND',
+  'PARSE_ERROR',
+  'TYPE_MISMATCH',
+  'TARGETING_KEY_MISSING',
+  'INVALID_CONTEXT',
+  'GENERAL',
+])
+
+export function toOpenFeatureErrorCode(value: string): ErrorCode {
+  return isOpenFeatureErrorCode(value) ? value : ('GENERAL' as ErrorCode)
+}
+
+function isOpenFeatureErrorCode(value: unknown): value is ErrorCode {
+  return typeof value === 'string' && OPEN_FEATURE_ERROR_CODES.has(value)
 }
 
 function isOptionalBoundedString(value: unknown): value is string | undefined {

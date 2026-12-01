@@ -1,8 +1,8 @@
 import {
   completeExposureDecision,
+  type DatadogEvaluationDetails,
   type FeatureValue,
-  featuresWithPrefix,
-  METADATA_FEATURE_PREFIX,
+  rehydrateEvaluationDetails,
 } from '@datadog/flagging-core'
 import type {
   EvaluationContext,
@@ -15,18 +15,14 @@ import type {
 import { getEvaluationTrackingContext } from './evaluation-telemetry-policy'
 import { supportsExposureAdmission } from './exposure-scope'
 
-const METADATA_ALLOCATION_KEY = '__dd_allocation_key'
-const METADATA_DO_LOG = '__dd_do_log'
-const METADATA_EXPOSURE_CACHE_HIT = '__dd_exposure_cache_hit'
-
 /**
  * A completed flag evaluation and its Datadog exposure decision.
  */
 export interface ExposureEvaluation {
   /** The flag key. */
   readonly flagKey: string
-  /** The flag key, variant, value, error and flag metadata of the evaluation. */
-  readonly details: EvaluationDetails<FlagValue>
+  /** Rehydrated Datadog details for the root or one reached dependency. */
+  readonly details: DatadogEvaluationDetails
   /** The selected variant key, or undefined when the default value was returned. */
   readonly variant: string | undefined
   /** The key of the selected allocation, or undefined when none was selected. */
@@ -58,17 +54,18 @@ export interface ExposureEvaluation {
 
 class ExposureEvaluationImpl implements ExposureEvaluation {
   readonly flagKey: string
-  readonly details: EvaluationDetails<FlagValue>
+  readonly details: DatadogEvaluationDetails
   private readonly evaluationContext: EvaluationContext | undefined
 
-  constructor(hookContext: HookContext, details: EvaluationDetails<FlagValue>) {
-    this.flagKey = hookContext?.flagKey ?? details.flagKey
+  constructor(
+    details: DatadogEvaluationDetails,
+    evaluationContext: EvaluationContext | undefined,
+    private readonly rootSucceeded: boolean
+  ) {
+    this.flagKey = details.flagKey
     this.details = details
-    // Prefer the context the provider actually evaluated (for example the
-    // RUM-enriched subject); fall back to the hook context for unbound results.
-    // A wrapper may expose an unreadable context; the exposure decision below never reads it.
     try {
-      this.evaluationContext = cloneExposureContext(getEvaluationTrackingContext(details, () => hookContext?.context))
+      this.evaluationContext = cloneExposureContext(evaluationContext)
     } catch {
       this.evaluationContext = undefined
     }
@@ -79,8 +76,7 @@ class ExposureEvaluationImpl implements ExposureEvaluation {
   }
 
   get allocation(): string | undefined {
-    const allocationKey = this.details.flagMetadata?.[METADATA_ALLOCATION_KEY]
-    return typeof allocationKey === 'string' ? allocationKey : undefined
+    return this.details.allocationKey
   }
 
   get context(): EvaluationContext | undefined {
@@ -94,24 +90,26 @@ class ExposureEvaluationImpl implements ExposureEvaluation {
 
   isExposure(): boolean {
     return (
+      this.rootSucceeded &&
       this.details.errorCode === undefined &&
       this.details.reason !== 'ERROR' &&
+      this.details.isPresentInAssignment &&
       this.details.variant != null &&
       typeof this.allocation === 'string' &&
-      this.details.flagMetadata?.[METADATA_DO_LOG] === true
+      this.details.doLog
     )
   }
 
   isCacheHit(): boolean {
-    return this.isExposure() && this.details.flagMetadata?.[METADATA_EXPOSURE_CACHE_HIT] === true
+    return this.isExposure() && this.details.exposureCacheHit === true
   }
 
   shouldSend(): boolean {
-    return this.isExposure() && this.details.flagMetadata?.[METADATA_EXPOSURE_CACHE_HIT] === false
+    return this.isExposure() && this.details.exposureCacheHit === false
   }
 
   getFeatures(): Readonly<Record<string, FeatureValue>> {
-    return Object.freeze(featuresWithPrefix(this.details.flagMetadata, METADATA_FEATURE_PREFIX) ?? {})
+    return Object.freeze({ ...(this.details.features?.publicHook ?? {}) })
   }
 }
 
@@ -151,8 +149,9 @@ function cloneExposureContext(context: EvaluationContext | undefined): Evaluatio
  * so any OpenFeature hook can read it. This class reads it for you.
  *
  * Register it with `OpenFeature.addHooks(new ExposureHook(callback))` or on a
- * client. The callback runs for every evaluation, including errors and repeats.
- * Use `shouldSend()` to keep the new or changed exposures.
+ * client. The callback runs for every reached dependency, then the root
+ * evaluation, including errors and repeats. Use `shouldSend()` to keep the new
+ * or changed exposures.
  *
  * When exposure logging to Datadog is on, these are exactly the exposures
  * Datadog sends. With `trackExposures: false`, Datadog receives no exposures,
@@ -184,14 +183,28 @@ export class ExposureHook implements Hook {
       // The callback must read the final verdict, whether or not a provider or
       // tracking hook finalized the decision first.
       completeExposureDecision(evaluationDetails)
-      this.callback(new ExposureEvaluationImpl(hookContext, evaluationDetails))
-    } catch (error) {
-      if (this.warned) {
-        console.debug('Exposure callback failed', error)
-      } else {
-        this.warned = true
-        console.warn('Exposure callback failed; later failures are logged at debug level', error)
+      const context = getEvaluationTrackingContext(evaluationDetails, () => hookContext?.context)
+      const extended = rehydrateEvaluationDetails(evaluationDetails)
+      const { parentEvaluations, ...root } = extended
+      const rootSucceeded = root.errorCode === undefined && root.reason !== 'ERROR' && root.variant != null
+      for (const details of [...parentEvaluations, root] as DatadogEvaluationDetails[]) {
+        try {
+          this.callback(new ExposureEvaluationImpl(details, context, rootSucceeded))
+        } catch (error) {
+          this.reportCallbackFailure(error)
+        }
       }
+    } catch (error) {
+      this.reportCallbackFailure(error)
+    }
+  }
+
+  private reportCallbackFailure(error: unknown): void {
+    if (this.warned) {
+      console.debug('Exposure callback failed', error)
+    } else {
+      this.warned = true
+      console.warn('Exposure callback failed; later failures are logged at debug level', error)
     }
   }
 }

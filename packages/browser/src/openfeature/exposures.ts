@@ -4,11 +4,13 @@ import {
   type AssignmentCache,
   completeExposureDecision,
   createExposureEvent,
+  createExposureEventFromEvaluationDetails,
+  type DatadogEvaluationDetails,
   type ExposureEvent,
   type ExposureEventWithTimestamp,
-  featuresWithPrefix,
-  METADATA_EXPOSURE_FEATURE_PREFIX,
   prepareExposureDecision,
+  rehydrateEvaluationDetails,
+  updateParentExposureCacheVerdicts,
 } from '@datadog/flagging-core'
 import { timeStampNow } from '@datadog/js-core/time'
 import type {
@@ -84,7 +86,7 @@ export function createExposureLoggingHook(
         evaluation.event('exposure.decision', () => ({
           details,
           outcome: 'skipped',
-          reason: 'evaluation_error_or_no_variant',
+          reason: 'root_evaluation_error_or_no_variant',
         }))
         return
       }
@@ -92,71 +94,80 @@ export function createExposureLoggingHook(
         evaluation.event('exposure.decision', () => ({ details, outcome: 'skipped', reason: 'unrecognized_provider' }))
         return
       }
-      // Complete the provider decision before either destination consumes it.
-      const sharedDecision = completeExposureDecision(details)
-      const exposureEvent = createExposureEvent(
-        getEvaluationTrackingContext(details, () => getEvaluationContext(hookContext.context)),
-        details
-      )
-      if (!exposureEvent) {
-        evaluation.event('exposure.decision', () => ({
-          details,
-          outcome: 'skipped',
-          reason: !details.flagMetadata?.doLog
-            ? 'do_log_false'
-            : !details.flagMetadata?.allocationKey
-              ? 'missing_allocation'
-              : 'missing_variant',
-        }))
-        return
-      }
-      const exposureCacheEntry = getExposureCacheEntry(exposureEvent, details)
 
-      // The verdict is final once completed. Fall back to the cache when the
-      // result carried no shared decision.
-      const stampedVerdict = details.flagMetadata?.__dd_exposure_cache_hit
-      const hasLoggedAssignment = stampedVerdict === undefined ? exposureCache.has(exposureCacheEntry) : stampedVerdict
-      evaluation.event('exposure.decision', () => ({
-        details,
-        exposureCacheEntry,
-        stampedVerdict,
-        outcome: hasLoggedAssignment ? 'duplicate' : sendToDatadog ? 'eligible' : 'record_only',
-        sendToDatadog,
-      }))
-      if (hasLoggedAssignment) {
-        return
-      }
+      // Complete the root's provider decision before rehydrating so the root
+      // record contains its final verdict. Dependency records carry their own
+      // immutable verdict when one was stamped, or fall back to this cache.
+      const sharedRootDecision = completeExposureDecision(details)
+      const context = getEvaluationTrackingContext(details, () => getEvaluationContext(hookContext.context))
+      const coreConfigurationId = getCoreConfigurationId(details)
+      const extended = rehydrateEvaluationDetails(details)
+      const { parentEvaluations, ...root } = extended
 
-      try {
-        if (exposuresBatch) {
-          const url = window?.location?.href
-          const timestamp = timeStampNow()
-          // Features stay off the cache entry: a features change must not turn a
-          // repeat exposure into a new one.
-          const features = featuresWithPrefix(details.flagMetadata, METADATA_EXPOSURE_FEATURE_PREFIX)
-          const exposureEventWithTimestamp: ExposureEventWithTimestamp = {
-            ...exposureEvent,
-            ...(features && { features }),
-            ...(configuration.service ? { service: configuration.service } : {}),
-            rum: {
-              ...(configuration.applicationId && { application: { id: configuration.applicationId } }),
-              ...(url && { view: { url } }),
-            },
-            timestamp,
-          }
-          if (debug.enabled) {
-            const eventId = `exposure-${++eventSequence}`
-            evaluation.event('exposure.created', () => ({ eventId, payload: exposureEventWithTimestamp }))
-            bindEventCorrelation(exposureEventWithTimestamp, { eventId })
-          }
-          exposuresBatch.add(exposureEventWithTimestamp as unknown as Context)
+      for (const record of [...parentEvaluations, root] as DatadogEvaluationDetails[]) {
+        if (record.errorCode || record.reason === 'ERROR' || record.variant == null) {
+          evaluation.event('exposure.decision', () => ({
+            details: record,
+            outcome: 'skipped',
+            reason: 'evaluation_error_or_no_variant',
+          }))
+          continue
         }
-        if (!sharedDecision) exposureCache.set(exposureCacheEntry)
-      } catch (error) {
-        evaluation.event('exposure.record_failed', () => ({ error, exposureEvent }))
-        addTelemetryDebug('Error adding exposure to batch', {
-          'error.message': error instanceof Error ? error.message : String(error),
-        })
+        const exposureEvent = createExposureEventFromEvaluationDetails(context, record)
+        if (!exposureEvent) {
+          evaluation.event('exposure.decision', () => ({
+            details: record,
+            outcome: 'skipped',
+            reason: !record.isPresentInAssignment
+              ? 'not_present_in_assignment'
+              : !record.doLog
+                ? 'do_log_false'
+                : !record.allocationKey
+                  ? 'missing_allocation'
+                  : 'missing_variant',
+          }))
+          continue
+        }
+        const exposureCacheEntry = getExposureCacheEntry(exposureEvent, coreConfigurationId)
+        const stampedVerdict = record.exposureCacheHit
+        const hasLoggedAssignment =
+          stampedVerdict === undefined ? exposureCache.has(exposureCacheEntry) : stampedVerdict
+        evaluation.event('exposure.decision', () => ({
+          details: record,
+          exposureCacheEntry,
+          stampedVerdict,
+          outcome: hasLoggedAssignment ? 'duplicate' : sendToDatadog ? 'eligible' : 'record_only',
+          sendToDatadog,
+        }))
+        if (hasLoggedAssignment) continue
+
+        try {
+          if (exposuresBatch) {
+            const url = window?.location?.href
+            const exposureEventWithTimestamp: ExposureEventWithTimestamp = {
+              ...exposureEvent,
+              ...(record.features?.exposureEvent && { features: record.features.exposureEvent }),
+              ...(configuration.service ? { service: configuration.service } : {}),
+              rum: {
+                ...(configuration.applicationId && { application: { id: configuration.applicationId } }),
+                ...(url && { view: { url } }),
+              },
+              timestamp: timeStampNow(),
+            }
+            if (debug.enabled) {
+              const eventId = `exposure-${++eventSequence}`
+              evaluation.event('exposure.created', () => ({ eventId, payload: exposureEventWithTimestamp }))
+              bindEventCorrelation(exposureEventWithTimestamp, { eventId })
+            }
+            exposuresBatch.add(exposureEventWithTimestamp as unknown as Context)
+          }
+          if (record !== root || !sharedRootDecision) exposureCache.set(exposureCacheEntry)
+        } catch (error) {
+          evaluation.event('exposure.record_failed', () => ({ error, exposureEvent }))
+          addTelemetryDebug('Error adding exposure to batch', {
+            'error.message': error instanceof Error ? error.message : String(error),
+          })
+        }
       }
     },
   }
@@ -190,9 +201,14 @@ export function createDatadogExposureLoggingHook(
 
 function getExposureCacheEntry(
   exposureEvent: ExposureEvent,
-  details: EvaluationDetails<FlagValue>
+  detailsOrConfigurationId: EvaluationDetails<FlagValue> | string | undefined
 ): ExposureCacheEntry {
-  const coreConfigurationId = getCoreConfigurationId(details)
+  const coreConfigurationId =
+    typeof detailsOrConfigurationId === 'string'
+      ? detailsOrConfigurationId
+      : detailsOrConfigurationId === undefined
+        ? undefined
+        : getCoreConfigurationId(detailsOrConfigurationId)
   return coreConfigurationId === undefined
     ? exposureEvent
     : {
@@ -212,20 +228,18 @@ export function stampExposureCacheVerdict(
   exposureCache: AssignmentCache | undefined
 ): void {
   const metadata = details.flagMetadata
-  if (
-    !metadata ||
-    metadata.__dd_do_log !== true ||
-    details.errorCode ||
-    details.reason === 'ERROR' ||
-    details.variant == null
-  ) {
-    return
-  }
+  if (!metadata || details.errorCode || details.reason === 'ERROR' || details.variant == null) return
   const detailsWithMetadata: EvaluationDetails<FlagValue> = { ...details, flagMetadata: metadata }
-  const exposureEvent = createExposureEvent(
-    getEvaluationTrackingContext(detailsWithMetadata, () => fallbackContext),
-    detailsWithMetadata
-  )
+  const evaluationContext = getEvaluationTrackingContext(detailsWithMetadata, () => fallbackContext)
+  if (exposureCache) {
+    updateParentExposureCacheVerdicts(metadata, (parent) => {
+      const event = createExposureEventFromEvaluationDetails(evaluationContext, parent)
+      if (event === undefined) return undefined
+      return exposureCache.has(getExposureCacheEntry(event, detailsWithMetadata))
+    })
+  }
+  if (metadata.__dd_do_log !== true) return
+  const exposureEvent = createExposureEvent(evaluationContext, detailsWithMetadata)
   if (!exposureEvent) {
     return
   }

@@ -411,8 +411,9 @@ targeting, telemetry, and assignment-cache data even when unusable. Token expira
 
 ### Exposures in your own data store
 
-Use `ExposureHook` to receive every completed evaluation with the same deduplication decision the SDK uses when
-sending exposures to Datadog, so you can record exposures in your own data store:
+Use `ExposureHook` to receive every reached dependency followed by the completed root evaluation, with the same
+deduplication decision the SDK uses when sending exposures to Datadog, so you can record exposures in your own data
+store:
 
 ```javascript
 import { ExposureHook } from '@datadog/openfeature-browser'
@@ -442,6 +443,47 @@ OpenFeature.addHooks(
 The callback runs on the evaluation thread; hand the data to a background queue instead of doing I/O in the callback.
 An exception from the callback never affects the evaluation (the first failure logs a warning, later ones log at debug
 level).
+
+If you prefer a vanilla OpenFeature hook, call `rehydrateEvaluationDetails` in `finally`. It constructs one Datadog
+runtime object from the OpenFeature result and the serialized dependency envelope. Dependency records are plain
+Datadog details rather than synthetic OpenFeature evaluations:
+
+```typescript
+import { type DatadogEvaluationDetails, rehydrateEvaluationDetails } from '@datadog/openfeature-browser'
+import { type Hook, OpenFeature } from '@openfeature/web-sdk'
+
+const telemetryHook: Hook = {
+  finally(hookContext, openFeatureDetails) {
+    const extended = rehydrateEvaluationDetails(openFeatureDetails)
+    const { parentEvaluations, ...root } = extended
+
+    // Dependencies are in deterministic evaluation order; the root is last.
+    for (const details of [...parentEvaluations, root] as DatadogEvaluationDetails[]) {
+      yourEvaluationWriter.record({
+        context: hookContext.context,
+        flagKey: details.flagKey,
+        value: details.value,
+        variant: details.variant,
+        reason: details.reason,
+        errorCode: details.errorCode,
+        allocation: details.allocationKey,
+        targetingRule: details.targetingRuleKey,
+        serialId: details.serialId,
+        features: details.features?.evaluationEvent,
+      })
+    }
+  },
+}
+
+OpenFeature.addHooks(telemetryHook)
+```
+
+This vanilla hook observes evaluation records only. Use the provided `ExposureHook` above for BYOL exposure recording;
+it owns the SDK's exposure eligibility and cache-verdict semantics.
+
+An absent or invalid envelope produces an empty `parentEvaluations` list, so this hook continues to process the root
+normally. `exposureCacheHit` is three-state: `false` means send, `true` means deduplicated, and absence means no
+provider verdict is available.
 
 The SDK's exposure cache persists across page loads. A page reload that re-evaluates the same assignment is a cache
 hit, so `shouldSend()` stays false and Datadog does not log the exposure again.

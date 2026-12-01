@@ -81,6 +81,34 @@ describe('precomputed extended evaluation details', () => {
     expect(JSON.stringify(result.flagMetadata)).not.toContain(encodedRoot.key)
     expect(JSON.stringify(result.flagMetadata)).not.toContain(encodedParent.key)
   })
+
+  it('maps native-only precomputed dependency errors to the OpenFeature GENERAL code', () => {
+    const result = evaluatePrecomputedConfiguration(
+      configuration({
+        root: {
+          ...root,
+          dependencyEvaluations: [
+            {
+              flagKey: 'parent',
+              reason: 'ERROR',
+              errorCode: 'NATIVE_DEPENDENCY_ERROR',
+            },
+          ],
+        },
+      }),
+      'boolean',
+      'root',
+      false,
+      { targetingKey: 'subject' }
+    )
+
+    const [dependency] = rehydrateEvaluationDetails({
+      ...result,
+      flagKey: 'root',
+      flagMetadata: result.flagMetadata ?? {},
+    }).parentEvaluations
+    expect(dependency).toMatchObject({ flagKey: 'parent', reason: 'ERROR', errorCode: 'GENERAL' })
+  })
 })
 
 function precomputedFlag(

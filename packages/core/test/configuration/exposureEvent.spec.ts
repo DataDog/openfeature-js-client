@@ -1,5 +1,5 @@
 import type { EvaluationContext, EvaluationDetails, FlagMetadata, FlagValue } from '@openfeature/core'
-import { createExposureEvent } from '../../src/configuration/exposureEvent'
+import { createExposureEvent, createExposureEventFromEvaluationDetails } from '../../src/configuration/exposureEvent'
 
 const context: EvaluationContext = { targetingKey: 'user-123', country: 'US' }
 
@@ -71,5 +71,44 @@ describe('createExposureEvent', () => {
     )
 
     expect(event).toBeUndefined()
+  })
+})
+
+describe('createExposureEventFromEvaluationDetails', () => {
+  it('builds selected dependency exposures from rehydrated details', () => {
+    expect(
+      createExposureEventFromEvaluationDetails(
+        { targetingKey: 'subject', plan: 'pro' },
+        {
+          flagKey: 'parent',
+          variant: 'on',
+          allocationKey: 'allocation',
+          serialId: 42,
+          doLog: true,
+          isPresentInAssignment: true,
+        }
+      )
+    ).toEqual({
+      allocation: { key: 'allocation' },
+      flag: { key: 'parent' },
+      variant: { key: 'on' },
+      serial_id: 42,
+      subject: { id: 'subject', attributes: { plan: 'pro' } },
+    })
+  })
+
+  it('does not build an exposure for a reached dependency outside the selected assignment', () => {
+    expect(
+      createExposureEventFromEvaluationDetails(
+        { targetingKey: 'subject' },
+        {
+          flagKey: 'parent',
+          variant: 'on',
+          allocationKey: 'allocation',
+          doLog: true,
+          isPresentInAssignment: false,
+        }
+      )
+    ).toBeUndefined()
   })
 })

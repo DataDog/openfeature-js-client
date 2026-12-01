@@ -1,5 +1,5 @@
 import { createBatch, createFlushController } from '@datadog/browser-core'
-import { FlagEvaluationAggregator } from '@datadog/flagging-core'
+import { encodeExtendedEvaluationDetails, FlagEvaluationAggregator } from '@datadog/flagging-core'
 import { ErrorCode, type EvaluationDetails, type HookContext } from '@openfeature/web-sdk'
 import { validateAndBuildFlaggingTrackingConfiguration } from '../../src/domain/configuration'
 import { createFlagEvalEVPHook } from '../../src/openfeature/flagEvaluations'
@@ -171,7 +171,7 @@ describe('createFlagEvalEVPHook', () => {
       user_email: 'rum@example.com',
       dd_assignment_token: 'private-assignment-token',
     }
-    const addEvaluationSpy = jest.spyOn(FlagEvaluationAggregator.prototype, 'addEvaluation')
+    const addEvaluationSpy = jest.spyOn(FlagEvaluationAggregator.prototype, 'addDatadogEvaluation')
     hook = createFlagEvalEVPHook(mockConfiguration, () => effectiveContext)
 
     expect(() => {
@@ -180,9 +180,62 @@ describe('createFlagEvalEVPHook', () => {
     expect(addEvaluationSpy).toHaveBeenCalledTimes(1)
     expect(addEvaluationSpy).toHaveBeenCalledWith(
       { targetingKey: 'rum-user', user_email: 'rum@example.com' },
-      mockDetails,
+      expect.objectContaining({
+        flagKey: 'test-flag',
+        value: true,
+        ...(errorCode ? {} : { variant: 'variant-a' }),
+        allocationKey: 'allocation-123',
+      }),
       expectedError
     )
     expect(JSON.stringify(addEvaluationSpy.mock.calls)).not.toContain('private-assignment-token')
+  })
+
+  it('aggregates dependency evaluations before the root', () => {
+    const context = {
+      flagKey: 'root',
+      defaultValue: false,
+      context: { targetingKey: 'user123' },
+    } as HookContext
+    const envelope = encodeExtendedEvaluationDetails({
+      version: 1,
+      evaluatedAtMs: 1000,
+      observeFullEvaluationData: false,
+      parentEvaluations: [
+        {
+          flagKey: 'parent',
+          value: true,
+          valueType: 'boolean',
+          variant: 'parent-on',
+          reason: 'TARGETING_MATCH',
+          allocationKey: 'parent-allocation',
+          doLog: true,
+          isPresentInAssignment: true,
+          features: { values: [['parent-feature', 'yes']], evaluationEvent: [0] },
+        },
+      ],
+    })
+    if (envelope === undefined) throw new Error('test envelope failed to encode')
+    const details: EvaluationDetails<boolean> = {
+      flagKey: 'root',
+      value: true,
+      variant: 'root-on',
+      reason: 'TARGETING_MATCH',
+      flagMetadata: {
+        allocationKey: 'root-allocation',
+        __dd_extended_evaluation_details: envelope,
+        __dd_eval_timestamp_ms: 1000,
+        __dd_observe_full_evaluation_data: false,
+      },
+    }
+    const addEvaluationSpy = jest.spyOn(FlagEvaluationAggregator.prototype, 'addDatadogEvaluation')
+    hook = createFlagEvalEVPHook(mockConfiguration)
+
+    hook.finally!(context, details)
+
+    expect(addEvaluationSpy.mock.calls.map(([, record]) => record.flagKey)).toEqual(['parent', 'root'])
+    expect(addEvaluationSpy.mock.calls[0][1]).toMatchObject({
+      features: { evaluationEvent: { 'parent-feature': 'yes' } },
+    })
   })
 })

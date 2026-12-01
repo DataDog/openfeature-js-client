@@ -1,5 +1,10 @@
 import { addTelemetryDebug, type Context } from '@datadog/browser-core'
-import { FlagEvaluationAggregator, type FlagEvaluationEvent } from '@datadog/flagging-core'
+import {
+  type DatadogEvaluationDetails,
+  FlagEvaluationAggregator,
+  type FlagEvaluationEvent,
+  rehydrateEvaluationDetails,
+} from '@datadog/flagging-core'
 import {
   ErrorCode,
   type EvaluationContext,
@@ -99,20 +104,37 @@ export function createFlagEvalEVPHook(
       finally: (hookContext: HookContext, details: EvaluationDetails<FlagValue>) => {
         const evaluation = evaluationDebug(hookContext.context, debug)
         try {
-          // OpenFeature can copy a customer hook's error.code without validation.
-          // Restrict telemetry to standard OpenFeature error codes.
-          const errorCode =
-            details.errorCode === undefined || Object.values(ErrorCode).includes(details.errorCode)
-              ? details.errorCode
-              : ErrorCode.GENERAL
           const context = getEvaluationTrackingContext(details, () => getEvaluationContext(hookContext.context))
-          activeEvaluation = evaluation
-          try {
-            aggregator.addEvaluation(context, details, errorCode)
-          } finally {
-            activeEvaluation = debug
+          const extended = rehydrateEvaluationDetails(details)
+          const { parentEvaluations, ...root } = extended
+          for (const record of [...parentEvaluations, root] as DatadogEvaluationDetails[]) {
+            try {
+              // OpenFeature can copy a customer hook's error.code without validation.
+              // Restrict telemetry to standard OpenFeature error codes.
+              const errorCode =
+                record.errorCode === undefined || Object.values(ErrorCode).includes(record.errorCode)
+                  ? record.errorCode
+                  : ErrorCode.GENERAL
+              activeEvaluation = evaluation
+              try {
+                aggregator.addDatadogEvaluation(context, record, errorCode)
+              } finally {
+                activeEvaluation = debug
+              }
+              evaluation.event('evaluation.aggregated', () => ({
+                context,
+                details: record,
+                errorCode,
+                countDelta: 1,
+                dependency: record !== root,
+              }))
+            } catch (error) {
+              evaluation.event('evaluation.aggregation_failed', () => ({ error, details: record }))
+              addTelemetryDebug('Error adding evaluation to aggregator', {
+                'error.message': error instanceof Error ? error.message : String(error),
+              })
+            }
           }
-          evaluation.event('evaluation.aggregated', () => ({ context, details, errorCode, countDelta: 1 }))
         } catch (error) {
           evaluation.event('evaluation.aggregation_failed', () => ({ error, details }))
           addTelemetryDebug('Error adding evaluation to aggregator', {

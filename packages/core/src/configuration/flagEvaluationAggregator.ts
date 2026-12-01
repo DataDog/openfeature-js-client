@@ -5,6 +5,7 @@ import type {
   FlagMetadata,
   FlagValue,
 } from '@openfeature/core'
+import type { DatadogEvaluationDetails } from '../evaluation/extended-evaluation-details'
 import {
   type FeatureValue,
   featuresWithPrefix,
@@ -114,6 +115,45 @@ export class FlagEvaluationAggregator {
     }))
   }
 
+  /** Adds a root or dependency record produced by rehydrateEvaluationDetails. */
+  addDatadogEvaluation(context: EvaluationContext, details: DatadogEvaluationDetails, error?: string): void {
+    const capturedContext = captureEvaluationContext(context, details.observeFullEvaluationData)
+    const sanitizedError = sanitizeEvaluationError(
+      error ?? details.errorCode ?? (details.reason === 'ERROR' ? 'GENERAL' : undefined)
+    )
+    const identity = {
+      flagKey: details.flagKey,
+      variantKey: details.variant,
+      allocationKey: details.allocationKey,
+      targetingRuleKey: details.targetingRuleKey,
+      ...capturedContext,
+      features: canonicalFeatureMap(details.features?.evaluationEvent),
+      error: sanitizedError,
+    }
+    const keyString = `${details.observeFullEvaluationData}:${getMD5Hash(JSON.stringify(identity))}`
+    const timestamp = details.evaluatedAtMs as TimeStamp
+
+    const existingData = this.aggregatedData.get(keyString)
+    if (existingData) {
+      existingData.count++
+      existingData.lastEvaluation = timestamp
+    } else {
+      this.aggregatedData.set(keyString, {
+        ...identity,
+        count: 1,
+        firstEvaluation: timestamp,
+        lastEvaluation: timestamp,
+        runtimeDefaultUsed: isDatadogRuntimeDefaultUsed(details),
+      })
+    }
+    this.notify(() => ({
+      type: 'add',
+      aggregationId: `${this.generation}:${keyString}`,
+      aggregationSize: this.aggregatedData.size,
+      data: this.aggregatedData.get(keyString)!,
+    }))
+  }
+
   private notify(fields: () => AggregationDiagnostic): void {
     if (this.observe) {
       try {
@@ -156,6 +196,12 @@ function readEvaluationFeatures(metadata: FlagMetadata | undefined): Record<stri
 
 function canonicalEvaluationFeatures(metadata: FlagMetadata | undefined): Record<string, FeatureValue> | undefined {
   const features = readEvaluationFeatures(metadata)
+  return canonicalFeatureMap(features)
+}
+
+function canonicalFeatureMap(
+  features: Readonly<Record<string, FeatureValue>> | undefined
+): Record<string, FeatureValue> | undefined {
   if (features === undefined) return undefined
   // Null prototype: a feature literally named `__proto__` must not hit the
   // inherited setter on an ordinary object.
@@ -164,6 +210,11 @@ function canonicalEvaluationFeatures(metadata: FlagMetadata | undefined): Record
     canonical[key] = features[key]
   }
   return canonical
+}
+
+function isDatadogRuntimeDefaultUsed(details: DatadogEvaluationDetails): boolean {
+  if (details.errorCode !== undefined || details.reason === 'ERROR') return true
+  return details.reason === 'DEFAULT' && details.variant == null && details.allocationKey == null
 }
 
 function getEvaluationTimestamp<T extends FlagValue>(details: EvaluationDetails<T>): TimeStamp {

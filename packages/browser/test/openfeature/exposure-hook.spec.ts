@@ -58,6 +58,16 @@ describe('ExposureHook', () => {
               reason: 'TARGETING_MATCH',
               doLog: false,
             },
+            'dependent-root': {
+              allocationKey: 'root-allocation',
+              variationKey: 'root-on',
+              variationType: 'BOOLEAN',
+              variationValue: true,
+              reason: 'TARGETING_MATCH',
+              doLog: true,
+              serialId: 1003,
+              dependencyEvaluations: [{ flagKey: 'holdout-flag', isPresentInAssignment: true }],
+            },
           },
         },
       },
@@ -122,6 +132,25 @@ describe('ExposureHook', () => {
     expect(second.isExposure()).toBe(true)
     expect(second.isCacheHit()).toBe(true)
     expect(second.shouldSend()).toBe(false)
+  })
+
+  it('hands reached dependencies to the callback before the root', async () => {
+    await startProvider()
+    const evaluations: ExposureEvaluation[] = []
+    OpenFeature.addHooks(new ExposureHook((evaluation) => evaluations.push(evaluation)))
+
+    OpenFeature.getClient().getBooleanValue('dependent-root', false)
+
+    expect(evaluations.map(({ flagKey }) => flagKey)).toEqual(['holdout-flag', 'dependent-root'])
+    expect(evaluations[0].isExposure()).toBe(true)
+    expect(evaluations[0].shouldSend()).toBe(true)
+    expect(evaluations[0].getFeatures()).toEqual({
+      'holdout.key': '06ad',
+      'holdout.assignment_group': 'status_quo',
+      'holdout.should_include_in_holdout_analysis': false,
+    })
+    expect(evaluations[1].isExposure()).toBe(true)
+    expect(evaluations[1].shouldSend()).toBe(true)
   })
 
   it('exposes the evaluation fields and only the HOOK features, frozen', async () => {

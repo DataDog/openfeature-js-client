@@ -202,6 +202,60 @@ describe('Exposures End-to-End', () => {
     expect(exposureEvents).toEqual(expectedEvents)
   })
 
+  it('writes selected dependency exposures before the root exposure', async () => {
+    const response = structuredClone(precomputedServerResponse)
+    Object.assign(response.data.attributes.flags, {
+      parent: {
+        allocationKey: 'parent-allocation',
+        variationKey: 'parent-on',
+        variationType: 'BOOLEAN',
+        variationValue: true,
+        doLog: true,
+        reason: 'TARGETING_MATCH',
+        serialId: 10,
+        features: [{ key: 'parent-exposure', value: 'included', destinations: ['EXPOSURE'] }],
+      },
+      root: {
+        allocationKey: 'root-allocation',
+        variationKey: 'root-on',
+        variationType: 'BOOLEAN',
+        variationValue: true,
+        doLog: true,
+        reason: 'TARGETING_MATCH',
+        serialId: 11,
+        dependencyEvaluations: [{ flagKey: 'parent', isPresentInAssignment: true }],
+      },
+    })
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes('exposures')) return Promise.resolve({ ok: true, status: 200 })
+      if (url.includes('precompute-assignments')) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(response) })
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) })
+    })
+    await OpenFeature.setContext({ targetingKey: 'dependent-user', dd_assignment_token: 'private-token' })
+    await OpenFeature.setProviderAndWait(new DatadogProvider(baseProviderConfig))
+
+    OpenFeature.getClient().getBooleanValue('root', false)
+    triggerBatch()
+
+    const exposureEvents = parseExposureEvents(getExposuresCalls()[0][1].body)
+    expect(getExposuresCalls()[0][1].body).not.toContain('private-token')
+    expect(getExposuresCalls()[0][1].body).not.toContain('dd_assignment_token')
+    expect(exposureEvents.map((event) => event.flag.key)).toEqual(['parent', 'root'])
+    expect(exposureEvents[0]).toMatchObject({
+      allocation: { key: 'parent-allocation' },
+      variant: { key: 'parent-on' },
+      serial_id: 10,
+      features: { 'parent-exposure': 'included' },
+    })
+    expect(exposureEvents[1]).toMatchObject({
+      allocation: { key: 'root-allocation' },
+      variant: { key: 'root-on' },
+      serial_id: 11,
+    })
+  })
+
   it('should include RUM user properties in exposure events', async () => {
     fetchMock.mockImplementation((url: string) => {
       if (url.includes('exposures')) {
