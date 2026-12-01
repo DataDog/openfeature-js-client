@@ -1,4 +1,4 @@
-import { createHash, sign, webcrypto } from 'node:crypto'
+import { webcrypto } from 'node:crypto'
 import { ReadableStream } from 'node:stream/web'
 import { TextDecoder, TextEncoder } from 'node:util'
 import { display } from '@datadog/browser-core'
@@ -20,15 +20,9 @@ import { setBuildFloorForTests } from '../../../src/transport/responseSigning/ex
 import { forgetHighWaterMarks } from '../../../src/transport/responseSigning/minimumNotBefore'
 import { BUILD_FLOOR } from '../../../src/transport/responseSigning/protocol'
 import { isSigningSite } from '../../../src/transport/responseSigning/trustRoots'
-import {
-  buildSigningTranscript,
-  decodeBase64,
-  MAX_SIGNED_RESPONSE,
-  SIGNING_NONCE_HEADER,
-  SIGNING_VERSION_HEADER,
-  signingFailureMessage,
-} from '../../../src/transport/responseSigning/verification'
+import { MAX_SIGNED_RESPONSE, signingFailureMessage } from '../../../src/transport/responseSigning/verification'
 import { FIXTURE_NOW, loadCredential, ROOT_A } from './chainFixtures'
+import { signResponse } from './rfc9421Fixtures'
 
 // The fixture times are before the build floor, so these tests turn it off. Each test starts with no high-water mark.
 beforeAll(() => setBuildFloorForTests(0))
@@ -110,7 +104,7 @@ afterEach(async () => {
 function provider(mode: 'off' | 'observe' | 'required', extra: Partial<FlaggingInitConfiguration> = {}) {
   const result = new DatadogProvider({
     ...defaultOptions,
-    experimentalResponseSigning: { mode, protocolVersion: 1 as const, trustedRootCertificates: roots },
+    experimentalResponseSigning: { mode, trustedRootCertificates: roots },
     ...extra,
   })
   providers.push(result)
@@ -120,7 +114,6 @@ function provider(mode: 'off' | 'observe' | 'required', extra: Partial<FlaggingI
 const strict = () => ({
   experimentalResponseSigning: {
     mode: 'required' as const,
-    protocolVersion: 1 as const,
     trustedRootCertificates: roots,
     expireVerifiedFlags: true,
   },
@@ -151,51 +144,44 @@ function response(body: string, headers: Headers = new Headers(), status = 200):
 function unsigned(value = true) {
   return response(JSON.stringify(payload(value)))
 }
+/** A fake edge: it signs the request as the SDK sent it, with the independent test signer. */
 async function signed(
   url: RequestInfo | URL,
   init: RequestInit = {},
   value = true,
   issuedAt = vector.now,
   rawBody = JSON.stringify(payload(value)),
-  /** Changes the response headers before the signature, so the edge signs the result. */
+  /** Adds response headers before the signature, so the edge signs them. */
   edge?: (headers: Headers) => void
 ): Promise<Response> {
-  const headers = new Headers({
-    'content-type': 'application/json',
-    'x-datadog-feature-flags-signed-response-headers': 'content-type,dd-flag-selection-ignored',
-    'x-datadog-feature-flags-signature-version': '1',
-    'x-datadog-feature-flags-signing-certificate': credential.leafBase64,
-    'x-datadog-feature-flags-signing-chain': credential.intermediatesBase64.join(','),
-    'x-datadog-feature-flags-certificate-id': createHash('sha256')
-      .update(Buffer.from(credential.leafBase64, 'base64'))
-      .digest('hex'),
+  const fieldLines: Array<[string, string]> = []
+  new Headers(init.headers).forEach((headerValue, name) => {
+    fieldLines.push([name, headerValue])
   })
-  headers.set('x-datadog-feature-flags-issued-at', String(issuedAt))
-  headers.set('x-datadog-feature-flags-expires-at', String(issuedAt + 300))
-  edge?.(headers)
-  const body = new TextEncoder().encode(rawBody)
   const request = {
     url: String(url),
     method: 'POST',
     headers: new Headers(init.headers),
     body: new TextEncoder().encode(init.body as string),
+    fieldLines,
   }
-  const transcript = await buildSigningTranscript(
-    request,
-    { status: 200, headers, body },
-    issuedAt,
-    issuedAt + 300,
-    decodeBase64(headers.get('x-datadog-feature-flags-signing-certificate')!, 4096),
-    credential.intermediatesBase64.map((value) => decodeBase64(value, 4096))
-  )
-  headers.set(
-    'x-datadog-feature-flags-signature',
-    sign('sha256', Buffer.from(transcript), credential.privateKey).toString('base64')
-  )
-  return response(new TextDecoder().decode(body), headers)
+  const added = new Headers()
+  edge?.(added)
+  const extra: Array<[string, string]> = []
+  added.forEach((headerValue, name) => {
+    extra.push([name, headerValue])
+  })
+  const nonce = nonceOf(request.headers) ?? undefined
+  const result = signResponse(request, credential, { now: issuedAt, body: rawBody, nonce, extra })
+  return response(rawBody, result.headers)
 }
 function evaluation(subject: DatadogProvider) {
   return subject.resolveBooleanEvaluation('critical', false, {}, logger).value
+}
+/** The request header that asks for a signed response. */
+const SIGNING_HEADER = 'accept-signature'
+function nonceOf(headers: Headers): string | null {
+  return /nonce="([0-9a-f]{32})"/.exec(headers.get(SIGNING_HEADER) ?? '')?.[1] ?? null
 }
 const flush = () => new Promise((resolve) => setTimeout(resolve, 60))
 
@@ -209,7 +195,7 @@ test('off preserves ordinary headers/redirect behavior and performs no crypto', 
   const subject = provider('off')
   await subject.initialize(context)
   const init = (global.fetch as jest.Mock).mock.calls[0][1]
-  expect(new Headers(init.headers).get(SIGNING_VERSION_HEADER)).toBeNull()
+  expect(new Headers(init.headers).get(SIGNING_HEADER)).toBeNull()
   expect(new Headers(init.headers).get('x-stream')).toBeNull()
   expect(init.redirect).toBeUndefined()
   // Provider construction retains its existing tracking UUID generation.
@@ -232,7 +218,7 @@ test('staging selects its root only when signing is enabled', () => {
   expect(createResponseSigningController({ mode: 'required' }, { site: 'datad0g.com' })).toBeDefined()
   expect(() =>
     createResponseSigningController(
-      { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: [] },
+      { mode: 'required', trustedRootCertificates: [] },
       { site: 'datad0g.com' }
     )
   ).toThrow('Flag response signing failed (missing-anchor)')
@@ -280,13 +266,13 @@ test.each(['provider', 'fetch', 'factory'] as const)(
       ...defaultOptions,
       site: 'datad0g.com' as const,
       env: 'staging',
-      experimentalResponseSigning: { mode: 'observe' as const, protocolVersion: 1 as const },
+      experimentalResponseSigning: { mode: 'observe' as const },
     }
     if (entry === 'provider') await provider('observe', options).initialize(context)
     else if (entry === 'factory') await createFlagsConfigurationFetcher(options)(context)
     else await fetchPrecomputedConfiguration({ ...options, context })
     expect(assignmentRequests()).toHaveLength(1)
-    expect(new Headers((global.fetch as jest.Mock).mock.calls[0][1].headers).get(SIGNING_VERSION_HEADER)).toBe('1')
+    expect(new Headers((global.fetch as jest.Mock).mock.calls[0][1].headers).get(SIGNING_HEADER)).toMatch(/^ffe=\(/)
   }
 )
 describe('staging site gate', () => {
@@ -332,7 +318,7 @@ describe('staging site gate', () => {
     const optedIn = await send(entry, {
       ...defaultOptions,
       ...site,
-      experimentalResponseSigning: { mode, protocolVersion: 1 as const, trustedRootCertificates: roots },
+      experimentalResponseSigning: { mode, trustedRootCertificates: roots },
     })
     expect(optedIn.url).toBe(ordinary.url)
     // AbortSignal instances and the per-provider diagnostics instance ID differ; every other field is equal.
@@ -346,8 +332,8 @@ describe('staging site gate', () => {
     expect(typeof optedInSignal).toBe(typeof ordinarySignal)
     expect(Object.keys(optedIn.init).sort()).toEqual(Object.keys(ordinary.init).sort())
     const headers = new Headers(optedIn.init.headers)
-    expect(headers.get(SIGNING_VERSION_HEADER)).toBeNull()
-    expect(headers.get(SIGNING_NONCE_HEADER)).toBeNull()
+    expect(headers.get(SIGNING_HEADER)).toBeNull()
+    expect(nonceOf(headers)).toBeNull()
     expect(headers.get('x-stream')).toBeNull()
     expect(headers.get('x-dd-feature-flags-capabilities') ?? '').not.toContain('response-signing-v1')
     expect(optedIn.init.redirect).toBeUndefined()
@@ -371,8 +357,7 @@ describe('staging site gate', () => {
       initialFlagsConfiguration: undefined,
       experimentalResponseSigning: {
         mode: 'required' as const,
-        protocolVersion: 1 as const,
-        trustedRootCertificates: roots,
+            trustedRootCertificates: roots,
       },
     }
     const attempts: Array<() => Promise<unknown>> = []
@@ -467,10 +452,10 @@ describe('staging site gate', () => {
     async (entry, mode) => {
       const { init } = await send(entry, {
         ...defaultOptions,
-        experimentalResponseSigning: { mode, protocolVersion: 1 as const, trustedRootCertificates: roots },
+        experimentalResponseSigning: { mode, trustedRootCertificates: roots },
       }).catch(() => ({ init: (global.fetch as jest.Mock).mock.calls[0][1] as RequestInit }))
       const headers = new Headers(init.headers)
-      expect(headers.get(SIGNING_VERSION_HEADER)).toBe('1')
+      expect(headers.get(SIGNING_HEADER)).toMatch(/^ffe=\(/)
       expect(headers.has('x-stream')).toBe(false)
       expect(Object.keys(init.headers ?? {}).some((key) => key.toLowerCase() === 'x-stream')).toBe(false)
     }
@@ -482,12 +467,12 @@ describe('staging site gate', () => {
         ...defaultOptions,
         // No alias: the experimental option is the only signing opt-in.
         ...({
-          responseSigning: { mode, protocolVersion: 1 as const, trustedRootCertificates: roots },
+          responseSigning: { mode, trustedRootCertificates: roots },
         } as unknown as FlaggingInitConfiguration),
       })
       const headers = new Headers(init.headers)
-      expect(headers.get(SIGNING_VERSION_HEADER)).toBeNull()
-      expect(headers.get(SIGNING_NONCE_HEADER)).toBeNull()
+      expect(headers.get(SIGNING_HEADER)).toBeNull()
+      expect(nonceOf(headers)).toBeNull()
       expect(headers.get('x-dd-feature-flags-capabilities') ?? '').not.toContain('response-signing-v1')
       expect(init.redirect).toBeUndefined()
     }
@@ -495,26 +480,27 @@ describe('staging site gate', () => {
   test('the staging site sends the opt-in request headers', async () => {
     const { url, init } = await send('fetch', {
       ...defaultOptions,
-      experimentalResponseSigning: { mode: 'observe', protocolVersion: 1 as const, trustedRootCertificates: roots },
+      experimentalResponseSigning: { mode: 'observe', trustedRootCertificates: roots },
     })
     expect(String(url)).toContain('https://preview.ff-cdn.datad0g.com/precompute-assignments')
     const headers = new Headers(init.headers)
-    expect(headers.get(SIGNING_VERSION_HEADER)).toBe('1')
-    expect(headers.get(SIGNING_NONCE_HEADER)).toMatch(/^[0-9a-f]{32}$/)
+    expect(headers.get(SIGNING_HEADER)).toMatch(/^ffe=\(/)
+    expect(nonceOf(headers)).toMatch(/^[0-9a-f]{32}$/)
     expect(headers.get('x-stream')).toBeNull()
-    expect(headers.get('x-dd-feature-flags-capabilities')?.split(',')).toContain('response-signing-v1')
+    // Accept-Signature is the opt-in: the SDK does not add the transcript capability.
+    expect(headers.get('x-dd-feature-flags-capabilities') ?? '').not.toContain('response-signing-v1')
     expect(init.redirect).toBe('error')
   })
   test('each opted-in request carries a fresh nonce', async () => {
     const nonces = new Set<string | null>()
     const fetcher = createFlagsConfigurationFetcher({
       ...defaultOptions,
-      experimentalResponseSigning: { mode: 'observe', protocolVersion: 1 as const, trustedRootCertificates: roots },
+      experimentalResponseSigning: { mode: 'observe', trustedRootCertificates: roots },
     })
     global.fetch = jest.fn().mockResolvedValue(unsigned())
     for (let i = 0; i < 3; i++) await fetcher(context)
     for (const [, init] of (global.fetch as jest.Mock).mock.calls)
-      nonces.add(new Headers(init.headers).get(SIGNING_NONCE_HEADER))
+      nonces.add(nonceOf(new Headers(init.headers)))
     expect(nonces.size).toBe(3)
   })
 })
@@ -535,17 +521,17 @@ test.each(['observe', 'required'] as const)(
     const subject = provider(mode, {
       customHeaders: { 'dd-client-token': 'effective-token' },
       flaggingProxy: 'https://proxy.test/assign?marker=a%2Fb',
-      experimentalResponseSigning: { mode, protocolVersion: 1 as const, trustedRootCertificates: roots },
+      experimentalResponseSigning: { mode, trustedRootCertificates: roots },
     })
     await subject.initialize(context)
     expect(evaluation(subject)).toBe(true)
     const [url, init] = (global.fetch as jest.Mock).mock.calls[0]
     expect(url).toContain('marker=a%2Fb&dd_env=production')
     expect(new Headers(init.headers).get('dd-client-token')).toBe('effective-token')
-    expect(new Headers(init.headers).get(SIGNING_NONCE_HEADER)).toMatch(/^[0-9a-f]{32}$/)
-    expect(new Headers(init.headers).get(SIGNING_VERSION_HEADER)).toBe('1')
+    expect(nonceOf(new Headers(init.headers))).toMatch(/^[0-9a-f]{32}$/)
+    expect(new Headers(init.headers).get(SIGNING_HEADER)).toMatch(/^ffe=\(/)
     expect(new Headers(init.headers).get('x-stream')).toBeNull()
-    expect(new Headers(init.headers).get('x-dd-feature-flags-capabilities')?.split(',')).toContain(
+    expect(new Headers(init.headers).get('x-dd-feature-flags-capabilities') ?? '').not.toContain(
       'response-signing-v1'
     )
     expect(assignmentRequests()).toHaveLength(1)
@@ -557,7 +543,7 @@ test('observe accepts unsigned and tampered ordinary responses without evaluatio
   const warn = jest.spyOn(display, 'warn').mockImplementation(() => undefined)
   global.fetch = jest.fn().mockResolvedValue(unsigned())
   const subject = provider('observe', {
-    experimentalResponseSigning: { mode: 'observe', protocolVersion: 1 as const, trustedRootCertificates: roots },
+    experimentalResponseSigning: { mode: 'observe', trustedRootCertificates: roots },
   })
   const errors = jest.fn()
   subject.events.addHandler(ProviderEvents.Error, errors)
@@ -585,7 +571,7 @@ test('observe accepts unsigned and tampered ordinary responses without evaluatio
 test.each([401, 403, 500])('observe does not turn HTTP %i into a signing success', async (status) => {
   global.fetch = jest.fn().mockResolvedValue(response('{}', new Headers(), status))
   const subject = provider('observe', {
-    experimentalResponseSigning: { mode: 'observe', protocolVersion: 1 as const, trustedRootCertificates: roots },
+    experimentalResponseSigning: { mode: 'observe', trustedRootCertificates: roots },
   })
   await expect(subject.initialize(context)).rejects.toThrow('Failed to fetch flag configuration')
 })
@@ -623,8 +609,7 @@ test.each(['required', 'observe'] as const)(
     const subject = provider(mode, {
       experimentalResponseSigning: {
         mode,
-        protocolVersion: 1 as const,
-        trustedRootCertificates: roots,
+            trustedRootCertificates: roots,
         expireVerifiedFlags: true,
       },
     })
@@ -818,6 +803,133 @@ test('default expiry is logged as a stale policy', async () => {
     records.filter((record) => record.event === 'evaluation.completed').slice(-1)[0].details.expirationPolicy
   ).toBe('stale_after_verified_proof_expiry')
 })
+describe('maxStaleAge', () => {
+  const stale = (options: { maxStaleAge?: number; expireVerifiedFlags?: boolean } = {}) =>
+    provider('required', {
+      experimentalResponseSigning: { mode: 'required', trustedRootCertificates: roots, ...options },
+    })
+  const at = (seconds: number) => jest.spyOn(Date, 'now').mockReturnValue((vector.now + seconds) * 1000)
+  const resolve = (subject: DatadogProvider) => subject.resolveBooleanEvaluation('critical', false, {}, logger)
+
+  test('the default is 8 hours, measured from expiry', async () => {
+    global.fetch = jest.fn(signed)
+    const subject = stale()
+    await subject.initialize(context)
+    at(300 + 8 * 3600 - 1)
+    expect(resolve(subject)).toMatchObject({ value: true, reason: StandardResolutionReasons.TARGETING_MATCH })
+    expect(subject.status).toBe(ProviderStatus.STALE)
+    at(300 + 8 * 3600)
+    expect(resolve(subject)).toMatchObject({
+      value: false,
+      reason: StandardResolutionReasons.ERROR,
+      errorMessage: signingFailureMessage('expired-proof'),
+    })
+    expect(subject.status).toBe(ProviderStatus.ERROR)
+  })
+  test('after maxStaleAge on the monotonic clock, STALE changes to ERROR once, also when the device clock stops', async () => {
+    let monotonic = 1_000
+    jest.spyOn(performance, 'now').mockImplementation(() => monotonic)
+    global.fetch = jest.fn(signed)
+    const subject = stale({ maxStaleAge: 60_000 })
+    await subject.initialize(context)
+    const events = { stale: jest.fn(), error: jest.fn() }
+    subject.events.addHandler(ProviderEvents.Stale, events.stale)
+    subject.events.addHandler(ProviderEvents.Error, events.error)
+    // The device clock stays at the verification time. Only the monotonic clock moves.
+    monotonic += 300_000
+    expect(resolve(subject).value).toBe(true)
+    expect(subject.status).toBe(ProviderStatus.STALE)
+    monotonic += 59_999
+    expect(resolve(subject).value).toBe(true)
+    monotonic += 1
+    for (let i = 0; i < 2; i++) expect(resolve(subject)).toMatchObject({ value: false, reason: 'ERROR' })
+    expect(subject.status).toBe(ProviderStatus.ERROR)
+    expect(events.stale).toHaveBeenCalledTimes(1)
+    expect(events.error).toHaveBeenCalledTimes(1)
+  })
+  test('the stale time starts at expiry, not at the first read after expiry', async () => {
+    let monotonic = 1_000
+    jest.spyOn(performance, 'now').mockImplementation(() => monotonic)
+    global.fetch = jest.fn(signed)
+    const subject = stale({ maxStaleAge: 60_000 })
+    await subject.initialize(context)
+    // No read until 61 s after expiry: the page was in the background.
+    monotonic += 361_000
+    at(361)
+    expect(resolve(subject)).toMatchObject({ value: false, reason: 'ERROR' })
+    expect(subject.status).toBe(ProviderStatus.ERROR)
+  })
+  test('a device clock step back cannot extend the stale time', async () => {
+    let monotonic = 1_000
+    jest.spyOn(performance, 'now').mockImplementation(() => monotonic)
+    global.fetch = jest.fn(signed)
+    const subject = stale({ maxStaleAge: 60_000 })
+    await subject.initialize(context)
+    monotonic += 300_000
+    at(300)
+    expect(resolve(subject).value).toBe(true)
+    at(-3600)
+    monotonic += 60_000
+    expect(resolve(subject).value).toBe(false)
+  })
+  test('a new verified response after the stale time returns the provider to READY', async () => {
+    global.fetch = jest.fn(signed)
+    const subject = stale({ maxStaleAge: 60_000 })
+    await subject.initialize(context)
+    at(361)
+    expect(resolve(subject).value).toBe(false)
+    expect(subject.status).toBe(ProviderStatus.ERROR)
+    global.fetch = jest.fn((url, init) => signed(url, init, true, vector.now + 361))
+    await subject.onContextChange(context, context)
+    expect(subject.status).toBe(ProviderStatus.READY)
+    expect(resolve(subject)).toMatchObject({ value: true, reason: StandardResolutionReasons.TARGETING_MATCH })
+  })
+  test('maxStaleAge 0 is ERROR at expiry, and expireVerifiedFlags: true overrides maxStaleAge', async () => {
+    for (const options of [{ maxStaleAge: 0 }, { maxStaleAge: 3_600_000, expireVerifiedFlags: true }]) {
+      global.fetch = jest.fn(signed)
+      const subject = stale(options)
+      await subject.initialize(context)
+      at(300)
+      expect(resolve(subject)).toMatchObject({ value: false, reason: 'ERROR' })
+      expect(subject.status).toBe(ProviderStatus.ERROR)
+      at(0)
+    }
+  })
+  test('a verified response that is already past its stale time is not installed', async () => {
+    global.fetch = jest.fn((url, init) => signed(url, init, true, vector.now - 300 - 61))
+    at(0)
+    const subject = stale({ maxStaleAge: 60_000 })
+    await expect(subject.initialize(context)).rejects.toThrow('expired-proof')
+  })
+  test.each([-1, Number.NaN, Number.POSITIVE_INFINITY, '1000'])('an invalid maxStaleAge %p fails at construction', (value) => {
+    expect(() =>
+      createResponseSigningController({ mode: 'required', maxStaleAge: value as number }, STAGING)
+    ).toThrow('Invalid response signing maxStaleAge')
+  })
+  describe('timer', () => {
+    beforeEach(() =>
+      jest.useFakeTimers({ doNotFake: ['Date', 'performance', 'nextTick', 'queueMicrotask', 'setImmediate'] })
+    )
+    afterEach(() => jest.useRealTimers())
+    test('the timer changes STALE to ERROR at the end of the stale time, with no evaluation', async () => {
+      global.fetch = jest.fn(signed)
+      const subject = stale({ maxStaleAge: 60_000 })
+      await subject.initialize(context)
+      const error = jest.fn()
+      subject.events.addHandler(ProviderEvents.Error, error)
+      at(300)
+      await jest.advanceTimersByTimeAsync(300_000)
+      expect(subject.status).toBe(ProviderStatus.STALE)
+      at(359)
+      await jest.advanceTimersByTimeAsync(59_000)
+      expect(subject.status).toBe(ProviderStatus.STALE)
+      at(360)
+      await jest.advanceTimersByTimeAsync(1_000)
+      expect(subject.status).toBe(ProviderStatus.ERROR)
+      expect(error).toHaveBeenCalledTimes(1)
+    })
+  })
+})
 describe('expiry timer at expires-at', () => {
   // Date stays under the jest.spyOn mock and the monotonic clock stays real; only the timers are fake.
   beforeEach(() =>
@@ -841,8 +953,7 @@ describe('expiry timer at expires-at', () => {
           : {
               experimentalResponseSigning: {
                 mode: 'required',
-                protocolVersion: 1 as const,
-                trustedRootCertificates: roots,
+                            trustedRootCertificates: roots,
               },
             }
       )
@@ -850,9 +961,23 @@ describe('expiry timer at expires-at', () => {
       if (from === 'STALE') {
         // A failed refresh falls back to the verified memory: the provider is STALE before the proof expires.
         global.fetch = jest.fn().mockRejectedValue(new Error('network unavailable'))
+        let notified = false
+        const notice = () => {
+          notified = true
+        }
+        subject.events.addHandler(ProviderEvents.Stale, notice)
         const update = subject.onContextChange(context, context)
         await jest.advanceTimersByTimeAsync(30_000)
         await update
+        // The request digest uses real WebCrypto, so the fallback STALE notice can arrive after `await update`.
+        // Wait for it before the test adds its handlers. A 0 ms fake timer set during a tick runs 1 ms later.
+        const { setImmediate: realImmediate } = jest.requireActual<typeof import('node:timers')>('node:timers')
+        for (let i = 0; i < 100 && !notified; i++) {
+          await new Promise((resolve) => realImmediate(resolve))
+          await jest.advanceTimersByTimeAsync(1)
+        }
+        subject.events.removeHandler(ProviderEvents.Stale, notice)
+        expect(notified).toBe(true)
       }
       expect(subject.status).toBe(from === 'STALE' ? ProviderStatus.STALE : ProviderStatus.READY)
       const stale = jest.fn()
@@ -1142,7 +1267,7 @@ test.each(['9007199254740993', '1e-999', '1e999'])(
   'retains numeric token %s when observe mode continues without a signing request',
   async (token) => {
     const signing = createResponseSigningController(
-      { mode: 'observe', protocolVersion: 1 as const, trustedRootCertificates: roots },
+      { mode: 'observe', trustedRootCertificates: roots },
       STAGING
     )!
     const request = await signing.prepare(
@@ -1166,14 +1291,14 @@ test.each(['9007199254740993', '1e-999', '1e999'])(
     })
   }
 )
-test('public v1 persistence is isolated from prototype signing cache namespaces', async () => {
+test('signing persistence is isolated from the transcript prototype cache namespaces', async () => {
   const signing = createResponseSigningController(
-    { mode: 'observe', protocolVersion: 1 as const, trustedRootCertificates: roots },
+    { mode: 'observe', trustedRootCertificates: roots },
     STAGING
   )!
   const namespace = await signing.cacheNamespace()
-  expect(namespace).toMatch(/^response-signing-v1-[0-9a-f]{64}$/)
-  const prototypeScope = JSON.stringify({ version: 3, mode: 'observe', roots, scope: STAGING })
+  expect(namespace).toMatch(/^response-signing-v1s-[0-9a-f]{64}$/)
+  const prototypeScope = JSON.stringify({ version: 1, mode: 'observe', roots, scope: STAGING })
   const prototypeHash = Buffer.from(await webcrypto.subtle.digest('SHA-256', Buffer.from(prototypeScope))).toString(
     'hex'
   )
@@ -1238,11 +1363,11 @@ test('direct fetch opt-in verifies and rejects unsupported HTTP requests locally
       ...defaultOptions,
       env: 'production',
       context,
-      experimentalResponseSigning: { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: roots },
+      experimentalResponseSigning: { mode: 'required', trustedRootCertificates: roots },
     })
   ).resolves.toHaveProperty('precomputed')
   const signing = createResponseSigningController(
-    { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: roots },
+    { mode: 'required', trustedRootCertificates: roots },
     STAGING
   )!
   await expect(signing.prepare('http://example.test/', { 'dd-client-token': 'test' }, '{}')).rejects.toThrow(
@@ -1256,7 +1381,7 @@ test('direct fetch combines flag selection with required response signing', asyn
       tags: ['beta'],
       key_patterns: ['critical*'],
     })
-    expect(new Headers(init?.headers).get(SIGNING_VERSION_HEADER)).toBe('1')
+    expect(new Headers(init?.headers).get(SIGNING_HEADER)).toMatch(/^ffe=\(/)
     expect(init?.redirect).toBe('error')
     return signed(url, init)
   })
@@ -1267,13 +1392,13 @@ test('direct fetch combines flag selection with required response signing', asyn
       env: 'production',
       context,
       flagSelection: { tags: [' beta ', 'beta'], keyPatterns: ['critical*'] },
-      experimentalResponseSigning: { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: roots },
+      experimentalResponseSigning: { mode: 'required', trustedRootCertificates: roots },
     })
   ).resolves.toHaveProperty('precomputed')
   expect(assignmentRequests()).toHaveLength(1)
 })
 
-test('the signed request lists each bound header that it sends', async () => {
+test('the signature must cover each allowed request header that the SDK sends', async () => {
   let sent: Headers | undefined
   global.fetch = jest.fn(async (url, init) => {
     sent = new Headers(init?.headers)
@@ -1285,12 +1410,11 @@ test('the signed request lists each bound header that it sends', async () => {
     context,
     applicationId: 'rum-application',
     service: 'checkout',
-    experimentalResponseSigning: { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: roots },
+    experimentalResponseSigning: { mode: 'required', trustedRootCertificates: roots },
   })
-  expect(sent!.get('x-datadog-feature-flags-signed-headers')).toBe(
-    'content-type,dd-application-id,x-dd-feature-flags-capabilities'
-  )
-  // dd-service is a telemetry header: the SDK sends it, and does not list it.
+  expect(sent!.get(SIGNING_HEADER)).toMatch(/^ffe=\(/)
+  expect(sent!.get('dd-application-id')).toBe('rum-application')
+  // dd-service is an allowed request header: the signer covers it with ;req, and the verifier requires that.
   expect(sent!.get('dd-service')).toBe('checkout')
 })
 
@@ -1301,7 +1425,7 @@ describe('DD-Flag-Selection-Ignored on a signed response', () => {
       env: 'production',
       context,
       flagSelection: { tags: ['beta'], keyPatterns: [] },
-      experimentalResponseSigning: { mode, protocolVersion: 1 as const, trustedRootCertificates: roots },
+      experimentalResponseSigning: { mode, trustedRootCertificates: roots },
     })
   const ignoredReports = (error: jest.SpyInstance) =>
     error.mock.calls.filter(([message]) => String(message).includes('ignored by the server'))
@@ -1321,7 +1445,7 @@ describe('DD-Flag-Selection-Ignored on a signed response', () => {
     await expect(selected(mode)).resolves.toHaveProperty('precomputed')
     expect(ignoredReports(error)).toEqual([[expect.stringContaining('(invalid_tag)')]])
   })
-  test('observe: a value added after signing fails verification and is not reported', async () => {
+  test('observe: a value added after signing is not covered and is not reported', async () => {
     global.fetch = jest.fn(async (url, init) => {
       const response = await signed(url, init)
       response.headers.set('dd-flag-selection-ignored', 'invalid_tag')
@@ -1330,32 +1454,24 @@ describe('DD-Flag-Selection-Ignored on a signed response', () => {
     await expect(selected('observe')).resolves.toHaveProperty('precomputed')
     expect(ignoredReports(error)).toEqual([])
   })
-  test('required: a value added after signing fails verification', async () => {
+  test('required: a value added after signing is not covered, so the SDK does not act on it', async () => {
     global.fetch = jest.fn(async (url, init) => {
       const response = await signed(url, init)
       response.headers.set('dd-flag-selection-ignored', 'invalid_tag')
       return response
     })
-    await expect(selected('required')).rejects.toThrow('invalid-signature')
+    await expect(selected('required')).resolves.toHaveProperty('precomputed')
     expect(ignoredReports(error)).toEqual([])
-  })
-  test('a response list without dd-flag-selection-ignored is rejected for a selection', async () => {
-    global.fetch = jest.fn((url, init) =>
-      signed(url, init, true, vector.now, undefined, (headers) =>
-        headers.set('x-datadog-feature-flags-signed-response-headers', 'content-type')
-      )
-    )
-    await expect(selected('required')).rejects.toThrow('invalid-proof')
   })
 })
 
 test('observe retains network availability without WebCrypto; required fails before fetch', async () => {
   Object.defineProperty(globalThis, 'crypto', { configurable: true, value: undefined })
   global.fetch = jest.fn().mockResolvedValue(unsigned())
-  const observer = provider('observe', { experimentalResponseSigning: { mode: 'observe', protocolVersion: 1 } })
+  const observer = provider('observe', { experimentalResponseSigning: { mode: 'observe' } })
   await observer.initialize(context)
   expect(evaluation(observer)).toBe(true)
-  expect(new Headers((global.fetch as jest.Mock).mock.calls[0][1].headers).get(SIGNING_VERSION_HEADER)).toBeNull()
+  expect(new Headers((global.fetch as jest.Mock).mock.calls[0][1].headers).get(SIGNING_HEADER)).toBeNull()
   ;(global.fetch as jest.Mock).mockClear()
   await expect(provider('required').initialize(context)).rejects.toThrow('unavailable-crypto')
   expect(assignmentRequests()).toHaveLength(0)
@@ -1363,7 +1479,7 @@ test('observe retains network availability without WebCrypto; required fails bef
 
 test('observe without a provisioned anchor accepts responses and required never promotes its cached entry', async () => {
   global.fetch = jest.fn(signed)
-  const observer = provider('observe', { experimentalResponseSigning: { mode: 'observe', protocolVersion: 1 } })
+  const observer = provider('observe', { experimentalResponseSigning: { mode: 'observe' } })
   await observer.initialize(context)
   expect(evaluation(observer)).toBe(true)
   await flush()
@@ -1585,7 +1701,7 @@ test('direct required fetch binds admission to the original nested context acros
     ...defaultOptions,
     env: 'production',
     context: mutable,
-    experimentalResponseSigning: { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: roots },
+    experimentalResponseSigning: { mode: 'required', trustedRootCertificates: roots },
   })
   mutable.targetingKey = 'after'
   mutable.nested.plan = 'enterprise'
@@ -1605,7 +1721,7 @@ test.each(['observe', 'required'] as const)(
         ...defaultOptions,
         env: 'production',
         context,
-        experimentalResponseSigning: { mode, protocolVersion: 1 as const, trustedRootCertificates: roots },
+        experimentalResponseSigning: { mode, trustedRootCertificates: roots },
       })
     ).rejects.toThrow('redirects')
     expect(assignmentRequests()).toHaveLength(1)
@@ -1642,7 +1758,7 @@ test('invalid ordinary configuration cannot downgrade required mode or admit boo
 describe('required response stream reads', () => {
   async function setup() {
     const signing = createResponseSigningController(
-      { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: roots },
+      { mode: 'required', trustedRootCertificates: roots },
       STAGING
     )!
     const request = (await signing.prepare(
@@ -1755,7 +1871,7 @@ describe('Date-valued signing contexts', () => {
           ...defaultOptions,
           env: 'production',
           context: input,
-          experimentalResponseSigning: { mode, protocolVersion: 1 as const, trustedRootCertificates: roots },
+          experimentalResponseSigning: { mode, trustedRootCertificates: roots },
         })
       }
       const init = (global.fetch as jest.Mock).mock.calls[0][1] as RequestInit
@@ -1786,7 +1902,7 @@ describe('Date-valued signing contexts', () => {
         ...defaultOptions,
         env: 'production',
         context: input,
-        experimentalResponseSigning: { mode, protocolVersion: 1 as const, trustedRootCertificates: roots },
+        experimentalResponseSigning: { mode, trustedRootCertificates: roots },
       })
       await started
       input.joined.setTime(10000)
@@ -2000,7 +2116,7 @@ describe('response signing with assignment authorization', () => {
         ...defaultOptions,
         env: 'production',
         context: tokenContext,
-        experimentalResponseSigning: { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: roots },
+        experimentalResponseSigning: { mode: 'required', trustedRootCertificates: roots },
       })
       expect(config.precomputed?.context).not.toHaveProperty('dd_assignment_token')
     }
@@ -2041,7 +2157,7 @@ describe('response signing with assignment authorization', () => {
         ...defaultOptions,
         env: 'production',
         context: { ...context, dd_assignment_token: token },
-        experimentalResponseSigning: { mode: 'observe', protocolVersion: 1 as const, trustedRootCertificates: roots },
+        experimentalResponseSigning: { mode: 'observe', trustedRootCertificates: roots },
       })
     ).rejects.toThrow('Assignment response is not valid JSON')
   })

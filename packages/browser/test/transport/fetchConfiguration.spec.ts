@@ -1205,12 +1205,12 @@ describe('createFlagsConfigurationFetcher', () => {
       // jsdom lacks WebCrypto, so prepare and most reads are stubbed; admit, the gate under test, runs for real.
       const requiredSigning = () => {
         const signing = createResponseSigningController(
-          { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: ['test-root'] },
+          { mode: 'required', trustedRootCertificates: ['test-root'] },
           { site: 'datad0g.com' }
         )!
         jest
           .spyOn(signing, 'prepare')
-          .mockResolvedValue({ url: '', method: 'POST', headers: new Headers(), body: new Uint8Array() })
+          .mockResolvedValue({ url: '', method: 'POST', headers: new Headers(), body: new Uint8Array(), fieldLines: [] })
         return signing
       }
 

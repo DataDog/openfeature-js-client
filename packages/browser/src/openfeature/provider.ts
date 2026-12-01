@@ -657,23 +657,30 @@ export class DatadogProvider extends DatadogProviderBase {
     const expiresAt = signing?.mode === 'required' ? signing.expiresAt(this.flagsConfiguration) : undefined
     if (expiresAt === undefined || this.closed) return
     const config = this.flagsConfiguration
+    // While STALE after expiry, the next deadline is the end of the stale time (maxStaleAge).
+    const staleTimeLeft = this.proofExpirySignaled ? signing?.staleTimeLeft(config) : undefined
+    const delay = staleTimeLeft ?? expiresAt * 1000 - Date.now()
+    if (this.proofExpirySignaled && staleTimeLeft === undefined && delay <= 0) return
     this.proofExpiryTimer = setTimeout(
       () => {
         this.proofExpiryTimer = undefined
         if (this.flagsConfiguration !== config) return
+        if (this.signalProofExpiry()) {
+          if (this.status === ProviderStatus.STALE) this.scheduleProofExpiry()
+          return
+        }
         // A timer can fire a little early: re-arm only before expires-at. After it, only a read checks again.
-        if (!this.signalProofExpiry() && !this.proofExpirySignaled && Date.now() < expiresAt * 1000)
-          this.scheduleProofExpiry()
+        if (!this.proofExpirySignaled && Date.now() < expiresAt * 1000) this.scheduleProofExpiry()
       },
       // Clamp the delay to the signed 32-bit timer range.
-      Math.min(2 ** 31 - 1, Math.max(0, expiresAt * 1000 - Date.now()))
+      Math.min(2 ** 31 - 1, Math.max(0, delay))
     )
   }
 
   /**
    * Returns whether the current verified proof has expired, and changes the state once per expiry episode.
-   * Default: the verified flags stay in use and the provider is STALE. expireVerifiedFlags: ERROR and defaults.
-   * Both apply from READY and from STALE.
+   * Default: the verified flags stay in use and the provider is STALE, for at most maxStaleAge. After that, or at
+   * once with expireVerifiedFlags: ERROR and defaults. Both apply from READY and from STALE.
    */
   private signalProofExpiry(): boolean {
     const signing = this.configuration?.responseSigning
@@ -683,24 +690,27 @@ export class DatadogProvider extends DatadogProviderBase {
       this.recoverFromProofExpiry()
       return false
     }
-    if (this.proofExpirySignaled || (this.status !== ProviderStatus.READY && this.status !== ProviderStatus.STALE))
-      return true
-    const strictExpiry = signing.expireVerifiedFlags
+    if (this.status !== ProviderStatus.READY && this.status !== ProviderStatus.STALE) return true
+    const usable = signing.isUsable(this.flagsConfiguration, this.requestedEvaluationContext)
+    if (this.proofExpirySignaled && (usable || this.status !== ProviderStatus.STALE)) return true
+    // A second transition in one episode: the stale time is over.
+    const staleTimeOver = this.proofExpirySignaled
     this.proofExpirySignaled = true
-    const state = strictExpiry ? ProviderStatus.ERROR : ProviderStatus.STALE
+    const state = usable ? ProviderStatus.STALE : ProviderStatus.ERROR
     this.debug.event('signing.expired', () => ({
       configurationRevision: this.configurationRevision,
-      action: strictExpiry ? 'runtime_default_until_verified_refresh' : 'serve_verified_flags_stale',
+      action: usable ? 'serve_verified_flags_stale' : 'runtime_default_until_verified_refresh',
+      ...(staleTimeOver && { reason: 'max-stale-age' }),
     }))
     this.debug.event('provider.state_changed', () => ({
       previousState: this.status,
       state,
-      reason: 'expired-proof',
+      reason: staleTimeOver ? 'max-stale-age' : 'expired-proof',
     }))
     const previous = this.status
-    this.proofExpiryPreviousState = previous
+    if (!staleTimeOver) this.proofExpiryPreviousState = previous
     this.status = state
-    if (strictExpiry)
+    if (!usable)
       this.events.emit(
         ProviderEvents.Error,
         toProviderErrorEvent(new GeneralError(signingFailureMessage('expired-proof')))
@@ -716,19 +726,19 @@ export class DatadogProvider extends DatadogProviderBase {
    */
   private recoverFromProofExpiry(): void {
     const signing = this.configuration?.responseSigning
-    const expiryState = signing?.expireVerifiedFlags ? ProviderStatus.ERROR : ProviderStatus.STALE
+    const from = this.status
     if (
       !this.proofExpirySignaled ||
-      this.status !== expiryState ||
+      (from !== ProviderStatus.STALE && from !== ProviderStatus.ERROR) ||
       !signing?.isVerified(this.flagsConfiguration, this.requestedEvaluationContext)
     )
       return
     const state = this.proofExpiryPreviousState ?? ProviderStatus.READY
     this.proofExpirySignaled = false
-    this.debug.event('provider.state_changed', () => ({ previousState: this.status, state, reason: 'proof-current' }))
+    this.debug.event('provider.state_changed', () => ({ previousState: from, state, reason: 'proof-current' }))
     this.status = state
     if (state === ProviderStatus.READY) this.events.emit(ProviderEvents.Ready)
-    else if (expiryState === ProviderStatus.ERROR) this.events.emit(ProviderEvents.Stale)
+    else if (from === ProviderStatus.ERROR) this.events.emit(ProviderEvents.Stale)
     this.scheduleProofExpiry()
   }
 
@@ -761,7 +771,8 @@ export class DatadogProvider extends DatadogProviderBase {
     const signing = this.configuration?.responseSigning
     const unverified =
       signing?.mode === 'required' && !signing.isUsable(this.flagsConfiguration, this.requestedEvaluationContext)
-    const strictExpiry = this.signalProofExpiry() && signing?.expireVerifiedFlags
+    // Expired and not usable: expireVerifiedFlags, or the stale time (maxStaleAge) is over.
+    const strictExpiry = this.signalProofExpiry() && unverified
     const verificationMessage = strictExpiry
       ? signingFailureMessage('expired-proof')
       : unverified

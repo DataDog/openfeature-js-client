@@ -1,6 +1,6 @@
 /** @jest-environment node */
 /**
- * Response signing v2 (the FFE profile of RFC 9421): one test group for each verifier step and rule of PROFILE.md.
+ * Response signing (the FFE profile of RFC 9421, public name v1): one test group for each verifier step and rule of PROFILE.md.
  * The responses come from the independent test signer in `rfc9421Fixtures.ts`.
  */
 import { createHash, webcrypto } from 'node:crypto'
@@ -16,22 +16,24 @@ import {
 } from '../../../src/transport/responseSigning/protocol'
 import {
   acceptSignature as sdkAcceptSignature,
-  signedRequestV2,
-  verifyResponseV2,
+  signedRequest,
+  verifyResponse,
 } from '../../../src/transport/responseSigning/rfc9421'
 import { decodeBase64, parseCertificate } from '../../../src/transport/responseSigning/verification'
 import { FIXTURE_NOW, loadCredential, ROOT_A } from './chainFixtures'
 import {
   acceptSignature,
   digestOf,
+  flipS,
+  isHighS,
   type Lines,
   NONCE,
   PROFILE_COMPONENTS,
+  type RequestOptions,
   type SignOptions,
-  signV2,
+  signingRequest,
+  signResponse,
   TAG,
-  type V2RequestOptions,
-  v2Request,
 } from './rfc9421Fixtures'
 
 beforeAll(() => setBuildFloorForTests(0))
@@ -53,11 +55,11 @@ const replace = (name: string, value: string | null) => (lines: Lines) => {
 const add = (name: string, value: string) => (lines: Lines) => [...lines, [name, value] as [string, string]]
 
 function verify(request: SigningRequest, response: SigningResponse, now = FIXTURE_NOW, floor = () => 0) {
-  return verifyResponseV2(request, response, roots, now, floor)
+  return verifyResponse(request, response, roots, now, floor)
 }
-function signed(options: SignOptions = {}, requestOptions: V2RequestOptions = {}) {
-  const request = v2Request(requestOptions)
-  return { request, response: signV2(request, credential, options) }
+function signed(options: SignOptions = {}, requestOptions: RequestOptions = {}) {
+  const request = signingRequest(requestOptions)
+  return { request, response: signResponse(request, credential, options) }
 }
 async function rejection(promise: Promise<unknown>): Promise<ResponseVerificationError> {
   try {
@@ -76,10 +78,10 @@ async function rejectsResponse(options: SignOptions, rule: string, reason: Verif
   const { request, response } = signed(options)
   await expectRule(verify(request, response), rule, reason)
 }
-async function rejectsRequest(requestOptions: V2RequestOptions, rule: string) {
-  const request = v2Request(requestOptions)
+async function rejectsRequest(requestOptions: RequestOptions, rule: string) {
+  const request = signingRequest(requestOptions)
   // The response is valid for the default request, so only the request check can fail first.
-  const response = signV2(v2Request(), credential)
+  const response = signResponse(signingRequest(), credential)
   await expectRule(verify(request, response), rule, 'unsupported-request')
 }
 /** The PROFILE components plus the request content-type, which the default request sends (rule 3). */
@@ -113,9 +115,9 @@ describe('accepted responses', () => {
       ['x-dd-feature-flags-capabilities', 'a, b'],
       ['x-rkyv', '1'],
     ]
-    const request = v2Request({ extra })
+    const request = signingRequest({ extra })
     const components = [...[...MINIMAL].reverse(), ...extra.map(([name]) => `"${name}";req`)]
-    await expect(verify(request, signV2(request, credential, { components }))).resolves.toBeDefined()
+    await expect(verify(request, signResponse(request, credential, { components }))).resolves.toBeDefined()
   })
   test('@query is "?" plus the raw query, and @authority keeps a port that is not the default', async () => {
     for (const url of [
@@ -124,8 +126,8 @@ describe('accepted responses', () => {
       'https://Preview.FF-CDN.datad0g.com:8443/precompute-assignments',
       'https://preview.ff-cdn.datad0g.com:443/precompute-assignments',
     ]) {
-      const request = v2Request({ url })
-      const response = signV2(request, credential)
+      const request = signingRequest({ url })
+      const response = signResponse(request, credential)
       await expect(verify(request, response)).resolves.toBeDefined()
       if (url.includes('8443')) expect(response.base).toContain('"@authority";req: preview.ff-cdn.datad0g.com:8443')
       if (url.includes(':443')) expect(response.base).toContain('"@authority";req: preview.ff-cdn.datad0g.com\n')
@@ -172,17 +174,6 @@ describe('accepted responses', () => {
     const plain = await verify(uncovered.request, uncovered.response)
     expect(plain.verifiedResponseHeaders).toEqual({})
     expect(plain.minimumNotBefore).toBeUndefined()
-  })
-  test('a high-S signature is valid', async () => {
-    const n = BigInt('0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551')
-    const { request, response } = signed({
-      signature: (raw) => {
-        const s = BigInt(`0x${raw.subarray(32).toString('hex')}`)
-        const flipped = (n - s).toString(16).padStart(64, '0')
-        return Buffer.concat([raw.subarray(0, 32), Buffer.from(flipped, 'hex')])
-      },
-    })
-    await expect(verify(request, response)).resolves.toBeDefined()
   })
 })
 
@@ -256,14 +247,14 @@ describe('step 1: the SDK request (unsupported-request)', () => {
   })
 })
 
-describe('signedRequestV2', () => {
-  test('sends Accept-Signature and Content-Digest in place of the v1 headers, with a new nonce for each request', async () => {
-    const first = await signedRequestV2(
+describe('signedRequest', () => {
+  test('sends Accept-Signature and Content-Digest and no transcript headers, with a new nonce for each request', async () => {
+    const first = await signedRequest(
       'https://preview.ff-cdn.datad0g.com/precompute-assignments',
       { 'Content-Type': 'application/json', 'dd-client-token': 'pub' },
       '{"a":1}'
     )
-    const second = await signedRequestV2(
+    const second = await signedRequest(
       'https://preview.ff-cdn.datad0g.com/precompute-assignments',
       { 'dd-client-token': 'pub' },
       '{}'
@@ -280,28 +271,28 @@ describe('signedRequestV2', () => {
     ])
       expect(first.headers.get(name)).toBeNull()
     expect(first.fieldLines).toContainEqual(['content-type', 'application/json'])
-    expect(first.version).toBe(2)
+    expect(first.headers.get('accept-signature')).toContain(';tag="datadog.feature-flags.precomputed-assignments.v1";')
   })
   test('rejects case-distinct duplicate headers and headers that the SDK sets itself', async () => {
     const url = 'https://preview.ff-cdn.datad0g.com/p'
-    await expect(signedRequestV2(url, { 'dd-client-token': 'a', 'DD-Client-Token': 'b' }, '{}')).rejects.toThrow(
+    await expect(signedRequest(url, { 'dd-client-token': 'a', 'DD-Client-Token': 'b' }, '{}')).rejects.toThrow(
       'unsupported-request'
     )
-    await expect(signedRequestV2(url, { 'dd-client-token': 'a', 'Accept-Signature': 'x' }, '{}')).rejects.toThrow(
+    await expect(signedRequest(url, { 'dd-client-token': 'a', 'Accept-Signature': 'x' }, '{}')).rejects.toThrow(
       'unsupported-request'
     )
-    await expect(signedRequestV2(url, { 'dd-client-token': 'a', 'dd-service': 'a,b' }, '{}')).rejects.toThrow(
+    await expect(signedRequest(url, { 'dd-client-token': 'a', 'dd-service': 'a,b' }, '{}')).rejects.toThrow(
       'unsupported-request'
     )
   })
   test('a response to an SDK request verifies end to end', async () => {
-    const request = await signedRequestV2(
+    const request = await signedRequest(
       'https://preview.ff-cdn.datad0g.com/precompute-assignments',
       { 'content-type': 'application/json', 'dd-client-token': 'pub', 'dd-application-id': 'app' },
       '{}'
     )
     const nonce = /nonce="([0-9a-f]{32})"/.exec(request.headers.get('accept-signature')!)![1]
-    await expect(verify(request, signV2(request, credential, { nonce }))).resolves.toBeDefined()
+    await expect(verify(request, signResponse(request, credential, { nonce }))).resolves.toBeDefined()
   })
 })
 
@@ -369,7 +360,7 @@ describe('step 4: covered components (rules 1, 2 and 3)', () => {
   ])('%s is component-not-allowed', async (_, components) => {
     const { request } = signed()
     // The signer cannot compute a value for some of these, so the edge never signs: the input alone fails.
-    const response = signV2(request, credential)
+    const response = signResponse(request, credential)
     response.headers.set(
       'signature-input',
       response.headers.get('signature-input')!.replace(/^ffe=\([^)]*\)/, `ffe=(${components.join(' ')})`)
@@ -389,9 +380,9 @@ describe('step 4: covered components (rules 1, 2 and 3)', () => {
     'x-rkyv',
     'x-dd-feature-flags-capabilities',
   ])('rule 3: a sent %s that is not covered is request-header-not-covered', async (name) => {
-    const request = v2Request({ extra: [[name, 'value']] })
+    const request = signingRequest({ extra: [[name, 'value']] })
     await expectRule(
-      verify(request, signV2(request, credential, { components: MINIMAL })),
+      verify(request, signResponse(request, credential, { components: MINIMAL })),
       'request-header-not-covered',
       'invalid-proof'
     )
@@ -419,7 +410,7 @@ describe('step 5: signature parameters (rule 6)', () => {
     ['alg', { alg: '"ed25519"' }],
     ['alg', { alg: undefined }],
     ['alg', { alg: 'ecdsa-p256-sha256' }],
-    ['tag', { tag: '"datadog.feature-flags.precomputed-assignments.v1"' }],
+    ['tag', { tag: '"datadog.feature-flags.precomputed-assignments.v2"' }],
     ['tag', { tag: undefined }],
     ['nonce', { nonce: '"ffeeddccbbaa99887766554433221100"' }],
     ['nonce', { nonce: undefined }],
@@ -434,9 +425,9 @@ describe('step 5: signature parameters (rule 6)', () => {
     ['expires', { expires: '?1' }],
   ])('parameter-%s: %j', (name, values) => rejectsResponse({ params: params(values) }, `parameter-${name}`))
   test('replay to another nonce is parameter-nonce', async () => {
-    const response = signV2(v2Request(), credential)
+    const response = signResponse(signingRequest(), credential)
     await expectRule(
-      verify(v2Request({ nonce: 'ffeeddccbbaa99887766554433221100' }), response),
+      verify(signingRequest({ nonce: 'ffeeddccbbaa99887766554433221100' }), response),
       'parameter-nonce',
       'invalid-proof'
     )
@@ -502,18 +493,18 @@ describe('steps 8 and 9: time, chain and client state (rules 8, 9 and 10)', () =
     await expect(verify(request, response)).resolves.toBeDefined()
   })
   test('a chain to another root is a chain failure', async () => {
-    const request = v2Request()
-    const response = signV2(request, loadCredential('unrelated-root'))
+    const request = signingRequest()
+    const response = signResponse(request, loadCredential('unrelated-root'))
     await expectRule(verify(request, response), 'chain', 'invalid-certificate')
   })
-  test('v2 only: a root that issued the chain but is outside its validity is expired-proof (certificate-time)', async () => {
+  test('a root that issued the chain but is outside its validity is expired-proof (certificate-time)', async () => {
     const rootNotBefore = parseCertificate(decodeBase64(ROOT_A, 4096), 'anchor').notBefore
     const now = rootNotBefore - 100
-    const request = v2Request()
-    const response = signV2(request, credential, { now })
+    const request = signingRequest()
+    const response = signResponse(request, credential, { now })
     await expectRule(verify(request, response, now), 'certificate-time', 'expired-proof')
   })
-  test('the v1 leaf floor applies to the v2 leaf', async () => {
+  test('the leaf floor applies to the leaf', async () => {
     const { request, response } = signed()
     await expectRule(
       verify(request, response, FIXTURE_NOW, () => Number.MAX_SAFE_INTEGER),
@@ -521,11 +512,11 @@ describe('steps 8 and 9: time, chain and client state (rules 8, 9 and 10)', () =
       'revoked-certificate'
     )
   })
-  test('the v1 high-water mark applies with created in place of issued-at', async () => {
+  test('the high-water mark applies to created', async () => {
     const { request, response } = signed()
     const floors = { build: 0, highWaterMark: () => FIXTURE_NOW + 400 }
     await expectRule(
-      verifyResponseV2(request, response, roots, FIXTURE_NOW, () => 0, floors),
+      verifyResponse(request, response, roots, FIXTURE_NOW, () => 0, floors),
       'response-time',
       'expired-proof'
     )
@@ -571,6 +562,21 @@ describe('steps 10 and 11: body digest and signature (rules 11 and 12)', () => {
     )
     await rejectsResponse({ signature: (raw) => Buffer.concat([raw.subarray(0, 32), n]) }, 'signature-encoding')
   })
+  test('the other encoding of a valid signature, s > n / 2, is signature-high-s', async () => {
+    const { request, response } = signed({ signature: flipS })
+    expect(isHighS(Buffer.from(/ffe=:([^:]+):/.exec(response.headers.get('signature')!)![1], 'base64'))).toBe(true)
+    await expectRule(verify(request, response), 'signature-high-s', 'invalid-proof')
+  })
+  test('s = floor(n / 2) is low-s, and s = floor(n / 2) + 1 is high-s', async () => {
+    const half = Buffer.from('7fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a8', 'hex')
+    const halfPlusOne = Buffer.from('7fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a9', 'hex')
+    await rejectsResponse(
+      { signature: (raw) => Buffer.concat([raw.subarray(0, 32), half]) },
+      'signature-mismatch',
+      'invalid-signature'
+    )
+    await rejectsResponse({ signature: (raw) => Buffer.concat([raw.subarray(0, 32), halfPlusOne]) }, 'signature-high-s')
+  })
   test('a changed signature, covered value or request is signature-mismatch', async () => {
     await rejectsResponse(
       { signature: (raw) => Buffer.concat([raw.subarray(0, 63), Buffer.from([raw[63] ^ 1])]) },
@@ -585,13 +591,13 @@ describe('steps 10 and 11: body digest and signature (rules 11 and 12)', () => {
       'invalid-signature'
     )
     // Replay to another client token or path.
-    const response = signV2(v2Request(), credential)
-    const otherToken = v2Request({
-      lines: v2Request().fieldLines!.map(([name, value]) => [name, name === 'dd-client-token' ? 'pubother' : value]),
+    const response = signResponse(signingRequest(), credential)
+    const otherToken = signingRequest({
+      lines: signingRequest().fieldLines.map(([name, value]) => [name, name === 'dd-client-token' ? 'pubother' : value]),
     })
     await expectRule(verify(otherToken, response), 'signature-mismatch', 'invalid-signature')
     await expectRule(
-      verify(v2Request({ url: 'https://preview.ff-cdn.datad0g.com/other' }), response),
+      verify(signingRequest({ url: 'https://preview.ff-cdn.datad0g.com/other' }), response),
       'signature-mismatch',
       'invalid-signature'
     )

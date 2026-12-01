@@ -1,7 +1,7 @@
 /** @jest-environment node */
 /**
- * The shared response signing v2 corpus (`response-signing/v2/corpus.json` of the ffe-response-signing-data
- * submodule). Each response case runs through verifyResponseV2 with the browser's view of the headers: repeated field
+ * The shared response signing corpus (`response-signing/v1s/corpus.json` of the ffe-response-signing-data
+ * submodule). Each response case runs through verifyResponse with the browser's view of the headers: repeated field
  * lines arrive joined with ", ", as `fetch` gives them. The test skips `signing_cases`, because they apply only to
  * signers.
  */
@@ -11,11 +11,11 @@ import { join } from 'node:path'
 import { TextDecoder, TextEncoder } from 'node:util'
 import { setBuildFloorForTests } from '../../../src/transport/responseSigning/exchange'
 import { BUILD_FLOOR, ResponseVerificationError } from '../../../src/transport/responseSigning/protocol'
-import { verifyResponseV2 } from '../../../src/transport/responseSigning/rfc9421'
+import { verifyResponse } from '../../../src/transport/responseSigning/rfc9421'
 
-const directory = join(__dirname, '../../ffe-response-signing-data/response-signing/v2')
+const directory = join(__dirname, '../../ffe-response-signing-data/response-signing/v1s')
 /** Update with the submodule commit, after a review of the corpus changes. */
-const MANIFEST_SHA256 = '3e8669b0a51968479c8a1704fa933b583611b82d32585163a59e5eee1eaa243f'
+const MANIFEST_SHA256 = 'fd9d1d9b251d1d6fbbb1a8d1fd63700987afabc9d7c49879e3d9c8770b63c8bf'
 
 interface Case {
   id: string
@@ -85,7 +85,6 @@ describe.each(corpus.cases.map((value) => [value.id, value] as const))('%s', (_,
         headers: headersOf(vector.request.headers),
         body: new Uint8Array(Buffer.from(vector.request.body_base64, 'base64')),
         fieldLines: vector.request.headers.map(([name, value]) => [name.toLowerCase(), value] as const),
-        version: 2 as const,
       }
       const response = {
         status: vector.response.status,
@@ -93,7 +92,7 @@ describe.each(corpus.cases.map((value) => [value.id, value] as const))('%s', (_,
         body: new Uint8Array(Buffer.from(vector.response.body_base64, 'base64')),
       }
       verified.length = 0
-      const result = verifyResponseV2(
+      const result = verifyResponse(
         request,
         response,
         [vector.anchor_der_base64 ?? corpus.anchor_der_base64],
@@ -115,7 +114,7 @@ describe.each(corpus.cases.map((value) => [value.id, value] as const))('%s', (_,
       if (vector.platform_dependent) return
       const { reason, rule } = error as ResponseVerificationError
       expect(reason).toBe(vector.sdk_reason)
-      // The browser reports one generic code for the v1 chain rules (rule 8). Repeated-field-line codes are informative.
+      // The browser reports one generic code for the chain rules (rule 8). Repeated-field-line codes are informative.
       if (rule !== 'chain' && rule !== 'certificate-time' && !vector.rule_code_informative)
         expect(rule).toBe(vector.rejection_reason)
     }

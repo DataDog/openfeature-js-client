@@ -5,28 +5,19 @@ import { GeneralError } from '@openfeature/web-sdk'
  * the error class, digest helpers and request validation. This module must not import the certificate verifier
  * or its ASN.1 libraries: `verification.ts` loads as a dynamic chunk only when signing is on.
  */
-export const SIGNING_VERSION_HEADER = 'x-datadog-feature-flags-signature-version'
-export const SIGNING_NONCE_HEADER = 'x-datadog-feature-flags-request-nonce'
-export const SIGNING_CAPABILITY = 'response-signing-v1'
-/** Request and response signature version. */
-export const SIGNING_VERSION = '1'
 /** Intermediate certificates: 1 to 3 standard base64 DER entries joined by ',', index 0 issued the leaf. */
 export const SIGNING_CHAIN_HEADER = 'x-datadog-feature-flags-signing-chain'
-/** Request: the bound request header names, sorted and joined by ',' with no spaces. */
-export const SIGNED_HEADERS_HEADER = 'x-datadog-feature-flags-signed-headers'
-/** Response proof header: the response header names that the edge bound, in the same syntax. */
-export const SIGNED_RESPONSE_HEADERS_HEADER = 'x-datadog-feature-flags-signed-response-headers'
 /**
- * Request headers that can change a signed response. Each one that the request has must be in the signed list.
- * Staging headers such as x-use-cache are not in this set: a listed one is bound, and an unlisted one is not.
- */
-export const BOUND_REQUEST_HEADERS = ['content-type', 'dd-application-id', 'x-dd-feature-flags-capabilities', 'x-rkyv']
-/**
- * DRAFT wire, pending the edge and the shared fixtures. Unix seconds: a LEAF that starts before this time is revoked
- * for the response's trust anchor. Intermediates are never compared with it. When present, it is bound at the end of
- * the v1 transcript. The edge must list it in Access-Control-Expose-Headers, or the browser cannot read it.
+ * DRAFT wire, pending the edge. Unix seconds: a LEAF that starts before this time is revoked for the response's trust
+ * anchor. Intermediates are never compared with it. The signature must cover it. The edge must list it in
+ * Access-Control-Expose-Headers, or the browser cannot read it.
  */
 export const MINIMUM_LEAF_NOT_BEFORE_HEADER = 'x-datadog-feature-flags-minimum-leaf-not-before'
+/**
+ * The edge sets this header when it does not sign a response. It is not covered by a signature, so the SDK never acts
+ * on it: it goes only to debug logs and observe-mode telemetry.
+ */
+export const SIGNING_SKIPPED_HEADER = 'x-datadog-feature-flags-signing-skipped'
 /**
  * Clock tolerance in seconds. A proof can be issued at most this far in the future. Verified flags stay current
  * after a backward clock step of at most this size. A larger step is handled as proof expiry.
@@ -72,10 +63,8 @@ export interface SigningRequest {
   method: string
   headers: Headers
   body: Uint8Array
-  /** The protocol of this request. Default: 1. */
-  version?: 1 | 2
-  /** v2: the SDK's own field lines (lowercase names, in order). Default: the entries of `headers`. */
-  fieldLines?: ReadonlyArray<readonly [string, string]>
+  /** The SDK's own field lines (lowercase names, in order), as it sends them. */
+  fieldLines: ReadonlyArray<readonly [string, string]>
 }
 export interface SigningResponse {
   status: number
@@ -149,7 +138,7 @@ export class ResponseVerificationError extends GeneralError {
   constructor(
     readonly reason: VerificationFailure,
     message = signingFailureMessage(reason),
-    /** v2 only: the fixed rule code of the check that failed (the corpus `rejection_reason`). Debug logs only. */
+    /** The fixed rule code of the check that failed (the corpus `rejection_reason`). Debug logs only. */
     readonly rule?: string
   ) {
     super(message)

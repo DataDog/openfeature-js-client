@@ -8,41 +8,20 @@ import {
   SubjectKeyIdentifier,
 } from '@peculiar/asn1-x509'
 import {
-  BOUND_REQUEST_HEADERS,
   buffer,
   CLOCK_TOLERANCE_SECONDS,
   type ClockFloors,
   cryptoProvider,
   hex,
-  MAX_SIGNED_REQUEST,
-  MAX_SIGNED_RESPONSE,
-  MINIMUM_LEAF_NOT_BEFORE_HEADER,
-  monotonicNow,
-  NO_CLOCK_FLOORS,
   ResponseVerificationError,
   requireCondition,
-  SIGNED_HEADERS_HEADER,
-  SIGNED_RESPONSE_HEADERS_HEADER,
-  SIGNING_CAPABILITY,
-  SIGNING_CHAIN_HEADER,
-  SIGNING_NONCE_HEADER,
-  SIGNING_VERSION,
-  SIGNING_VERSION_HEADER,
-  type SigningRequest,
-  type SigningResponse,
   sha256,
-  utf8,
-  type VerificationFailure,
-  type VerifiedResponse,
 } from './protocol'
 
 // The certificate verifier. The provider loads this module as a dynamic chunk, so it is not in the default bundle.
 export * from './protocol'
 
-const TRANSCRIPT_DOMAIN = 'datadog.feature-flags.precomputed-assignments.v1\0'
-const PREFIX = 'x-datadog-feature-flags-'
 const MAX_CERTIFICATE = 4096
-const MAX_INTERMEDIATES = 3
 /** The longest leaf validity, notAfter - notBefore, in seconds: 120 h + 5 min. */
 const MAX_LEAF_LIFETIME_SECONDS = 432_300
 /**
@@ -54,24 +33,6 @@ const FFE_ASSIGNMENT_SIGNING_EKU = '1.3.6.1.4.1.99999.1.1'
 const ANY_EXTENDED_KEY_USAGE = '2.5.29.37.0'
 const ECDSA_SHA256 = '1.2.840.10045.4.3.2'
 const P256_PARAMETERS = new Uint8Array([6, 8, 42, 134, 72, 206, 61, 3, 1, 7])
-const CAPABILITIES_HEADER = 'x-dd-feature-flags-capabilities'
-/** Lowercase HTTP token characters, at most 64 bytes. */
-const LIST_NAME = /^[0-9a-z!#$%&'*+.^_`|~-]{1,64}$/
-const MAX_LISTED_NAMES = 32
-/** The 8 proof headers, which a response list must not name. */
-const PROOF_HEADERS = [
-  'signature-version',
-  'signing-certificate',
-  'signing-chain',
-  'certificate-id',
-  'issued-at',
-  'expires-at',
-  'signature',
-  'signed-response-headers',
-].map((name) => PREFIX + name)
-/** Response headers with one value. A repeated field arrives joined by ', ', so a comma means more than one line. */
-const SINGLE_VALUE_RESPONSE_HEADERS = ['content-type', 'dd-flag-selection-ignored']
-
 function equal(a: ArrayBuffer | Uint8Array, b: ArrayBuffer | Uint8Array): boolean {
   const aa = new Uint8Array(a),
     bb = new Uint8Array(b)
@@ -84,28 +45,6 @@ export function decodeBase64(value: string, maxBytes: number): Uint8Array {
   requireCondition(raw.length <= maxBytes && btoa(raw) === value)
   return Uint8Array.from(raw, (char) => char.charCodeAt(0))
 }
-function proof(headers: Headers, name: string): string {
-  const value = headers.get(PREFIX + name)
-  requireCondition(value !== null && value.length > 0, 'missing-proof')
-  requireCondition(value.length <= 4 * Math.ceil(MAX_CERTIFICATE / 3) && !value.includes(','))
-  return value
-}
-/** Intermediates: standard base64 DER joined by ',' without spaces, index 0 issued the leaf. */
-function chain(headers: Headers): Uint8Array[] {
-  const value = headers.get(SIGNING_CHAIN_HEADER)
-  requireCondition(value !== null && value.length > 0, 'missing-proof')
-  requireCondition(value.length <= MAX_INTERMEDIATES * (4 * Math.ceil(MAX_CERTIFICATE / 3) + 1) - 1)
-  const entries = value.split(',')
-  requireCondition(entries.length >= 1 && entries.length <= MAX_INTERMEDIATES)
-  return entries.map((entry) => decodeBase64(entry, MAX_CERTIFICATE))
-}
-function seconds(value: string): number {
-  requireCondition(value.length <= 16 && /^(0|[1-9][0-9]*)$/.test(value))
-  const result = Number(value)
-  requireCondition(Number.isSafeInteger(result))
-  return result
-}
-
 /** Bounded DER validation before the standard X.509 schema parser. Reject BER and nonminimal primitives. */
 function checkDer(bytes: Uint8Array): void {
   let nodes = 0
@@ -418,173 +357,6 @@ export async function verifyChild(child: ParsedCertificate, parent: ParsedCertif
   )
 }
 
-export function validateSigningRequest(request: SigningRequest): URL {
-  const url = new URL(request.url)
-  requireCondition(
-    url.protocol === 'https:' &&
-      !url.username &&
-      !url.password &&
-      !url.hash &&
-      request.method === 'POST' &&
-      request.body.length <= MAX_SIGNED_REQUEST,
-    'unsupported-request'
-  )
-  requireCondition(
-    request.headers.get(SIGNING_VERSION_HEADER) === SIGNING_VERSION &&
-      /^[0-9a-f]{32}$/.test(request.headers.get(SIGNING_NONCE_HEADER) || ''),
-    'unsupported-request'
-  )
-  const token = request.headers.get('dd-client-token')
-  requireCondition(token && !request.headers.get('authorization')?.includes(','), 'unsupported-request')
-  const listed = signedRequestHeaders(request.headers)
-  requireCondition(
-    listed.includes('content-type') &&
-      listed.includes(CAPABILITIES_HEADER) &&
-      !listed.some((name) => name === 'dd-client-token' || name === 'authorization' || name.startsWith(PREFIX)) &&
-      BOUND_REQUEST_HEADERS.every((name) => listed.includes(name) || request.headers.get(name) === null),
-    'unsupported-request'
-  )
-  for (const name of [...listed, 'dd-client-token']) {
-    const value = request.headers.get(name)
-    // Each listed header is present. Capabilities are a comma-delimited list; other values have one line.
-    requireCondition(value !== null && (name === CAPABILITIES_HEADER || !value.includes(',')), 'unsupported-request')
-  }
-  const capabilities =
-    request.headers
-      .get(CAPABILITIES_HEADER)
-      ?.split(',')
-      .map((value) => value.trim()) || []
-  requireCondition(
-    capabilities.includes(SIGNING_CAPABILITY) && new Set(capabilities).size === capabilities.length,
-    'unsupported-request'
-  )
-  return url
-}
-/** A signed header list: 1 to 32 lowercase token names, unique, in ascending byte order, joined by ',' with no spaces. */
-function headerList(value: string, reason: VerificationFailure): string[] {
-  const names = value.split(',')
-  requireCondition(
-    names.length <= MAX_LISTED_NAMES &&
-      names.every((name, index) => LIST_NAME.test(name) && (index === 0 || names[index - 1] < name)),
-    reason
-  )
-  return names
-}
-function signedRequestHeaders(headers: Headers): string[] {
-  const value = headers.get(SIGNED_HEADERS_HEADER)
-  requireCondition(value !== null, 'unsupported-request')
-  return headerList(value, 'unsupported-request')
-}
-/** A request has a flag selection when its JSON body has a non-null flag_selection, or its query selects flags. */
-/** As the edge and the shared fixtures: only the JSON:API field data.attributes.flag_selection, when not null. */
-function hasFlagSelection(request: SigningRequest): boolean {
-  let body: unknown
-  try {
-    body = JSON.parse(new TextDecoder().decode(request.body))
-  } catch {
-    return false
-  }
-  for (const key of ['data', 'attributes'])
-    body =
-      typeof body === 'object' && body !== null && !Array.isArray(body)
-        ? (body as Record<string, unknown>)[key]
-        : undefined
-  const selection =
-    typeof body === 'object' && body !== null && !Array.isArray(body)
-      ? (body as Record<string, unknown>).flag_selection
-      : undefined
-  return selection !== undefined && selection !== null
-}
-function signedResponseHeaders(request: SigningRequest, headers: Headers): string[] {
-  const value = headers.get(SIGNED_RESPONSE_HEADERS_HEADER)
-  requireCondition(value, 'missing-proof')
-  const names = headerList(value, 'invalid-proof')
-  requireCondition(
-    names.includes('content-type') &&
-      (names.includes('dd-flag-selection-ignored') || !hasFlagSelection(request)) &&
-      !names.some((name) => PROOF_HEADERS.includes(name)) &&
-      SINGLE_VALUE_RESPONSE_HEADERS.every((name) => !names.includes(name) || !headers.get(name)?.includes(','))
-  )
-  return names
-}
-/** `u8(count)`, then for each name in list order: `lp(name) u8(1) lp(value)`, or `lp(name) u8(0) lp("")` when absent. */
-function listTranscript(names: readonly string[], headers: Headers): Uint8Array[] {
-  const parts: Uint8Array[] = [new Uint8Array([names.length])]
-  for (const name of names) {
-    const value = headers.get(name)
-    parts.push(lp(name), new Uint8Array([value === null ? 0 : 1]), lp(value ?? ''))
-  }
-  return parts
-}
-function unsignedInteger(value: number, width: number): Uint8Array {
-  requireCondition(Number.isSafeInteger(value) && value >= 0 && (width !== 2 || value <= 65535))
-  const bytes = new Uint8Array(width)
-  for (let i = width - 1; i >= 0; i--) {
-    bytes[i] = value % 256
-    value = Math.floor(value / 256)
-  }
-  requireCondition(value === 0)
-  return bytes
-}
-function concat(parts: Uint8Array[]): Uint8Array {
-  const bytes = new Uint8Array(parts.reduce((size, part) => size + part.length, 0))
-  let offset = 0
-  for (const part of parts) {
-    bytes.set(part, offset)
-    offset += part.length
-  }
-  return bytes
-}
-function lp(value: Uint8Array | string): Uint8Array {
-  const bytes = typeof value === 'string' ? utf8(value) : value
-  return concat([unsignedInteger(bytes.length, 4), bytes])
-}
-export async function buildSigningTranscript(
-  request: SigningRequest,
-  response: SigningResponse,
-  issuedAt: number,
-  expiresAt: number,
-  leaf: Uint8Array,
-  intermediates: readonly Uint8Array[],
-  minimumNotBefore?: number
-): Promise<Uint8Array> {
-  const url = validateSigningRequest(request)
-  requireCondition(intermediates.length >= 1 && intermediates.length <= MAX_INTERMEDIATES)
-  const nonce = Uint8Array.from(request.headers.get(SIGNING_NONCE_HEADER)!.match(/../g)!, (pair) => parseInt(pair, 16))
-  const parts = [
-    utf8(TRANSCRIPT_DOMAIN),
-    lp(request.method),
-    lp('https'),
-    // WHATWG URL host: lowercase, IPv6 in brackets, and no port when it is the scheme default (443).
-    lp(url.host.toLowerCase()),
-    lp(url.pathname),
-    // WHATWG search is '' for both "/p" and "/p?". The edge, iOS and Android encode an empty query as "?".
-    lp(url.search || (url.href.replace(/#.*$/, '').endsWith('?') ? '?' : '')),
-    lp(nonce),
-    await sha256(request.body),
-    await sha256(utf8(request.headers.get('dd-client-token')!)),
-  ]
-  parts.push(...listTranscript(signedRequestHeaders(request.headers), request.headers))
-  const auth = request.headers.get('authorization')
-  parts.push(new Uint8Array([auth === null ? 0 : 1]))
-  if (auth !== null) parts.push(await sha256(utf8(auth)))
-  parts.push(
-    unsignedInteger(response.status, 2),
-    unsignedInteger(issuedAt, 8),
-    unsignedInteger(expiresAt, 8),
-    unsignedInteger(response.body.length, 8),
-    await sha256(response.body),
-    await sha256(leaf),
-    // Chain tail: u8 intermediate count, then the digest of each intermediate in header order.
-    new Uint8Array([intermediates.length])
-  )
-  for (const intermediate of intermediates) parts.push(await sha256(intermediate))
-  parts.push(...listTranscript(signedResponseHeaders(request, response.headers), response.headers))
-  // DRAFT: an optional signed tail. Without the header, the v1 transcript is unchanged.
-  if (minimumNotBefore !== undefined) parts.push(new Uint8Array([1]), unsignedInteger(minimumNotBefore, 8))
-  return concat(parts)
-}
-
 export interface VerifiedChain {
   leaf: ParsedCertificate
   /** SHA-256 hex of the DER of the trust anchor that the chain ended at. */
@@ -593,8 +365,8 @@ export interface VerifiedChain {
   effectiveNow: number
 }
 /**
- * The chain, anchor and time rules that v1 and v2 share. `floorNow` is max(now, build floor). The caller checks the
- * proof window at `floorNow` first. Errors carry a rule code for v2 diagnostics.
+ * The chain, anchor and time rules (PROFILE.md rule 8). `floorNow` is max(now, build floor). The caller checks the
+ * proof window at `floorNow` first. Errors carry a rule code for diagnostics.
  */
 export async function verifyChain(
   leafDer: Uint8Array,
@@ -604,12 +376,7 @@ export async function verifyChain(
   expiresAt: number,
   floorNow: number,
   storedMinimumNotBefore: (anchorKey: string) => number,
-  floors: ClockFloors,
-  /**
-   * v2 only: a root that links to the chain but is outside its validity at the proof times is `expired-proof`.
-   * v1 keeps `invalid-certificate` for it, as in #485.
-   */
-  anchorTimeIsExpiry = false
+  floors: ClockFloors
 ): Promise<VerifiedChain> {
   const leaf = parseCertificate(leafDer, 'leaf')
   // As the edge and the issuance policy: a leaf lives at most 120 h, plus 5 min of backdating. Leaf only.
@@ -653,7 +420,7 @@ export async function verifyChain(
       /* Try only explicitly configured anchors; never learn roots from the response. */
     }
   }
-  requireCondition(anchor || !anchorTimeIsExpiry || !anchorOutsideValidity, 'expired-proof', 'certificate-time')
+  requireCondition(anchor || !anchorOutsideValidity, 'expired-proof', 'certificate-time')
   requireCondition(anchor, 'invalid-certificate', 'chain')
   // A clock set back below the last verified issued-at cannot make an older proof current again.
   requireCondition(
@@ -675,70 +442,4 @@ export async function verifyChain(
     )
   }
   return { leaf, anchorKey, effectiveNow }
-}
-
-export async function verifyResponse(
-  request: SigningRequest,
-  response: SigningResponse,
-  trustedRoots: readonly string[],
-  now = Date.now() / 1000,
-  /** Stored minimum not-before for a trust anchor (SHA-256 hex of its DER); 0 when none. */
-  storedMinimumNotBefore: (anchorKey: string) => number = () => 0,
-  /** The clock floors. The checks use max(now, build floor, high-water mark of the anchor). Default: none. */
-  floors: ClockFloors = NO_CLOCK_FLOORS
-): Promise<VerifiedResponse> {
-  cryptoProvider()
-  const url = validateSigningRequest(request)
-  requireCondition(trustedRoots.length > 0, 'missing-anchor')
-  requireCondition(response.body.length <= MAX_SIGNED_RESPONSE, 'response-too-large')
-  requireCondition(response.status === 200 && proof(response.headers, 'signature-version') === SIGNING_VERSION)
-  const leafDer = decodeBase64(proof(response.headers, 'signing-certificate'), MAX_CERTIFICATE)
-  const intermediateDers = chain(response.headers)
-  const certificateId = proof(response.headers, 'certificate-id')
-  requireCondition(/^[0-9a-f]{64}$/.test(certificateId) && certificateId === hex(await sha256(leafDer)))
-  const issuedAt = seconds(proof(response.headers, 'issued-at')),
-    expiresAt = seconds(proof(response.headers, 'expires-at'))
-  const responseHeaderNames = signedResponseHeaders(request, response.headers)
-  // One decimal field line only: duplicated lines arrive joined by ', ' and fail the decimal check.
-  const minimumNotBeforeValue = response.headers.get(MINIMUM_LEAF_NOT_BEFORE_HEADER)
-  const minimumNotBefore = minimumNotBeforeValue === null ? undefined : seconds(minimumNotBeforeValue)
-  // The anchor and its high-water mark are not known yet. A mark only moves the time forward, so a proof that is
-  // expired at the build floor stays expired. The issued-at bound waits for the mark.
-  const floorNow = Math.max(now, floors.build)
-  requireCondition(expiresAt > floorNow && expiresAt > issuedAt && expiresAt - issuedAt <= 300, 'expired-proof')
-  const { leaf, anchorKey, effectiveNow } = await verifyChain(
-    leafDer,
-    intermediateDers,
-    trustedRoots,
-    issuedAt,
-    expiresAt,
-    floorNow,
-    storedMinimumNotBefore,
-    floors
-  )
-  const signature = decodeBase64(proof(response.headers, 'signature'), 72)
-  const transcript = await buildSigningTranscript(
-    request,
-    response,
-    issuedAt,
-    expiresAt,
-    leafDer,
-    intermediateDers,
-    minimumNotBefore
-  )
-  requireCondition(await verifySignature(await importPublicKey(leaf), signature, transcript), 'invalid-signature')
-  // Act only on these values: an unlisted response header is not verified.
-  const verifiedResponseHeaders: Record<string, string | null> = {}
-  for (const name of responseHeaderNames) verifiedResponseHeaders[name] = response.headers.get(name)
-  return {
-    issuedAt,
-    expiresAt,
-    verifiedAt: now,
-    effectiveVerifiedAt: effectiveNow,
-    verifiedMonotonicMs: monotonicNow(),
-    anchorKey,
-    leafNotBefore: leaf.notBefore,
-    minimumNotBefore,
-    verifiedResponseHeaders,
-  }
 }

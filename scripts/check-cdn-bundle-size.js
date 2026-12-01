@@ -21,7 +21,6 @@ const GZIP_BUDGET_BYTES = BASE_GZIP_BYTES + 5500
 // Fingerprints of the verifier code. They detect the usual leaks into the main file, not every leak.
 const VERIFIER_MARKERS = [
   'datadog.feature-flags.precomputed-assignments.v1',
-  'datadog.feature-flags.precomputed-assignments.v2',
   'asn1js',
 ]
 

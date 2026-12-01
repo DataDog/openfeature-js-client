@@ -1,20 +1,20 @@
 /**
- * Response signing v2 through the provider and the fetcher: the default protocol of this prototype.
- * The v1 provider tests in `provider.spec.ts` pin protocolVersion 1.
+ * Response signing (the RFC 9421 profile, public name v1) through the provider and the fetcher: the request headers,
+ * debug logs and the edge's signing-skipped header. `provider.spec.ts` covers the provider states.
  */
 import { webcrypto } from 'node:crypto'
 import { TextDecoder, TextEncoder } from 'node:util'
+import * as browserCore from '@datadog/browser-core'
 import { display } from '@datadog/browser-core'
 import type { DebugLogger } from '../../../src/debug'
 import type { FlaggingInitConfiguration } from '../../../src/domain/configuration'
 import { DatadogProvider } from '../../../src/openfeature/provider'
-import { fetchPrecomputedConfiguration } from '../../../src/transport/fetchConfiguration'
 import { createResponseSigningController } from '../../../src/transport/responseSigning/controller'
 import { setBuildFloorForTests } from '../../../src/transport/responseSigning/exchange'
 import { forgetHighWaterMarks } from '../../../src/transport/responseSigning/minimumNotBefore'
 import { BUILD_FLOOR, type SigningRequest } from '../../../src/transport/responseSigning/protocol'
 import { FIXTURE_NOW, loadCredential, ROOT_A } from './chainFixtures'
-import { type SignOptions, signV2 } from './rfc9421Fixtures'
+import { type SignOptions, signResponse } from './rfc9421Fixtures'
 
 beforeAll(() => setBuildFloorForTests(0))
 afterAll(() => setBuildFloorForTests(BUILD_FLOOR))
@@ -113,8 +113,8 @@ function response(signed: { status: number; headers: Headers; body: Uint8Array }
     json: async () => JSON.parse(text),
   } as Response
 }
-/** A fake edge: it reads the SDK's request as sent and signs it with the independent v2 signer. */
-function edge(options: SignOptions = {}, change?: (signed: ReturnType<typeof signV2>) => void) {
+/** A fake edge: it reads the SDK's request as sent and signs it with the independent test signer. */
+function edge(options: SignOptions = {}, change?: (signed: ReturnType<typeof signResponse>) => void) {
   return jest.fn(async (url: RequestInfo | URL, init: RequestInit = {}) => {
     const lines: Array<[string, string]> = []
     new Headers(init.headers).forEach((value, name) => {
@@ -128,13 +128,13 @@ function edge(options: SignOptions = {}, change?: (signed: ReturnType<typeof sig
       fieldLines: lines,
     }
     const nonce = /nonce="([0-9a-f]{32})"/.exec(request.headers.get('accept-signature') ?? '')?.[1]
-    const signed = signV2(request, credential, { body: payload, nonce, ...options })
+    const signed = signResponse(request, credential, { body: payload, nonce, ...options })
     change?.(signed)
     return response(signed)
   })
 }
 
-test('the default protocol is v2: the request has Accept-Signature and Content-Digest, and no v1 headers', async () => {
+test('the request has Accept-Signature and Content-Digest, and no transcript headers', async () => {
   global.fetch = edge()
   const subject = provider('required')
   await subject.initialize(context)
@@ -142,7 +142,7 @@ test('the default protocol is v2: the request has Accept-Signature and Content-D
   const [[, init]] = assignmentCalls()
   const headers = new Headers(init.headers)
   expect(headers.get('accept-signature')).toMatch(
-    /^ffe=\("@status" .*;nonce="[0-9a-f]{32}";tag="datadog\.feature-flags\.precomputed-assignments\.v2";alg="ecdsa-p256-sha256"$/
+    /^ffe=\("@status" .*;nonce="[0-9a-f]{32}";tag="datadog\.feature-flags\.precomputed-assignments\.v1";alg="ecdsa-p256-sha256"$/
   )
   expect(headers.get('content-digest')).toMatch(/^sha-256=:[A-Za-z0-9+/]{43}=:$/)
   for (const name of [
@@ -154,19 +154,19 @@ test('the default protocol is v2: the request has Accept-Signature and Content-D
   expect(headers.get('x-dd-feature-flags-capabilities') ?? '').not.toContain('response-signing-v1')
 })
 
-test('required v2 rejects a changed body', async () => {
+test('required rejects a changed body', async () => {
   global.fetch = edge({}, (signed) => {
     signed.body = new TextEncoder().encode(payload.replace('true', 'false'))
   })
   await expect(provider('required').initialize(context)).rejects.toThrow('invalid-signature')
 })
 
-test('required v2 rejects a response for another nonce', async () => {
+test('required rejects a response for another nonce', async () => {
   global.fetch = edge({ nonce: 'ffeeddccbbaa99887766554433221100' })
   await expect(provider('required').initialize(context)).rejects.toThrow('invalid-proof')
 })
 
-test('observe v2 accepts an unsigned response with one missing-proof warning', async () => {
+test('observe accepts an unsigned response with one missing-proof warning', async () => {
   const warn = jest.spyOn(display, 'warn').mockImplementation(() => undefined)
   global.fetch = edge({}, (signed) => {
     signed.headers.delete('signature-input')
@@ -178,28 +178,7 @@ test('observe v2 accepts an unsigned response with one missing-proof warning', a
   expect(warn.mock.calls.filter(([message]) => String(message).includes('(missing-proof)'))).toHaveLength(1)
 })
 
-test('protocolVersion 1 still sends the v1 opt-in headers', async () => {
-  global.fetch = jest.fn().mockRejectedValue(new Error('stop'))
-  await expect(
-    fetchPrecomputedConfiguration({
-      ...defaultOptions,
-      env: 'production',
-      context,
-      experimentalResponseSigning: { mode: 'observe', trustedRootCertificates: [ROOT_A], protocolVersion: 1 },
-    })
-  ).rejects.toThrow('stop')
-  const headers = new Headers(assignmentCalls()[0][1].headers)
-  expect(headers.get('x-datadog-feature-flags-signature-version')).toBe('1')
-  expect(headers.get('accept-signature')).toBeNull()
-})
-
-test('an invalid protocolVersion fails at construction', () => {
-  expect(() =>
-    createResponseSigningController({ mode: 'observe', protocolVersion: 3 as 2 }, { site: 'datad0g.com' })
-  ).toThrow('Invalid response signing protocol version')
-})
-
-test('debug logs report the v2 rule code, and errors report only the shared reason code', async () => {
+test('debug logs report the rule code, and errors report only the shared reason code', async () => {
   const events: Array<[string, unknown]> = []
   const debug: DebugLogger = {
     enabled: true,
@@ -221,9 +200,66 @@ test('debug logs report the v2 rule code, and errors report only the shared reas
   global.fetch = edge({ nonce: 'ffeeddccbbaa99887766554433221100' })
   const fetched = await global.fetch(request!.url, { headers: request!.headers, body: '{}' })
   await signing.read(fetched, request, debug)
-  expect(events).toContainEqual(['signing.prepared', { mode: 'observe', noncePresent: true, version: 2 }])
+  expect(events).toContainEqual(['signing.prepared', { mode: 'observe', noncePresent: true, protocol: 'v1s' }])
   expect(events).toContainEqual([
     'signing.failed',
     expect.objectContaining({ reason: 'invalid-proof', rule: 'parameter-nonce', action: 'continue_unverified' }),
   ])
+})
+
+describe('the edge signing-skipped header', () => {
+  function observed() {
+    const events: Array<[string, unknown]> = []
+    const debug: DebugLogger = {
+      enabled: true,
+      event: (name, fields) => events.push([name, fields?.()]),
+      child: () => debug,
+    }
+    return { events, debug }
+  }
+  async function exchange(mode: 'observe' | 'required', skipped: string, debug: DebugLogger) {
+    const signing = createResponseSigningController(
+      { mode, trustedRootCertificates: [ROOT_A] },
+      { site: 'datad0g.com' },
+      debug
+    )!
+    const request = await signing.prepare(
+      'https://preview.ff-cdn.datad0g.com/precompute-assignments',
+      { 'content-type': 'application/json', 'dd-client-token': 'pub' },
+      '{}',
+      debug
+    )
+    global.fetch = edge({}, (signed) => {
+      signed.headers.delete('signature-input')
+      signed.headers.delete('signature')
+      signed.headers.set('x-datadog-feature-flags-signing-skipped', skipped)
+    })
+    const fetched = await global.fetch(request!.url, { headers: request!.headers, body: '{}' })
+    return signing.read(fetched, request, debug)
+  }
+
+  test('observe mode reports the value in debug logs and telemetry, and changes nothing else', async () => {
+    jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+    const telemetry = jest.spyOn(browserCore, 'addTelemetryDebug').mockImplementation(() => undefined)
+    const { events, debug } = observed()
+    const result = await exchange('observe', 'request_digest_missing', debug)
+    expect(result.proof).toBeUndefined()
+    expect(events).toContainEqual(['signing.skipped', { mode: 'observe', signingSkipped: 'request_digest_missing' }])
+    expect(events).toContainEqual(['signing.failed', expect.objectContaining({ reason: 'missing-proof' })])
+    expect(telemetry).toHaveBeenCalledWith('Flag response signing skipped', { reason: 'request_digest_missing' })
+  })
+  test('required mode reports the value in debug logs only, and still fails closed', async () => {
+    const telemetry = jest.spyOn(browserCore, 'addTelemetryDebug').mockImplementation(() => undefined)
+    const { events, debug } = observed()
+    await expect(exchange('required', 'request_digest_missing', debug)).rejects.toThrow('missing-proof')
+    expect(events).toContainEqual(['signing.skipped', { mode: 'required', signingSkipped: 'request_digest_missing' }])
+    expect(telemetry).not.toHaveBeenCalled()
+  })
+  test('a value that is not a short token is reported as invalid-value', async () => {
+    jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+    jest.spyOn(browserCore, 'addTelemetryDebug').mockImplementation(() => undefined)
+    const { events, debug } = observed()
+    await exchange('observe', 'Bearer secret value', debug)
+    expect(events).toContainEqual(['signing.skipped', { mode: 'observe', signingSkipped: 'invalid-value' }])
+  })
 })

@@ -1,12 +1,12 @@
 /**
- * An independent response signing v2 signer for tests. It is written from PROFILE.md and RFC 9421 only, and does not
+ * An independent response signer for tests (the RFC 9421 profile, public name v1). It is written from PROFILE.md and RFC 9421 only, and does not
  * call the SDK. It uses the test credentials of `chainFixtures.ts`.
  */
 import { createHash, type KeyObject, sign } from 'node:crypto'
 import type { SigningRequest } from '../../../src/transport/responseSigning/protocol'
 import { FIXTURE_NOW } from './chainFixtures'
 
-export const TAG = 'datadog.feature-flags.precomputed-assignments.v2'
+export const TAG = 'datadog.feature-flags.precomputed-assignments.v1'
 export const NONCE = '00112233445566778899aabbccddeeff'
 export const PROFILE_COMPONENTS = [
   '"@status"',
@@ -43,7 +43,7 @@ export function acceptSignature(nonce = NONCE, components = PROFILE_COMPONENTS):
 }
 
 export type Lines = Array<[string, string]>
-export interface V2RequestOptions {
+export interface RequestOptions {
   url?: string
   body?: string
   nonce?: string
@@ -52,7 +52,7 @@ export interface V2RequestOptions {
   /** Replace the default field lines. */
   lines?: Lines
 }
-export function v2Request(options: V2RequestOptions = {}): SigningRequest {
+export function signingRequest(options: RequestOptions = {}): SigningRequest {
   const body = options.body ?? '{"data":{"type":"precompute-assignments-request"}}'
   const lines: Lines = options.lines ?? [
     ['content-type', 'application/vnd.api+json'],
@@ -69,7 +69,6 @@ export function v2Request(options: V2RequestOptions = {}): SigningRequest {
     headers,
     body: new Uint8Array(Buffer.from(body)),
     fieldLines: lines,
-    version: 2,
   }
 }
 
@@ -93,14 +92,25 @@ export interface SignOptions {
   nonce?: string
   /** Change the response field lines after the edge computed the base. */
   after?: (lines: Lines) => Lines
-  /** Change the signature bytes (raw r || s). */
+  /** Change the signature bytes (raw r || s). The default signature is low-s. */
   signature?: (raw: Buffer) => Buffer
   /** Replace the whole Signature-Input value. */
   signatureInput?: (value: string) => string
 }
 
+const P256_ORDER = BigInt('0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551')
+/** r || (n - s): the other valid encoding of the same signature. */
+export function flipS(raw: Buffer): Buffer {
+  const s = BigInt(`0x${raw.subarray(32).toString('hex')}`)
+  return Buffer.concat([raw.subarray(0, 32), Buffer.from((P256_ORDER - s).toString(16).padStart(64, '0'), 'hex')])
+}
+/** True when s > n / 2. */
+export function isHighS(raw: Buffer): boolean {
+  return BigInt(`0x${raw.subarray(32).toString('hex')}`) > P256_ORDER / BigInt(2)
+}
+
 function requestLine(request: SigningRequest, name: string): string {
-  const values = request.fieldLines!.filter(([key]) => key === name).map(([, value]) => value.trim())
+  const values = request.fieldLines.filter(([key]) => key === name).map(([, value]) => value.trim())
   if (values.length !== 1) throw new Error(`test signer: request header ${name}`)
   return values[0]
 }
@@ -127,7 +137,7 @@ export function base(request: SigningRequest, status: number, lines: Lines, comp
   return out.join('\n')
 }
 
-export function signV2(request: SigningRequest, signer: Signer, options: SignOptions = {}) {
+export function signResponse(request: SigningRequest, signer: Signer, options: SignOptions = {}) {
   const now = options.now ?? FIXTURE_NOW
   const status = options.status ?? 200
   const body = Buffer.from(options.body ?? '{"data":{"attributes":{"flags":{}}}}')
@@ -141,7 +151,7 @@ export function signV2(request: SigningRequest, signer: Signer, options: SignOpt
     ['x-datadog-feature-flags-signing-chain', signer.intermediatesBase64.join(',')],
     ...(options.extra ?? []),
   ]
-  const sent = new Set(request.fieldLines!.map(([name]) => name))
+  const sent = new Set(request.fieldLines.map(([name]) => name))
   const components = options.components ?? [
     ...PROFILE_COMPONENTS,
     ...ALLOWED_REQUEST.filter((name) => sent.has(name) && !PROFILE_COMPONENTS.includes(`"${name}";req`)).map(
@@ -154,6 +164,7 @@ export function signV2(request: SigningRequest, signer: Signer, options: SignOpt
     `;created=${created};expires=${expires};nonce="${options.nonce ?? NONCE}";keyid="${keyid}";alg="ecdsa-p256-sha256";tag="${TAG}"`
   const text = base(request, status, lines, components, params)
   let raw: Buffer = sign('sha256', Buffer.from(text), { key: signer.privateKey, dsaEncoding: 'ieee-p1363' })
+  if (isHighS(raw)) raw = flipS(raw)
   if (options.signature) raw = options.signature(raw)
   const input = `ffe=(${components.join(' ')})${params}`
   lines.push(

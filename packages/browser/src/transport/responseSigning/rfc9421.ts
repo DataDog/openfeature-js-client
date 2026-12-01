@@ -29,13 +29,13 @@ import {
 import { verifyChain } from './verification'
 
 /**
- * Response signing v2: the FFE profile of RFC 9421 HTTP Message Signatures (ffe-system-test-data
- * `response-signing/v2/PROFILE.md`). The chain, time and client-state rules are the v1 rules in `verification.ts`.
- * This module is part of the verifier chunk.
+ * Response signing: the FFE profile of RFC 9421 HTTP Message Signatures (ffe-system-test-data
+ * `response-signing/v1s/PROFILE.md`). The public name is "v1"; the internal name is "v1s". The chain and time rules are
+ * in `verification.ts`. This module is part of the verifier chunk.
  */
-export const V2_LABEL = 'ffe'
-export const V2_TAG = 'datadog.feature-flags.precomputed-assignments.v2'
-export const V2_ALG = 'ecdsa-p256-sha256'
+export const SIGNATURE_LABEL = 'ffe'
+export const SIGNATURE_TAG = 'datadog.feature-flags.precomputed-assignments.v1'
+export const SIGNATURE_ALG = 'ecdsa-p256-sha256'
 export const ACCEPT_SIGNATURE_HEADER = 'accept-signature'
 export const CONTENT_DIGEST_HEADER = 'content-digest'
 export const RESPONSE_DIGEST_HEADER = 'x-datadog-feature-flags-content-digest'
@@ -45,11 +45,11 @@ const CAPABILITIES_HEADER = 'x-dd-feature-flags-capabilities'
 const MAX_CERTIFICATE = 4096
 const MAX_INTERMEDIATES = 3
 const MAX_BASE64_CERTIFICATE = 4 * Math.ceil(MAX_CERTIFICATE / 3)
+const bigEndian = (value: string) => Uint8Array.from(value.match(/../g)!, (pair) => parseInt(pair, 16))
 /** The P-256 group order n. */
-const P256_ORDER = Uint8Array.from(
-  'ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551'.match(/../g)!,
-  (pair) => parseInt(pair, 16)
-)
+const P256_ORDER = bigEndian('ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551')
+/** floor(n / 2): the largest low-s value. */
+const P256_HALF_ORDER = bigEndian('7fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a8')
 
 /** Rule 2, request side: the components that a signature can cover with `;req`. */
 export const ALLOWED_REQUEST_HEADERS = [
@@ -108,7 +108,7 @@ export const REQUESTED_COMPONENTS: readonly Component[] = [
 ]
 
 /**
- * The v2 rule codes (the corpus `rejection_reason`) and the shared SDK reason code of each. Debug logs report the
+ * The rule codes (the corpus `rejection_reason`) and the shared SDK reason code of each. Debug logs report the
  * rule code; errors and warnings report only the SDK reason code.
  */
 const RULES = {
@@ -148,25 +148,18 @@ const RULES = {
   'response-digest': 'invalid-signature',
   'signature-length': 'invalid-proof',
   'signature-encoding': 'invalid-proof',
+  'signature-high-s': 'invalid-proof',
   'signature-mismatch': 'invalid-signature',
 } as const satisfies Record<string, VerificationFailure>
-export type V2Rule = keyof typeof RULES
+export type SignatureRule = keyof typeof RULES
 
-function check(condition: unknown, rule: V2Rule): asserts condition {
+function check(condition: unknown, rule: SignatureRule): asserts condition {
   if (!condition) throw new ResponseVerificationError(RULES[rule], undefined, rule)
 }
 
 /** One field line: a header name in lowercase and its value. The SDK's own request keeps its lines in order. */
 export type FieldLine = readonly [string, string]
 
-function linesOf(request: SigningRequest): readonly FieldLine[] {
-  if (request.fieldLines) return request.fieldLines
-  const lines: FieldLine[] = []
-  request.headers.forEach((value, name) => {
-    lines.push([name, value])
-  })
-  return lines
-}
 function requestValues(lines: readonly FieldLine[], name: string): string[] {
   return lines.filter(([key]) => key.toLowerCase() === name).map(([, value]) => value.trim())
 }
@@ -190,12 +183,12 @@ function components(list: InnerList, rule: 'accept-signature' | 'component-not-a
 function parameter(list: InnerList, name: string): BareItem | undefined {
   return list.params.find(([key]) => key === name)?.[1]
 }
-function stringParameter(list: InnerList, name: string, rule: V2Rule): string {
+function stringParameter(list: InnerList, name: string, rule: SignatureRule): string {
   const value = parameter(list, name)
   check(value?.type === 'string', rule)
   return value.value
 }
-function integerParameter(list: InnerList, name: string, rule: V2Rule): number {
+function integerParameter(list: InnerList, name: string, rule: SignatureRule): number {
   const value = parameter(list, name)
   check(value?.type === 'integer' && value.value >= 0, rule)
   return value.value
@@ -221,7 +214,7 @@ function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 /** Canonical standard base64, at most `maxBytes` decoded. */
-function base64(value: string, maxBytes: number, syntaxRule: V2Rule, sizeRule: V2Rule): Uint8Array {
+function base64(value: string, maxBytes: number, syntaxRule: SignatureRule, sizeRule: SignatureRule): Uint8Array {
   check(value.length <= 4 * Math.ceil(maxBytes / 3), sizeRule)
   check(value.length > 0 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value), syntaxRule)
   const raw = atob(value)
@@ -238,7 +231,7 @@ interface CheckedRequest {
 }
 
 /** Step 1: the SDK's own request. A failure here is the SDK's error, so it maps to `unsupported-request`. */
-export function validateSigningRequestV2(request: SigningRequest): CheckedRequest {
+export function validateSigningRequest(request: SigningRequest): CheckedRequest {
   let url: URL
   try {
     url = new URL(request.url)
@@ -254,7 +247,7 @@ export function validateSigningRequestV2(request: SigningRequest): CheckedReques
       request.body.length <= MAX_SIGNED_REQUEST,
     'request-shape'
   )
-  const lines = linesOf(request)
+  const lines = request.fieldLines
   const accept = requestValues(lines, ACCEPT_SIGNATURE_HEADER)
   check(accept.length === 1, 'accept-signature')
   let dictionary: Dictionary
@@ -263,7 +256,7 @@ export function validateSigningRequestV2(request: SigningRequest): CheckedReques
   } catch {
     return check(false, 'accept-signature') as never
   }
-  const members = dictionary.filter(([label]) => label === V2_LABEL)
+  const members = dictionary.filter(([label]) => label === SIGNATURE_LABEL)
   // Exactly one member, label ffe.
   check(dictionary.length === 1 && members.length === 1 && isInnerList(members[0][1]), 'accept-signature')
   const list = members[0][1] as InnerList
@@ -281,12 +274,12 @@ export function validateSigningRequestV2(request: SigningRequest): CheckedReques
   )
   const nonce = stringParameter(list, 'nonce', 'accept-signature')
   check(/^[0-9a-f]{32}$/.test(nonce), 'accept-signature')
-  check(stringParameter(list, 'tag', 'accept-signature') === V2_TAG, 'accept-signature')
-  check(stringParameter(list, 'alg', 'accept-signature') === V2_ALG, 'accept-signature')
+  check(stringParameter(list, 'tag', 'accept-signature') === SIGNATURE_TAG, 'accept-signature')
+  check(stringParameter(list, 'alg', 'accept-signature') === SIGNATURE_ALG, 'accept-signature')
 
   const digest = requestValues(lines, CONTENT_DIGEST_HEADER)
   check(digest.length === 1, 'request-digest')
-  // The hash comparison is asynchronous; see verifyResponseV2.
+  // The hash comparison is asynchronous; see verifyResponse.
   digestValue(digest[0], 'request-digest')
 
   for (const name of ALLOWED_REQUEST_HEADERS) {
@@ -330,7 +323,7 @@ function responseValue(headers: Headers, name: string): string {
 }
 
 /** Step 3: one field, a valid dictionary, and exactly one `ffe` member. */
-function labelled(headers: Headers, name: string, syntaxRule: V2Rule): Item | InnerList {
+function labelled(headers: Headers, name: string, syntaxRule: SignatureRule): Item | InnerList {
   const value = headers.get(name)
   check(value !== null, 'missing-proof')
   let dictionary: Dictionary
@@ -339,7 +332,7 @@ function labelled(headers: Headers, name: string, syntaxRule: V2Rule): Item | In
   } catch {
     return check(false, syntaxRule) as never
   }
-  const members = dictionary.filter(([label]) => label === V2_LABEL)
+  const members = dictionary.filter(([label]) => label === SIGNATURE_LABEL)
   check(members.length > 0, 'missing-proof')
   check(members.length === 1, 'duplicate-proof')
   return members[0][1]
@@ -354,16 +347,19 @@ function signatureBase(lines: string[], list: InnerList): Uint8Array {
   return utf8([...lines, `"@signature-params": ${serializeInnerList(list)}`].join('\n'))
 }
 
-/** 0 < value < n for a 32-byte big-endian integer. The bundle target has no BigInt. */
-function inScalarRange(value: Uint8Array): boolean {
-  if (value.every((byte) => byte === 0)) return false
+/** a < b, or a <= b when `orEqual`, for 32-byte big-endian integers. The bundle target has no BigInt. */
+function below(a: Uint8Array, b: Uint8Array, orEqual: boolean): boolean {
   for (let index = 0; index < 32; index++) {
-    if (value[index] !== P256_ORDER[index]) return value[index] < P256_ORDER[index]
+    if (a[index] !== b[index]) return a[index] < b[index]
   }
-  return false
+  return orEqual
+}
+/** 0 < value < n. */
+function inScalarRange(value: Uint8Array): boolean {
+  return !value.every((byte) => byte === 0) && below(value, P256_ORDER, false)
 }
 
-export async function verifyResponseV2(
+export async function verifyResponse(
   request: SigningRequest,
   response: SigningResponse,
   trustedRoots: readonly string[],
@@ -373,7 +369,7 @@ export async function verifyResponseV2(
 ): Promise<VerifiedResponse> {
   cryptoProvider()
   // Step 1.
-  const { url, nonce, requested, lines } = validateSigningRequestV2(request)
+  const { url, nonce, requested, lines } = validateSigningRequest(request)
   const requestDigest = digestValue(requestValues(lines, CONTENT_DIGEST_HEADER)[0], 'request-digest')
   check(equalBytes(requestDigest, await sha256(request.body)), 'request-digest')
   if (!trustedRoots.length) throw new ResponseVerificationError('missing-anchor')
@@ -409,8 +405,8 @@ export async function verifyResponseV2(
     input.params.every(([key]) => SIGNATURE_PARAMETERS.includes(key)),
     'parameter-unknown'
   )
-  check(stringParameter(input, 'alg', 'parameter-alg') === V2_ALG, 'parameter-alg')
-  check(stringParameter(input, 'tag', 'parameter-tag') === V2_TAG, 'parameter-tag')
+  check(stringParameter(input, 'alg', 'parameter-alg') === SIGNATURE_ALG, 'parameter-alg')
+  check(stringParameter(input, 'tag', 'parameter-tag') === SIGNATURE_TAG, 'parameter-tag')
   check(stringParameter(input, 'nonce', 'parameter-nonce') === nonce, 'parameter-nonce')
   const keyid = stringParameter(input, 'keyid', 'parameter-keyid')
   check(/^[0-9a-f]{64}$/.test(keyid), 'parameter-keyid')
@@ -454,7 +450,7 @@ export async function verifyResponseV2(
   // Step 8: rule 9 at max(now, build floor). The high-water mark applies after the anchor is known.
   const floorNow = Math.max(now, floors.build)
   check(expires > floorNow && expires > created && expires - created <= 300, 'response-time')
-  // Step 9: rules 8, 9 and 10, as v1.
+  // Step 9: rules 8, 9 and 10.
   let chain: Awaited<ReturnType<typeof verifyChain>>
   try {
     chain = await verifyChain(
@@ -465,8 +461,7 @@ export async function verifyResponseV2(
       expires,
       floorNow,
       storedMinimumNotBefore,
-      floors,
-      true
+      floors
     )
   } catch (error) {
     if (error instanceof ResponseVerificationError && !error.rule)
@@ -481,7 +476,10 @@ export async function verifyResponseV2(
   // Step 11: rule 11. WebCrypto ECDSA takes raw r || s.
   const signature = signatureItem.value
   check(signature.length === 64, 'signature-length')
-  check(inScalarRange(signature.slice(0, 32)) && inScalarRange(signature.slice(32)), 'signature-encoding')
+  const s = signature.slice(32)
+  check(inScalarRange(signature.slice(0, 32)) && inScalarRange(s), 'signature-encoding')
+  // Low-s only: s and n - s both verify, so one signature would have two encodings.
+  check(below(s, P256_HALF_ORDER, true), 'signature-high-s')
   // Never log the base: it holds the client token and authorization in clear text.
   const base = signatureBase(baseLines, input)
   const subtle = cryptoProvider().subtle
@@ -519,7 +517,7 @@ export async function verifyResponseV2(
 /** The PROFILE.md Accept-Signature value for a nonce. */
 export function acceptSignature(nonce: string): string {
   const list = REQUESTED_COMPONENTS.map(({ name, req }) => `"${name}"${req ? ';req' : ''}`).join(' ')
-  return `${V2_LABEL}=(${list});nonce="${nonce}";tag="${V2_TAG}";alg="${V2_ALG}"`
+  return `${SIGNATURE_LABEL}=(${list});nonce="${nonce}";tag="${SIGNATURE_TAG}";alg="${SIGNATURE_ALG}"`
 }
 
 /** RFC 9530 Content-Digest of the exact request body bytes. The SDK does not compress the request body. */
@@ -528,10 +526,10 @@ export async function contentDigest(body: Uint8Array): Promise<string> {
 }
 
 /**
- * The v2 signed request. The SDK's own copy keeps each field line in lowercase, so that the verifier builds the base
- * from what the SDK sent. The v1 headers are not sent.
+ * The signed request. The SDK's own copy keeps each field line in lowercase, so that the verifier builds the base
+ * from what the SDK sent.
  */
-export async function signedRequestV2(
+export async function signedRequest(
   url: string,
   headers: Record<string, string>,
   body: string
@@ -557,8 +555,7 @@ export async function signedRequestV2(
     headers: new Headers(lines),
     body: bytes,
     fieldLines: lines,
-    version: 2,
   }
-  validateSigningRequestV2(request)
+  validateSigningRequest(request)
   return request
 }

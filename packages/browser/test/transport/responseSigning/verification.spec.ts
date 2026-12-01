@@ -1,12 +1,10 @@
 /** @jest-environment node */
 /**
- * Response signing v1 with a certificate chain: leaf -> 1 to 3 intermediates -> pinned root.
+ * Response signing with a certificate chain: leaf -> 1 to 3 intermediates -> pinned root.
  *
  * The chain tests use the test-CA-issued credentials in `response-signing/chain` of the ffe-response-signing-data
- * submodule, and synthetic chains
- * that change one certificate-profile rule at a time.
- *
- * The shared ffe-system-test-data v1 fixtures run from `response-signing/v1` of the same submodule.
+ * submodule, and synthetic chains that change one certificate-profile rule at a time. The responses come from the
+ * independent test signer in `rfc9421Fixtures.ts`.
  */
 import { createHash, generateKeyPairSync, type KeyObject, sign, webcrypto, X509Certificate } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -23,27 +21,18 @@ import {
   storedMinimumNotBefore,
 } from '../../../src/transport/responseSigning/minimumNotBefore'
 import { BUILD_FLOOR } from '../../../src/transport/responseSigning/protocol'
+import { verifyResponse } from '../../../src/transport/responseSigning/rfc9421'
 import stagingRoot from '../../../src/transport/responseSigning/staging-root.json'
 import { bundledRootsForEndpoint } from '../../../src/transport/responseSigning/trustRoots'
 import {
-  buildSigningTranscript,
   decodeBase64,
   parseCertificate,
+  type SigningRequest,
   sha256,
-  validateSigningRequest,
   verifyChild,
-  verifyResponse,
 } from '../../../src/transport/responseSigning/verification'
-import {
-  type CredentialName,
-  expectedTranscript,
-  FIXTURE_NOW,
-  loadCredential,
-  ROOT_A,
-  ROOT_B,
-  signedResponse,
-  signingRequest,
-} from './chainFixtures'
+import { type CredentialName, FIXTURE_NOW, loadCredential, ROOT_A, ROOT_B } from './chainFixtures'
+import { signingRequest as fixtureRequest, type Signer, signResponse } from './rfc9421Fixtures'
 
 // The fixture times are before the build floor, so these tests turn it off. Each test starts with no high-water mark.
 beforeAll(() => setBuildFloorForTests(0))
@@ -56,6 +45,29 @@ beforeAll(() => {
   Object.assign(globalThis, { TextEncoder, TextDecoder })
 })
 afterAll(() => Object.defineProperty(globalThis, 'crypto', previousCrypto))
+
+function signingRequest(url = 'https://assignments.example.test/precompute-assignments?dd_env=fixture-env') {
+  return fixtureRequest({ url })
+}
+/** A signed 200 response from the independent test signer, for the nonce of `request`. */
+function signedResponse(
+  request: SigningRequest,
+  signer: Signer,
+  now = FIXTURE_NOW,
+  body?: Uint8Array,
+  minimumNotBefore?: number
+) {
+  const nonce = /nonce="([0-9a-f]{32})"/.exec(request.headers.get('accept-signature') ?? '')?.[1]
+  const extra: Array<[string, string]> =
+    minimumNotBefore === undefined ? [] : [['x-datadog-feature-flags-minimum-leaf-not-before', String(minimumNotBefore)]]
+  const signed = signResponse(request, signer, {
+    now,
+    nonce,
+    body: body && Buffer.from(body).toString('utf8'),
+    extra,
+  })
+  return { ...signed, issuedAt: now, expiresAt: now + 300 }
+}
 
 const FFE_EKU = '1.3.6.1.4.1.99999.1.1'
 const ANY_EKU = '2.5.29.37.0'
@@ -99,52 +111,8 @@ describe('chain fixture table (test-CA-issued credentials)', () => {
   })
 })
 
-describe('wire format and transcript', () => {
-  test('the SDK transcript equals the independent v1 transcript, including the chain tail', async () => {
-    const request = signingRequest()
-    const credential = loadCredential('two-intermediates')
-    const response = signedResponse(request, credential)
-    const leaf = decodeBase64(credential.leafBase64, 4096)
-    const intermediates = credential.intermediatesBase64.map((value) => decodeBase64(value, 4096))
-    const transcript = await buildSigningTranscript(
-      request,
-      response,
-      response.issuedAt,
-      response.expiresAt,
-      leaf,
-      intermediates
-    )
-    expect(Buffer.from(transcript).equals(response.transcript)).toBe(true)
-    expect(Buffer.from(transcript.subarray(0, 49)).toString()).toBe(
-      'datadog.feature-flags.precomputed-assignments.v1\0'
-    )
-    // Tail: SHA256(leaf) || u8(n) || SHA256(int[0]) || SHA256(int[1]), then the response list:
-    // u8(2) || lp("content-type") u8(1) lp("application/json") || lp("dd-flag-selection-ignored") u8(0) lp("").
-    const lp = (value: string) => Buffer.concat([Buffer.from([0, 0, 0, value.length]), Buffer.from(value)])
-    const responseList = Buffer.concat([
-      Buffer.from([2]),
-      lp('content-type'),
-      Buffer.from([1]),
-      lp('application/json'),
-      lp('dd-flag-selection-ignored'),
-      Buffer.from([0]),
-      lp(''),
-    ])
-    const tail = Buffer.from(transcript.subarray(transcript.length - 32 * 3 - 1 - responseList.length))
-    const digest = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest()
-    expect(
-      tail.equals(
-        Buffer.concat([
-          digest(leaf),
-          Buffer.from([2]),
-          digest(intermediates[0]),
-          digest(intermediates[1]),
-          responseList,
-        ])
-      )
-    ).toBe(true)
-  })
-  test('the intermediate order is bound by the transcript and the path', async () => {
+describe('wire format', () => {
+  test('the intermediate order is bound by the signature and the path', async () => {
     const request = signingRequest()
     const credential = loadCredential('two-intermediates')
     const reversed = { ...credential, intermediatesBase64: [...credential.intermediatesBase64].reverse() }
@@ -196,52 +164,6 @@ describe('wire format and transcript', () => {
     response.headers.delete('x-datadog-feature-flags-signing-chain')
     response.headers.set('x-datadog-feature-flags-signing-intermediate', credential.intermediatesBase64[0])
     await expect(verifyResponse(request, response, [ROOT_A], FIXTURE_NOW)).rejects.toThrow('missing-proof')
-  })
-  test.each(['2', '3'])(
-    'prototype signature version %s is rejected on the request and the response',
-    async (version) => {
-      const request = signingRequest()
-      const response = signedResponse(request, loadCredential('two-intermediates'))
-      response.headers.set('x-datadog-feature-flags-signature-version', version)
-      await expect(verifyResponse(request, response, [ROOT_A], FIXTURE_NOW)).rejects.toThrow('invalid-proof')
-      const prototypeRequest = signingRequest()
-      prototypeRequest.headers.set('x-datadog-feature-flags-signature-version', version)
-      expect(() => validateSigningRequest(prototypeRequest)).toThrow('unsupported-request')
-    }
-  )
-  test.each(['v2', 'v3'])('a proof over the %s transcript domain is rejected', async (domain) => {
-    const request = signingRequest()
-    const credential = loadCredential('two-intermediates')
-    const response = signedResponse(request, credential)
-    const transcript = Buffer.from(response.transcript)
-    transcript.write(`datadog.feature-flags.precomputed-assignments.${domain}\0`, 0, 'utf8')
-    response.headers.set(
-      'x-datadog-feature-flags-signature',
-      sign('sha256', transcript, credential.privateKey).toString('base64')
-    )
-    await expect(verifyResponse(request, response, [ROOT_A], FIXTURE_NOW)).rejects.toThrow('invalid-signature')
-  })
-  test.each([
-    ['https://ASSIGNMENTS.example.test:443/precompute-assignments?dd_env=e', 'assignments.example.test'],
-    ['https://assignments.example.test:8443/precompute-assignments?dd_env=e', 'assignments.example.test:8443'],
-    ['https://[::1]:443/precompute-assignments?dd_env=e', '[::1]'],
-  ])('the transcript authority of %s is %s', async (url, authority) => {
-    const request = signingRequest(url)
-    const credential = loadCredential('two-intermediates')
-    const response = signedResponse(request, credential)
-    await expect(verifyResponse(request, response, [ROOT_A], FIXTURE_NOW)).resolves.toHaveProperty('expiresAt')
-    const transcript = await buildSigningTranscript(
-      request,
-      response,
-      response.issuedAt,
-      response.expiresAt,
-      decodeBase64(credential.leafBase64, 4096),
-      credential.intermediatesBase64.map((value) => decodeBase64(value, 4096))
-    )
-    const length = Buffer.alloc(4)
-    length.writeUInt32BE(authority.length)
-    const expected = Buffer.concat([Buffer.from('\0\0\0\x05https'), length, Buffer.from(authority)])
-    expect(Buffer.from(transcript).includes(expected)).toBe(true)
   })
   test('the proof must cover now and stay within the leaf validity', async () => {
     const request = signingRequest()
@@ -471,7 +393,7 @@ describe('rotation under one pinned root', () => {
     jest.spyOn(Date, 'now').mockReturnValue(FIXTURE_NOW * 1000)
     try {
       const signing = createResponseSigningController(
-        { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: [ROOT_A] },
+        { mode: 'required', trustedRootCertificates: [ROOT_A] },
         { site: 'datad0g.com' }
       )!
       for (const name of ['two-intermediates', 'rotated-lower-intermediate', 'two-intermediates'] as const) {
@@ -553,169 +475,6 @@ test('hashes exactly the supplied view, including a Buffer subclass', async () =
   expect(Buffer.from(await sha256(input)).toString('hex')).toBe(createHash('sha256').update('exact').digest('hex'))
 })
 
-test('the independent transcript helper is self-consistent with the response helper', () => {
-  const request = signingRequest()
-  const credential = loadCredential('one-intermediate')
-  const response = signedResponse(request, credential)
-  const again = expectedTranscript(
-    request,
-    response,
-    response.issuedAt,
-    response.expiresAt,
-    Buffer.from(credential.leafBase64, 'base64'),
-    credential.intermediatesBase64.map((value) => Buffer.from(value, 'base64'))
-  )
-  expect(again.equals(response.transcript)).toBe(true)
-  // The chain count (1) is followed by one intermediate digest and the 72-byte response list.
-  expect(again[again.length - 72 - 33]).toBe(1)
-})
-
-test('an empty query is encoded as "?", the same as the edge, iOS and Android', async () => {
-  const credential = loadCredential('one-intermediate')
-  const transcriptFor = async (url: string) => {
-    const request = signingRequest(url)
-    const response = signedResponse(request, credential)
-    const built = await buildSigningTranscript(
-      request,
-      response,
-      response.issuedAt,
-      response.expiresAt,
-      new Uint8Array(Buffer.from(credential.leafBase64, 'base64')),
-      credential.intermediatesBase64.map((value) => new Uint8Array(Buffer.from(value, 'base64')))
-    )
-    return { request, response, built: Buffer.from(built) }
-  }
-  const empty = await transcriptFor('https://h.example.test/p?')
-  const none = await transcriptFor('https://h.example.test/p')
-  // u32 length 1, then "?": the query field of the empty query.
-  expect(empty.built.includes(Buffer.from([0, 0, 0, 1, 0x3f]))).toBe(true)
-  expect(empty.built.equals(empty.response.transcript)).toBe(true)
-  expect(none.built.equals(none.response.transcript)).toBe(true)
-  expect(empty.built.equals(none.built)).toBe(false)
-  await expect(verifyResponse(empty.request, empty.response, [ROOT_A], FIXTURE_NOW)).resolves.toHaveProperty(
-    'expiresAt'
-  )
-  // A proof made for "/p" does not verify for "/p?".
-  await expect(
-    verifyResponse(empty.request, { ...none.response, headers: none.response.headers }, [ROOT_A], FIXTURE_NOW)
-  ).rejects.toThrow('invalid-signature')
-})
-
-/**
- * Shared ffe-system-test-data response-signing v1 fixtures, from the pinned ffe-response-signing-data submodule
- * (`response-signing/v1`). Verifiers run `cases` only; `signing_cases` are for signers.
- * A case `anchor_der_base64` overrides the file anchor. `rejection_reason` is a rule code. A rejected case asserts
- * its `sdk_reason`, the shared reason code that iOS, Android and the browser report.
- */
-describe('shared v1 fixtures', () => {
-  interface SharedCase {
-    id: string
-    now: number
-    expected_accept: boolean
-    rejection_reason?: string
-    sdk_reason?: string
-    anchor_der_base64?: string
-    transcript_base64?: string
-    verified_response_headers?: Record<string, string | null>
-    request: { url: string; method: string; headers: [string, string][]; body_base64: string }
-    response: { status: number; headers: [string, string][]; body_base64: string }
-  }
-  const fixtureDirectory = join(__dirname, '../../ffe-response-signing-data/response-signing/v1')
-  const manifestRaw = readFileSync(join(fixtureDirectory, 'manifest.json'))
-  const manifest = JSON.parse(manifestRaw.toString()) as {
-    files: Record<string, { sha256: string; response_cases: number; accepted: number }>
-  }
-  const FILES = [
-    'corpus.json',
-    'isolated-certificate-rules.json',
-    'nested-der.json',
-    'subject-der.json',
-    'near-expiry.json',
-    'extension-profile.json',
-  ]
-  const chainOf = (headers: Headers) =>
-    headers
-      .get('x-datadog-feature-flags-signing-chain')!
-      .split(',')
-      .map((value) => decodeBase64(value, 4096))
-
-  test('the pinned manifest is unchanged and lists every suite', () => {
-    // Byte changes to the shared fixtures require a deliberate pin update and review.
-    expect(createHash('sha256').update(manifestRaw).digest('hex')).toBe(
-      '516a7bff9d94ee6bafa5dddd1a929da0c2c87560154a35d807af5042d5ae5184'
-    )
-    expect(Object.keys(manifest.files).sort()).toEqual([...FILES].sort())
-  })
-  for (const filename of FILES) {
-    const raw = readFileSync(join(fixtureDirectory, filename))
-    const suite = JSON.parse(raw.toString()) as { anchor_der_base64: string; cases: SharedCase[] }
-    test(`${filename} matches the manifest hash and counts`, () => {
-      expect(createHash('sha256').update(raw).digest('hex')).toBe(manifest.files[filename].sha256)
-      expect(suite.cases).toHaveLength(manifest.files[filename].response_cases)
-      expect(suite.cases.filter((c) => c.expected_accept)).toHaveLength(manifest.files[filename].accepted)
-    })
-    test.each(suite.cases)(`${filename}: $id`, async (vector) => {
-      const request = {
-        ...vector.request,
-        headers: new Headers(vector.request.headers),
-        body: decodeBase64(vector.request.body_base64, 1024 * 1024),
-      }
-      const response = {
-        ...vector.response,
-        headers: new Headers(vector.response.headers),
-        body: decodeBase64(vector.response.body_base64, 2 * 1024 * 1024),
-      }
-      const anchor = vector.anchor_der_base64 ?? suite.anchor_der_base64
-      const result = verifyResponse(request, response, [anchor], vector.now)
-      if (!vector.expected_accept) {
-        expect(vector.sdk_reason).toEqual(expect.any(String))
-        await expect(result).rejects.toMatchObject({ name: 'ResponseVerificationError', reason: vector.sdk_reason })
-        return
-      }
-      const issued = Number(response.headers.get('x-datadog-feature-flags-issued-at'))
-      const expires = Number(response.headers.get('x-datadog-feature-flags-expires-at'))
-      const verified = await result
-      expect(verified).toMatchObject({ expiresAt: expires, verifiedAt: vector.now })
-      // The SDK acts only on these values, in list order, with null for an absent listed header.
-      expect(Object.entries(verified.verifiedResponseHeaders)).toEqual(
-        Object.entries(vector.verified_response_headers!)
-      )
-      const transcript = await buildSigningTranscript(
-        request,
-        response,
-        issued,
-        expires,
-        decodeBase64(response.headers.get('x-datadog-feature-flags-signing-certificate')!, 4096),
-        chainOf(response.headers)
-      )
-      expect(Buffer.from(transcript).toString('base64')).toBe(vector.transcript_base64)
-      // No expiry grace: the same proof fails at its expiry time.
-      await expect(verifyResponse(request, response, [anchor], expires)).rejects.toThrow()
-    })
-  }
-  test('dd-service is not part of the signed request', async () => {
-    // The edge does not sign dd-service, so an accepted response must stay valid when the request carries it.
-    const suite = JSON.parse(readFileSync(join(fixtureDirectory, 'corpus.json')).toString()) as {
-      anchor_der_base64: string
-      cases: SharedCase[]
-    }
-    const vector = suite.cases.find((c) => c.expected_accept)!
-    const request = {
-      ...vector.request,
-      headers: new Headers([...vector.request.headers, ['dd-service', 'checkout']]),
-      body: decodeBase64(vector.request.body_base64, 1024 * 1024),
-    }
-    const response = {
-      ...vector.response,
-      headers: new Headers(vector.response.headers),
-      body: decodeBase64(vector.response.body_base64, 2 * 1024 * 1024),
-    }
-    await expect(
-      verifyResponse(request, response, [vector.anchor_der_base64 ?? suite.anchor_der_base64], vector.now)
-    ).resolves.toBeDefined()
-  })
-})
-
 describe('minimum leaf not-before revocation (draft wire)', () => {
   // Synthetic chain under one root: the intermediates start long before both leaves, as in production.
   const intermediateStart = FIXTURE_NOW - 15_000
@@ -748,7 +507,7 @@ describe('minimum leaf not-before revocation (draft wire)', () => {
     events.find((event) => event.name === 'signing.minimum_not_before')?.fields.outcome
   function controller(mode: Mode, anchor = root) {
     return createResponseSigningController(
-      { mode, protocolVersion: 1 as const, trustedRootCertificates: [b64(anchor)] },
+      { mode, trustedRootCertificates: [b64(anchor)] },
       { site: 'datad0g.com' }
     )!
   }
@@ -851,8 +610,7 @@ describe('minimum leaf not-before revocation (draft wire)', () => {
   })
   test.each([
     ['changed', (headers: Headers) => headers.set(HEADER, String(FLOOR - 1)), FLOOR, 'invalid-signature'],
-    ['removed', (headers: Headers) => headers.delete(HEADER), FLOOR, 'invalid-signature'],
-    ['added', (headers: Headers) => headers.set(HEADER, String(FLOOR)), undefined, 'invalid-signature'],
+    ['removed', (headers: Headers) => headers.delete(HEADER), FLOOR, 'invalid-proof'],
     ['duplicated', (headers: Headers) => headers.append(HEADER, String(FLOOR - 1)), FLOOR, 'invalid-proof'],
     ['leading zero', (headers: Headers) => headers.set(HEADER, `0${FLOOR}`), FLOOR, 'invalid-proof'],
     ['above 2^53-1', (headers: Headers) => headers.set(HEADER, '9007199254740992'), FLOOR, 'invalid-proof'],
@@ -860,6 +618,13 @@ describe('minimum leaf not-before revocation (draft wire)', () => {
     await expect(read(controller('required'), signer(newLeaf), signedValue, change)).rejects.toThrow(
       `Flag response signing failed (${reason})`
     )
+    expect(storedMinimumNotBefore(anchorKey)).toBe(0)
+  })
+  test('an added header that the signature does not cover is not read', async () => {
+    const result = await read(controller('required'), signer(newLeaf), undefined, (headers) =>
+      headers.set(HEADER, String(FLOOR))
+    )
+    expect(result.proof?.minimumNotBefore).toBeUndefined()
     expect(storedMinimumNotBefore(anchorKey)).toBe(0)
   })
   test('the earlier header name is not read', async () => {
@@ -904,7 +669,7 @@ describe('minimum leaf not-before revocation (draft wire)', () => {
     expect(other).not.toBe(anchorKey)
     expect(storedMinimumNotBefore(other)).toBe(0)
     const fixture = createResponseSigningController(
-      { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: [ROOT_A] },
+      { mode: 'required', trustedRootCertificates: [ROOT_A] },
       { site: 'datad0g.com' }
     )!
     expect((await read(fixture, loadCredential('two-intermediates'))).proof).toBeDefined()
@@ -917,7 +682,7 @@ describe('clock floor: build floor and high-water mark', () => {
   const HOUR = 3_600
   const controller = () =>
     createResponseSigningController(
-      { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: [ROOT_A] },
+      { mode: 'required', trustedRootCertificates: [ROOT_A] },
       { site: 'datad0g.com' }
     )!
   /** The device clock is at `now`; the edge signs the response at `issuedAt`. */
@@ -1052,40 +817,6 @@ describe('clock floor: build floor and high-water mark', () => {
   })
 })
 
-describe('flag selection detection for the response header list', () => {
-  const credential = loadCredential('two-intermediates')
-  const base = 'https://assignments.example.test/precompute-assignments?dd_env=fixture-env'
-  async function verifyWithoutSelectionHeader(url: string, body: string) {
-    const request = { ...signingRequest(url), body: new Uint8Array(Buffer.from(body)) }
-    const response = signedResponse(request, credential, FIXTURE_NOW, undefined, undefined, 'content-type')
-    return verifyResponse(request, response, [ROOT_A], FIXTURE_NOW)
-  }
-  const plain = '{"data":{"type":"precompute-assignments-request"}}'
-  test.each([
-    ['a selected_flag_tags query value', `${base}&selected_flag_tags=beta`, plain],
-    ['a selected_flag_key_patterns query value', `${base}&selected_flag_key_patterns=a*`, plain],
-    ['a top-level flag_selection', base, '{"flag_selection":{"tags":["beta"]}}'],
-    ['a null JSON:API flag_selection', base, '{"data":{"attributes":{"flag_selection":null}}}'],
-    ['a JSON:API flag_selection under an array', base, '{"data":[{"attributes":{"flag_selection":{}}}]}'],
-    ['a JSON array body', base, '[{"data":{"attributes":{"flag_selection":{}}}}]'],
-    ['a body that is not JSON', base, 'not json'],
-  ])('%s is not a selection: the list does not need dd-flag-selection-ignored', async (_name, url, body) => {
-    await expect(verifyWithoutSelectionHeader(url, body)).resolves.toHaveProperty('verifiedResponseHeaders', {
-      'content-type': 'application/json',
-    })
-  })
-  test.each([
-    [
-      'a JSON:API flag_selection, as the SDK and the edge use it',
-      base,
-      '{"data":{"attributes":{"flag_selection":{}}}}',
-    ],
-    ['a JSON:API flag_selection with tags', base, '{"data":{"attributes":{"flag_selection":{"tags":["beta"]}}}}'],
-  ])('%s is a selection: the list must name dd-flag-selection-ignored', async (_name, url, body) => {
-    await expect(verifyWithoutSelectionHeader(url, body)).rejects.toThrow('(invalid-proof)')
-  })
-})
-
 describe('leaf validity span', () => {
   // forge() sets notBefore to FIXTURE_NOW - 3600 and notAfter to FIXTURE_NOW + lifetime.
   const root = forge(templates.root, 'self', [caBasic(2)], [], 40 * 24 * 3600)
@@ -1108,15 +839,5 @@ describe('leaf validity span', () => {
       const { validFrom, validTo } = new X509Certificate(Buffer.from(node.der))
       expect((Date.parse(validTo) - Date.parse(validFrom)) / 1000).toBeGreaterThan(432_300)
     }
-  })
-})
-
-test('v1 keeps invalid-certificate for a root that issued the chain but is outside its validity (v2 differs)', async () => {
-  const rootNotBefore = parseCertificate(decodeBase64(ROOT_A, 4096), 'anchor').notBefore
-  const now = rootNotBefore - 100
-  const request = signingRequest()
-  const response = signedResponse(request, loadCredential('one-intermediate'), now)
-  await expect(verifyResponse(request, response, [ROOT_A], now)).rejects.toMatchObject({
-    reason: 'invalid-certificate',
   })
 })

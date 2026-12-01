@@ -1,3 +1,4 @@
+import { addTelemetryDebug } from '@datadog/browser-core'
 import { parsePrecomputedConfigurationJson } from '@datadog/flagging-core'
 import type { DebugLogger } from '../../debug'
 import {
@@ -7,25 +8,17 @@ import {
   storedMinimumNotBefore,
 } from './minimumNotBefore'
 import {
-  BOUND_REQUEST_HEADERS,
   BUILD_FLOOR,
   CLOCK_TOLERANCE_SECONDS,
-  cryptoProvider,
-  hex,
   MAX_SIGNED_RESPONSE,
   ResponseVerificationError,
-  SIGNED_HEADERS_HEADER,
-  SIGNING_CAPABILITY,
-  SIGNING_NONCE_HEADER,
-  SIGNING_VERSION_HEADER,
+  SIGNING_SKIPPED_HEADER,
   type SigningRequest,
-  utf8,
   type VerifiedResponse,
 } from './protocol'
-import { verifyResponseV2 } from './rfc9421'
-import { validateSigningRequest, verifyResponse } from './verification'
+import { verifyResponse } from './rfc9421'
 
-export { signedRequestV2 } from './rfc9421'
+export { signedRequest } from './rfc9421'
 
 /**
  * The signed request and response path. The controller loads this module and the certificate verifier as a dynamic
@@ -45,33 +38,14 @@ export function setBuildFloorForTests(value: number): void {
   buildFloor = value
 }
 
-const SEMANTIC_HEADERS = new Set(['dd-client-token', 'authorization', ...BOUND_REQUEST_HEADERS])
-
-export function signedRequest(url: string, headers: Record<string, string>, body: string): SigningRequest {
-  const normalized = new Headers(headers)
-  // Case-distinct object keys become duplicate HTTP fields, even if Headers later coalesces them.
-  const seen = new Set<string>()
-  for (const key of Object.keys(headers)) {
-    const lower = key.toLowerCase()
-    if (SEMANTIC_HEADERS.has(lower) && seen.has(lower)) throw new ResponseVerificationError('unsupported-request')
-    seen.add(lower)
-  }
-  // No transport override: the edge buffers a response that it signs, so the SDK never sends X-stream.
-  normalized.set(SIGNING_VERSION_HEADER, '1')
-  normalized.set(SIGNING_NONCE_HEADER, hex(cryptoProvider().getRandomValues(new Uint8Array(16))))
-  const capabilities =
-    normalized
-      .get('x-dd-feature-flags-capabilities')
-      ?.split(',')
-      .map((value) => value.trim())
-      .filter(Boolean) || []
-  if (!capabilities.includes(SIGNING_CAPABILITY)) capabilities.push(SIGNING_CAPABILITY)
-  normalized.set('x-dd-feature-flags-capabilities', capabilities.sort().join(','))
-  // List each bound header that the request has. The constant is sorted, so the list is in ascending order.
-  normalized.set(SIGNED_HEADERS_HEADER, BOUND_REQUEST_HEADERS.filter((name) => normalized.has(name)).join(','))
-  const request = { url, method: 'POST', headers: normalized, body: utf8(body) }
-  validateSigningRequest(request)
-  return request
+/**
+ * The edge's reason for an unsigned response. The header is not signed, so the SDK never acts on it. Only a short
+ * token value is reported; any other value is reported as `invalid-value`.
+ */
+function signingSkipped(headers: Headers): string | undefined {
+  const value = headers.get(SIGNING_SKIPPED_HEADER)
+  if (value === null) return undefined
+  return /^[a-z0-9._-]{1,64}$/.test(value) ? value : 'invalid-value'
 }
 
 /**
@@ -126,7 +100,7 @@ export async function readSignedResponse(
   let proof: VerifiedResponse | undefined
   const now = Date.now() / 1000
   try {
-    proof = await (request.version === 2 ? verifyResponseV2 : verifyResponse)(
+    proof = await verifyResponse(
       request,
       { status: response.status, headers: response.headers, body: bytes },
       roots,
@@ -135,6 +109,11 @@ export async function readSignedResponse(
       { build: buildFloor, highWaterMark: storedHighWaterMark }
     )
   } catch (error) {
+    const skipped = signingSkipped(response.headers)
+    if (skipped !== undefined) {
+      logger.event('signing.skipped', () => ({ mode, signingSkipped: skipped }))
+      if (mode === 'observe') addTelemetryDebug('Flag response signing skipped', { reason: skipped })
+    }
     failure(error, logger)
   }
   // Observe mode also records values, but only from a response that verified fully.
