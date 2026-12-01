@@ -190,7 +190,8 @@ reason `ERROR`, error code `GENERAL`, and the verification failure message.
 In `required` mode, one verification failure emits one `PROVIDER_ERROR` event. The OpenFeature SDK emits it when
 `initialize` or `onContextChange` rejects. The event has the failure message but no `errorCode`, because the SDK
 copies only the message. With `expireVerifiedFlags: true`, proof expiry outside these calls emits `PROVIDER_ERROR`
-with error code `GENERAL`. By default, it moves the provider to `STALE` and emits `PROVIDER_STALE`.
+with error code `GENERAL`. By default, it moves the provider to `STALE` and emits `PROVIDER_STALE`. At the end of
+`maxStaleAge`, it moves the provider to `ERROR` and emits `PROVIDER_ERROR`.
 Observe-mode verification failures do not emit provider errors or change successful evaluation reasons.
 On the staging site, observe mode logs one warning for each reason code, in the format
 `Flag response signing failed (<code>): <what failed>. <fix hint>. Flags are not verified.`
@@ -215,74 +216,58 @@ The leaf must carry the Feature Flags assignment-signing extended key usage
 Every certificate, including the root, must satisfy `notBefore <= now < notAfter`,
 and each certificate validity must lie inside the validity of its issuer. The
 SDK verifies the chain, exact request and response bytes, nonce, effective client
-token, the signed request and response header lists, and the original proof lifetime (at most five minutes).
+token, the covered request and response headers, and the original proof lifetime (at most five minutes).
 Signed requests require HTTPS and reject redirects. A custom fetch implementation
 must preserve the generated URL, body and headers and the exact returned bytes.
-Proxies must support the signing request headers and expose the proof headers in
-CORS, including `x-datadog-feature-flags-signing-chain` and `x-datadog-feature-flags-signed-response-headers`. The `response-signing-v1`
-capability and signature version `1` are added only when signing is enabled. This protocol number
-is independent of X.509 v3 certificate encoding.
+Proxies must support the signing request headers and expose the proof headers in CORS (see below).
 
-#### Protocol v2: RFC 9421 profile (prototype)
+#### Protocol: RFC 9421 profile
 
-Prototype only. Nothing in production uses v1 or v2. `protocolVersion` selects the protocol, and the default is `2`.
-Set `protocolVersion: 1` to use the v1 transcript, for example to compare the two:
+Response signing v1 is the FFE profile of RFC 9421 HTTP Message Signatures (ffe-system-test-data
+`response-signing/v1s/PROFILE.md`). Its tag is `datadog.feature-flags.precomputed-assignments.v1`. Debug logs call it
+`v1s`. It replaces the earlier custom transcript prototype, which the SDK no longer sends or accepts. This protocol
+number is independent of X.509 v3 certificate encoding.
 
-```typescript
-experimentalResponseSigning: { mode: 'observe', protocolVersion: 1 }
-```
-
-v2 is the FFE profile of RFC 9421 HTTP Message Signatures (ffe-system-test-data `response-signing/v2/PROFILE.md`).
-The roots, the chain rules, the time rules, the high-water mark, the leaf floor, the modes and the reason codes do
-not change. Only the request headers and the proof format change:
-
-- The request has `Accept-Signature` (label `ffe`, a new 16-byte nonce from `crypto.getRandomValues`, the v2 `tag`
-  and `alg`) and `Content-Digest` (SHA-256 of the exact request body). It has none of the v1 signing headers and no
-  `response-signing-v1` capability.
+- The request has `Accept-Signature` (label `ffe`, a new 16-byte nonce from `crypto.getRandomValues`, the `tag`
+  and `alg`) and `Content-Digest` (SHA-256 of the exact request body).
 - The response proof is `Signature-Input` and `Signature` (label `ffe`), with the leaf, chain and
-  `x-datadog-feature-flags-content-digest` headers. The signature is raw `r || s`, 64 bytes.
+  `x-datadog-feature-flags-content-digest` headers. The signature is raw `r || s`, 64 bytes, and must be low-s
+  (`s <= n / 2`). A high-s signature fails with `invalid-proof` (rule `signature-high-s`).
 - The SDK builds the signature base from its own copy of the request and from the response. It never uses a base
   that the server sends, and it never logs the base.
 - The SDK acts on `dd-flag-selection-ignored` and `x-datadog-feature-flags-minimum-leaf-not-before` only when the
   signature covers them.
 - CORS: a cross-origin page needs `Accept-Signature` and `Content-Digest` in `Access-Control-Allow-Headers`. It
   also needs `Signature-Input`, `Signature`, `x-datadog-feature-flags-content-digest`,
-  `x-datadog-feature-flags-signing-certificate`, `x-datadog-feature-flags-signing-chain`, and each covered act-on
-  header in `Access-Control-Expose-Headers`. A header that is not exposed is absent for the SDK, so the response
+  `x-datadog-feature-flags-signing-certificate`, `x-datadog-feature-flags-signing-chain`,
+  `x-datadog-feature-flags-signing-skipped`, and each covered act-on header in `Access-Control-Expose-Headers`. A header that is not exposed is absent for the SDK, so the response
   fails with `missing-proof` or `invalid-proof`.
 - Fetch joins repeated response field lines with `, `. So the SDK rejects a comma in a covered response header,
   except in the chain.
+- When the edge does not sign a response, it can send `x-datadog-feature-flags-signing-skipped: <reason>`. This
+  header is not signed, so the SDK never acts on it. After a failed verification, the SDK reports the value in the
+  `signing.skipped` debug event. In `observe` mode it also sends the value in SDK telemetry. A value that is not a
+  short lowercase token is reported as `invalid-value`.
 
-v2 failures use the shared reason codes above. Debug logs (`signing.failed`) also report a fixed rule code in
+Failures use the shared reason codes above. Debug logs (`signing.failed`) also report a fixed rule code in
 `rule`. These are the corpus `rejection_reason` values:
 
-| Reason code           | v2 rule codes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Reason code           | Rule codes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `unsupported-request` | `accept-signature`, `request-digest`, `duplicate-request-header`, `request-header-not-ascii`, `combined-semantic-header`, `request-shape` (browser only: not HTTPS, not POST, or too large)                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `missing-proof`       | `missing-proof`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `invalid-proof`       | `response-status`, `signature-input-syntax`, `signature-syntax`, `duplicate-proof`, `component-not-allowed`, `component-duplicate`, `required-component-missing`, `request-header-not-covered`, `parameter-unknown`, `parameter-alg`, `parameter-tag`, `parameter-nonce`, `parameter-keyid`, `parameter-created`, `parameter-expires`, `certificate-base64`, `certificate-size`, `chain-count`, `chain-encoding`, `covered-component-absent`, `header-value-not-ascii`, `combined-response-header`, `minimum-leaf-not-before-syntax` (browser only), `response-digest-syntax`, `signature-length`, `signature-encoding` |
+| `invalid-proof`       | `response-status`, `signature-input-syntax`, `signature-syntax`, `duplicate-proof`, `component-not-allowed`, `component-duplicate`, `required-component-missing`, `request-header-not-covered`, `parameter-unknown`, `parameter-alg`, `parameter-tag`, `parameter-nonce`, `parameter-keyid`, `parameter-created`, `parameter-expires`, `certificate-base64`, `certificate-size`, `chain-count`, `chain-encoding`, `covered-component-absent`, `header-value-not-ascii`, `combined-response-header`, `minimum-leaf-not-before-syntax` (browser only), `response-digest-syntax`, `signature-length`, `signature-encoding`, `signature-high-s` |
 | `expired-proof`       | `response-time`, `certificate-time`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `invalid-certificate` | `chain` (browser only: one code for the v1 chain rules)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| `invalid-certificate` | `chain` (browser only: one code for the chain rules)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `revoked-certificate` | `leaf-floor`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `invalid-signature`   | `response-digest`, `signature-mismatch`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `response-too-large`  | `response-too-large`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
-Signed header lists (v1):
+Each allowed request header that the SDK sends must be covered with `;req`, including `DD-Assignment-Token` and
+`dd-service`. The SDK acts only on covered response headers. On a signed request, the provider reports
+`DD-Flag-Selection-Ignored` only from a verified response that covers it. When observe-mode verification fails, the
+provider does not report it. A proxy that changes or removes a covered header breaks verification.
 
-- The request header `x-datadog-feature-flags-signed-headers` names the request headers that the SDK bound. The
-  names are lowercase, sorted, unique and joined by `,` with no spaces. The SDK lists each of `content-type`,
-  `dd-application-id`, `x-dd-feature-flags-capabilities` and `x-rkyv` that the request has. The
-  transcript binds each listed name and its value. The client token and `authorization` keep their hashed slots.
-- The response proof header `x-datadog-feature-flags-signed-response-headers` names the response headers that the
-  edge bound, in the same syntax. It must name `content-type`. When the request has a `flagSelection`, it must also
-  name `dd-flag-selection-ignored`, which can be absent. Otherwise verification fails with `invalid-proof`.
-- The SDK acts only on the verified values of listed response headers. On a signed request, the provider reports
-  `DD-Flag-Selection-Ignored` only from a verified response. When observe-mode verification fails, the provider
-  does not report it.
-- A proxy that changes, adds or removes a listed header breaks verification.
-
-The signed transcript does not include every request header. `DD-Assignment-Token` and `dd-service` are not
-listed, so a response proof does not show which values of these headers the edge received.
 The browser provider has no default initialization timeout. In `required` mode, initialization waits for a
 verified response, so a slow edge delays the provider for as long as the request takes.
 
@@ -333,28 +318,37 @@ Required mode uses only verified memory for the same provider and full evaluatio
 context. It does not read bootstrap or persistent configurations and never retries
 unsigned. It persists no flag data: after a restart, flags are defaults until the first verified response.
 
-At the expiry of the last verified proof, the behavior depends on `expireVerifiedFlags` (required mode only):
+At the expiry of the last verified proof, the behavior depends on `expireVerifiedFlags` and `maxStaleAge`
+(required mode only):
 
-- `expireVerifiedFlags: false` (default): the provider keeps serving the verified flags. It changes from `READY`
-  to `STALE` and emits one `PROVIDER_STALE` event per expiry episode. A refresh that fails keeps the verified values.
-  The application decides whether to refetch. In this setting, a network attacker can block refreshes and keep the
-  flags at their last verified values. The attacker cannot forge values. The guarantee is "verified once", not "fresh".
-- `expireVerifiedFlags: true`: the strict guarantee. The first evaluation that detects expiry returns the default
+- `expireVerifiedFlags: false` (default): the provider keeps serving the verified flags for at most `maxStaleAge`.
+  It changes from `READY` to `STALE` and emits one `PROVIDER_STALE` event per expiry episode. A refresh that fails
+  keeps the verified values. The application decides whether to refetch. In this time, a network attacker can block
+  refreshes and keep the flags at their last verified values. The attacker cannot forge values.
+- `maxStaleAge` (milliseconds, default `28800000`, 8 hours): the longest time in `STALE` after expiry. The SDK
+  measures it with `performance.now()` from the expiry. It also ends it when the device clock passes `expires-at`
+  plus `maxStaleAge`, so a device clock that is set back cannot extend it. After it, the provider behaves as with
+  `expireVerifiedFlags: true`: it changes from `STALE` to `ERROR`, emits one `PROVIDER_ERROR` event, and returns
+  defaults until a new verified response arrives. `maxStaleAge: 0` is the same as `expireVerifiedFlags: true`.
+  A value that is not a finite number of at least 0 fails at construction.
+- `expireVerifiedFlags: true`: the strict guarantee. It ignores `maxStaleAge`. The first evaluation that detects expiry returns the default
   with reason `ERROR`, error code `GENERAL`, and the `expired-proof` message. The provider changes from `READY`
   or `STALE` to recoverable `ERROR` and emits one `PROVIDER_ERROR` event per expiry episode. Defaults stay until a
   fresh verified response arrives, also while offline.
 
 ```typescript
 experimentalResponseSigning: { mode: 'required', expireVerifiedFlags: true }
+// Or: serve the verified flags as STALE for at most 1 hour after expiry.
+experimentalResponseSigning: { mode: 'required', maxStaleAge: 60 * 60 * 1000 }
 ```
 
 In both settings, repeated evaluations do not repeat the event, and a fresh verified response restores `READY`
-and emits `PROVIDER_READY`. Expiry does not start a refresh. The provider detects expiry in two ways: a timer at `expires-at`, and a check on
-each evaluation. Both change the state and send the event once, from `READY` or `STALE`. An update
+and emits `PROVIDER_READY`. Expiry does not start a refresh. The provider detects expiry and the end of `maxStaleAge`
+in two ways: a timer, and a check on each evaluation. Both change the state and send the event once, from `READY` or `STALE`. An update
 already in progress keeps its reconciliation status until that update completes.
 
 Minimum leaf not-before revocation (**draft wire**, pending the edge): a response can carry
-`x-datadog-feature-flags-minimum-leaf-not-before`, unix seconds, which is bound at the end of the v1 transcript, after the response header list.
+`x-datadog-feature-flags-minimum-leaf-not-before`, unix seconds. The SDK reads it only when the signature covers it.
 After a fully verified response, the SDK stores the highest value for each trust anchor in `localStorage`
 (in memory only when storage is not available). It ignores a value that is greater than the `notBefore` of the
 leaf in that response, or lower than the stored value. Then it rejects a leaf that starts before the stored
