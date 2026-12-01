@@ -72,6 +72,10 @@ export interface SigningRequest {
   method: string
   headers: Headers
   body: Uint8Array
+  /** The protocol of this request. Default: 1. */
+  version?: 1 | 2
+  /** v2: the SDK's own field lines (lowercase names, in order). Default: the entries of `headers`. */
+  fieldLines?: ReadonlyArray<readonly [string, string]>
 }
 export interface SigningResponse {
   status: number
@@ -144,15 +148,21 @@ export function signingFailureMessage(reason: VerificationFailure): string {
 export class ResponseVerificationError extends GeneralError {
   constructor(
     readonly reason: VerificationFailure,
-    message = signingFailureMessage(reason)
+    message = signingFailureMessage(reason),
+    /** v2 only: the fixed rule code of the check that failed (the corpus `rejection_reason`). Debug logs only. */
+    readonly rule?: string
   ) {
     super(message)
     Object.setPrototypeOf(this, new.target.prototype)
     this.name = 'ResponseVerificationError'
   }
 }
-export function requireCondition(condition: unknown, reason: VerificationFailure = 'invalid-proof'): asserts condition {
-  if (!condition) throw new ResponseVerificationError(reason)
+export function requireCondition(
+  condition: unknown,
+  reason: VerificationFailure = 'invalid-proof',
+  rule?: string
+): asserts condition {
+  if (!condition) throw new ResponseVerificationError(reason, undefined, rule)
 }
 export function cryptoProvider(): Crypto {
   requireCondition(globalThis.crypto?.subtle && globalThis.crypto?.getRandomValues, 'unavailable-crypto')

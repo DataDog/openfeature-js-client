@@ -22,7 +22,10 @@ import {
   utf8,
   type VerifiedResponse,
 } from './protocol'
+import { verifyResponseV2 } from './rfc9421'
 import { validateSigningRequest, verifyResponse } from './verification'
+
+export { signedRequestV2 } from './rfc9421'
 
 /**
  * The signed request and response path. The controller loads this module and the certificate verifier as a dynamic
@@ -123,7 +126,7 @@ export async function readSignedResponse(
   let proof: VerifiedResponse | undefined
   const now = Date.now() / 1000
   try {
-    proof = await verifyResponse(
+    proof = await (request.version === 2 ? verifyResponseV2 : verifyResponse)(
       request,
       { status: response.status, headers: response.headers, body: bytes },
       roots,

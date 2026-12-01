@@ -1205,7 +1205,7 @@ describe('createFlagsConfigurationFetcher', () => {
       // jsdom lacks WebCrypto, so prepare and most reads are stubbed; admit, the gate under test, runs for real.
       const requiredSigning = () => {
         const signing = createResponseSigningController(
-          { mode: 'required', trustedRootCertificates: ['test-root'] },
+          { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: ['test-root'] },
           { site: 'datad0g.com' }
         )!
         jest

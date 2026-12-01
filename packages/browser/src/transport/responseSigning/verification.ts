@@ -585,35 +585,27 @@ export async function buildSigningTranscript(
   return concat(parts)
 }
 
-export async function verifyResponse(
-  request: SigningRequest,
-  response: SigningResponse,
+export interface VerifiedChain {
+  leaf: ParsedCertificate
+  /** SHA-256 hex of the DER of the trust anchor that the chain ended at. */
+  anchorKey: string
+  /** max(floorNow, high-water mark of the anchor): the time that the checks used. */
+  effectiveNow: number
+}
+/**
+ * The chain, anchor and time rules that v1 and v2 share. `floorNow` is max(now, build floor). The caller checks the
+ * proof window at `floorNow` first. Errors carry a rule code for v2 diagnostics.
+ */
+export async function verifyChain(
+  leafDer: Uint8Array,
+  intermediateDers: readonly Uint8Array[],
   trustedRoots: readonly string[],
-  now = Date.now() / 1000,
-  /** Stored minimum not-before for a trust anchor (SHA-256 hex of its DER); 0 when none. */
-  storedMinimumNotBefore: (anchorKey: string) => number = () => 0,
-  /** The clock floors. The checks use max(now, build floor, high-water mark of the anchor). Default: none. */
-  floors: ClockFloors = NO_CLOCK_FLOORS
-): Promise<VerifiedResponse> {
-  cryptoProvider()
-  const url = validateSigningRequest(request)
-  requireCondition(trustedRoots.length > 0, 'missing-anchor')
-  requireCondition(response.body.length <= MAX_SIGNED_RESPONSE, 'response-too-large')
-  requireCondition(response.status === 200 && proof(response.headers, 'signature-version') === SIGNING_VERSION)
-  const leafDer = decodeBase64(proof(response.headers, 'signing-certificate'), MAX_CERTIFICATE)
-  const intermediateDers = chain(response.headers)
-  const certificateId = proof(response.headers, 'certificate-id')
-  requireCondition(/^[0-9a-f]{64}$/.test(certificateId) && certificateId === hex(await sha256(leafDer)))
-  const issuedAt = seconds(proof(response.headers, 'issued-at')),
-    expiresAt = seconds(proof(response.headers, 'expires-at'))
-  const responseHeaderNames = signedResponseHeaders(request, response.headers)
-  // One decimal field line only: duplicated lines arrive joined by ', ' and fail the decimal check.
-  const minimumNotBeforeValue = response.headers.get(MINIMUM_LEAF_NOT_BEFORE_HEADER)
-  const minimumNotBefore = minimumNotBeforeValue === null ? undefined : seconds(minimumNotBeforeValue)
-  // The anchor and its high-water mark are not known yet. A mark only moves the time forward, so a proof that is
-  // expired at the build floor stays expired. The issued-at bound waits for the mark.
-  const floorNow = Math.max(now, floors.build)
-  requireCondition(expiresAt > floorNow && expiresAt > issuedAt && expiresAt - issuedAt <= 300, 'expired-proof')
+  issuedAt: number,
+  expiresAt: number,
+  floorNow: number,
+  storedMinimumNotBefore: (anchorKey: string) => number,
+  floors: ClockFloors
+): Promise<VerifiedChain> {
   const leaf = parseCertificate(leafDer, 'leaf')
   // As the edge and the issuance policy: a leaf lives at most 120 h, plus 5 min of backdating. Leaf only.
   requireCondition(leaf.notAfter - leaf.notBefore <= MAX_LEAF_LIFETIME_SECONDS, 'invalid-certificate')
@@ -653,21 +645,68 @@ export async function verifyResponse(
       /* Try only explicitly configured anchors; never learn roots from the response. */
     }
   }
-  requireCondition(anchor, 'invalid-certificate')
+  requireCondition(anchor, 'invalid-certificate', 'chain')
   // A clock set back below the last verified issued-at cannot make an older proof current again.
-  requireCondition(issuedAt <= effectiveNow + CLOCK_TOLERANCE_SECONDS && expiresAt > effectiveNow, 'expired-proof')
+  requireCondition(
+    issuedAt <= effectiveNow + CLOCK_TOLERANCE_SECONDS && expiresAt > effectiveNow,
+    'expired-proof',
+    'response-time'
+  )
   const floor = storedMinimumNotBefore(anchorKey)
   // Leaf only: intermediates live for years, so comparing them would block every later leaf.
-  requireCondition(leaf.notBefore >= floor, 'revoked-certificate')
+  requireCondition(leaf.notBefore >= floor, 'revoked-certificate', 'leaf-floor')
   for (const certificate of [leaf, ...intermediates]) {
     requireCondition(
       effectiveNow >= certificate.notBefore &&
         effectiveNow < certificate.notAfter &&
         issuedAt >= certificate.notBefore &&
         expiresAt <= certificate.notAfter,
-      'expired-proof'
+      'expired-proof',
+      'certificate-time'
     )
   }
+  return { leaf, anchorKey, effectiveNow }
+}
+
+export async function verifyResponse(
+  request: SigningRequest,
+  response: SigningResponse,
+  trustedRoots: readonly string[],
+  now = Date.now() / 1000,
+  /** Stored minimum not-before for a trust anchor (SHA-256 hex of its DER); 0 when none. */
+  storedMinimumNotBefore: (anchorKey: string) => number = () => 0,
+  /** The clock floors. The checks use max(now, build floor, high-water mark of the anchor). Default: none. */
+  floors: ClockFloors = NO_CLOCK_FLOORS
+): Promise<VerifiedResponse> {
+  cryptoProvider()
+  const url = validateSigningRequest(request)
+  requireCondition(trustedRoots.length > 0, 'missing-anchor')
+  requireCondition(response.body.length <= MAX_SIGNED_RESPONSE, 'response-too-large')
+  requireCondition(response.status === 200 && proof(response.headers, 'signature-version') === SIGNING_VERSION)
+  const leafDer = decodeBase64(proof(response.headers, 'signing-certificate'), MAX_CERTIFICATE)
+  const intermediateDers = chain(response.headers)
+  const certificateId = proof(response.headers, 'certificate-id')
+  requireCondition(/^[0-9a-f]{64}$/.test(certificateId) && certificateId === hex(await sha256(leafDer)))
+  const issuedAt = seconds(proof(response.headers, 'issued-at')),
+    expiresAt = seconds(proof(response.headers, 'expires-at'))
+  const responseHeaderNames = signedResponseHeaders(request, response.headers)
+  // One decimal field line only: duplicated lines arrive joined by ', ' and fail the decimal check.
+  const minimumNotBeforeValue = response.headers.get(MINIMUM_LEAF_NOT_BEFORE_HEADER)
+  const minimumNotBefore = minimumNotBeforeValue === null ? undefined : seconds(minimumNotBeforeValue)
+  // The anchor and its high-water mark are not known yet. A mark only moves the time forward, so a proof that is
+  // expired at the build floor stays expired. The issued-at bound waits for the mark.
+  const floorNow = Math.max(now, floors.build)
+  requireCondition(expiresAt > floorNow && expiresAt > issuedAt && expiresAt - issuedAt <= 300, 'expired-proof')
+  const { leaf, anchorKey, effectiveNow } = await verifyChain(
+    leafDer,
+    intermediateDers,
+    trustedRoots,
+    issuedAt,
+    expiresAt,
+    floorNow,
+    storedMinimumNotBefore,
+    floors
+  )
   const signature = decodeBase64(proof(response.headers, 'signature'), 72)
   const transcript = await buildSigningTranscript(
     request,

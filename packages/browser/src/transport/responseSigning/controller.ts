@@ -67,6 +67,12 @@ export interface ResponseSigningConfiguration {
    * response arrives. This is the strict guarantee.
    */
   expireVerifiedFlags?: boolean
+  /**
+   * Prototype only. Default: 2. The signing protocol: 2 is the FFE profile of RFC 9421 HTTP Message Signatures
+   * (`Accept-Signature`, `Signature-Input` and `Signature`). 1 is the earlier custom transcript. Both use the same
+   * roots, time rules and client state, so that the two can be compared.
+   */
+  protocolVersion?: 1 | 2
 }
 
 export function createResponseSigningController(
@@ -82,6 +88,14 @@ export function createResponseSigningController(
     throw new Error('Invalid response signing mode')
   }
   if (mode === 'off') return undefined
+  const version = options?.protocolVersion ?? 2
+  if (version !== 1 && version !== 2) {
+    debug.event('init.failed', () => ({
+      field: 'experimentalResponseSigning.protocolVersion',
+      reason: 'invalid_signing_version',
+    }))
+    throw new Error('Invalid response signing protocol version')
+  }
   // Staging gate: there is no production root or EKU yet. Observe is a no-op; required fails closed.
   const unsupportedSite = !isSigningSite(scope.site)
   if (unsupportedSite) {
@@ -198,14 +212,16 @@ export function createResponseSigningController(
     }
     return key
   }
-  const serializedScope = JSON.stringify({ version: 1, mode, roots, scope })
+  const serializedScope = JSON.stringify({ version, mode, roots, scope })
   let namespace: Promise<string | undefined> | undefined
   function failure(error: unknown, logger = debug, stage = 'verification'): undefined {
     const reason = error instanceof ResponseVerificationError ? error.reason : 'invalid-proof'
+    const rule = error instanceof ResponseVerificationError ? error.rule : undefined
     logger.event('signing.failed', () => ({
       mode,
       stage,
       reason,
+      ...(rule && { rule }),
       action: mode === 'required' ? 'reject_response' : 'continue_unverified',
     }))
     if (mode === 'required')
@@ -214,6 +230,7 @@ export function createResponseSigningController(
   }
   return {
     mode,
+    version,
     expireVerifiedFlags,
     /** Hash the full immutable provider scope only when cache is used; never expose tokens in storage keys. */
     cacheNamespace(): Promise<string | undefined> {
@@ -262,8 +279,9 @@ export function createResponseSigningController(
         return reportObserved('verifier-unavailable')
       }
       try {
-        const request = loaded.signedRequest(url, headers, body)
-        logger.event('signing.prepared', () => ({ mode, noncePresent: true, version: 1 }))
+        const request =
+          version === 2 ? await loaded.signedRequestV2(url, headers, body) : loaded.signedRequest(url, headers, body)
+        logger.event('signing.prepared', () => ({ mode, noncePresent: true, version }))
         return request
       } catch (error) {
         return failure(error, logger, 'request_preparation')

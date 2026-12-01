@@ -110,7 +110,7 @@ afterEach(async () => {
 function provider(mode: 'off' | 'observe' | 'required', extra: Partial<FlaggingInitConfiguration> = {}) {
   const result = new DatadogProvider({
     ...defaultOptions,
-    experimentalResponseSigning: { mode, trustedRootCertificates: roots },
+    experimentalResponseSigning: { mode, protocolVersion: 1 as const, trustedRootCertificates: roots },
     ...extra,
   })
   providers.push(result)
@@ -118,7 +118,12 @@ function provider(mode: 'off' | 'observe' | 'required', extra: Partial<FlaggingI
 }
 /** expireVerifiedFlags: true keeps the strict behavior: ERROR and defaults at proof expiry. */
 const strict = () => ({
-  experimentalResponseSigning: { mode: 'required' as const, trustedRootCertificates: roots, expireVerifiedFlags: true },
+  experimentalResponseSigning: {
+    mode: 'required' as const,
+    protocolVersion: 1 as const,
+    trustedRootCertificates: roots,
+    expireVerifiedFlags: true,
+  },
 })
 /**
  * Assignment requests only (not telemetry). Flag-evaluation telemetry batches also use global.fetch, on a real timer that can fire
@@ -226,7 +231,10 @@ test('staging selects its root only when signing is enabled', () => {
   expect(createResponseSigningController({ mode: 'off' }, { site: 'datad0g.com' })).toBeUndefined()
   expect(createResponseSigningController({ mode: 'required' }, { site: 'datad0g.com' })).toBeDefined()
   expect(() =>
-    createResponseSigningController({ mode: 'required', trustedRootCertificates: [] }, { site: 'datad0g.com' })
+    createResponseSigningController(
+      { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: [] },
+      { site: 'datad0g.com' }
+    )
   ).toThrow('Flag response signing failed (missing-anchor)')
 })
 test.each([
@@ -272,7 +280,7 @@ test.each(['provider', 'fetch', 'factory'] as const)(
       ...defaultOptions,
       site: 'datad0g.com' as const,
       env: 'staging',
-      experimentalResponseSigning: { mode: 'observe' as const },
+      experimentalResponseSigning: { mode: 'observe' as const, protocolVersion: 1 as const },
     }
     if (entry === 'provider') await provider('observe', options).initialize(context)
     else if (entry === 'factory') await createFlagsConfigurationFetcher(options)(context)
@@ -324,7 +332,7 @@ describe('staging site gate', () => {
     const optedIn = await send(entry, {
       ...defaultOptions,
       ...site,
-      experimentalResponseSigning: { mode, trustedRootCertificates: roots },
+      experimentalResponseSigning: { mode, protocolVersion: 1 as const, trustedRootCertificates: roots },
     })
     expect(optedIn.url).toBe(ordinary.url)
     // AbortSignal instances and the per-provider diagnostics instance ID differ; every other field is equal.
@@ -361,7 +369,11 @@ describe('staging site gate', () => {
       ...defaultOptions,
       ...site,
       initialFlagsConfiguration: undefined,
-      experimentalResponseSigning: { mode: 'required' as const, trustedRootCertificates: roots },
+      experimentalResponseSigning: {
+        mode: 'required' as const,
+        protocolVersion: 1 as const,
+        trustedRootCertificates: roots,
+      },
     }
     const attempts: Array<() => Promise<unknown>> = []
     let subject: DatadogProvider | undefined
@@ -455,7 +467,7 @@ describe('staging site gate', () => {
     async (entry, mode) => {
       const { init } = await send(entry, {
         ...defaultOptions,
-        experimentalResponseSigning: { mode, trustedRootCertificates: roots },
+        experimentalResponseSigning: { mode, protocolVersion: 1 as const, trustedRootCertificates: roots },
       }).catch(() => ({ init: (global.fetch as jest.Mock).mock.calls[0][1] as RequestInit }))
       const headers = new Headers(init.headers)
       expect(headers.get(SIGNING_VERSION_HEADER)).toBe('1')
@@ -469,7 +481,9 @@ describe('staging site gate', () => {
       const { init } = await send(entry, {
         ...defaultOptions,
         // No alias: the experimental option is the only signing opt-in.
-        ...({ responseSigning: { mode, trustedRootCertificates: roots } } as unknown as FlaggingInitConfiguration),
+        ...({
+          responseSigning: { mode, protocolVersion: 1 as const, trustedRootCertificates: roots },
+        } as unknown as FlaggingInitConfiguration),
       })
       const headers = new Headers(init.headers)
       expect(headers.get(SIGNING_VERSION_HEADER)).toBeNull()
@@ -481,7 +495,7 @@ describe('staging site gate', () => {
   test('the staging site sends the opt-in request headers', async () => {
     const { url, init } = await send('fetch', {
       ...defaultOptions,
-      experimentalResponseSigning: { mode: 'observe', trustedRootCertificates: roots },
+      experimentalResponseSigning: { mode: 'observe', protocolVersion: 1 as const, trustedRootCertificates: roots },
     })
     expect(String(url)).toContain('https://preview.ff-cdn.datad0g.com/precompute-assignments')
     const headers = new Headers(init.headers)
@@ -495,7 +509,7 @@ describe('staging site gate', () => {
     const nonces = new Set<string | null>()
     const fetcher = createFlagsConfigurationFetcher({
       ...defaultOptions,
-      experimentalResponseSigning: { mode: 'observe', trustedRootCertificates: roots },
+      experimentalResponseSigning: { mode: 'observe', protocolVersion: 1 as const, trustedRootCertificates: roots },
     })
     global.fetch = jest.fn().mockResolvedValue(unsigned())
     for (let i = 0; i < 3; i++) await fetcher(context)
@@ -521,7 +535,7 @@ test.each(['observe', 'required'] as const)(
     const subject = provider(mode, {
       customHeaders: { 'dd-client-token': 'effective-token' },
       flaggingProxy: 'https://proxy.test/assign?marker=a%2Fb',
-      experimentalResponseSigning: { mode, trustedRootCertificates: roots },
+      experimentalResponseSigning: { mode, protocolVersion: 1 as const, trustedRootCertificates: roots },
     })
     await subject.initialize(context)
     expect(evaluation(subject)).toBe(true)
@@ -543,7 +557,7 @@ test('observe accepts unsigned and tampered ordinary responses without evaluatio
   const warn = jest.spyOn(display, 'warn').mockImplementation(() => undefined)
   global.fetch = jest.fn().mockResolvedValue(unsigned())
   const subject = provider('observe', {
-    experimentalResponseSigning: { mode: 'observe', trustedRootCertificates: roots },
+    experimentalResponseSigning: { mode: 'observe', protocolVersion: 1 as const, trustedRootCertificates: roots },
   })
   const errors = jest.fn()
   subject.events.addHandler(ProviderEvents.Error, errors)
@@ -571,7 +585,7 @@ test('observe accepts unsigned and tampered ordinary responses without evaluatio
 test.each([401, 403, 500])('observe does not turn HTTP %i into a signing success', async (status) => {
   global.fetch = jest.fn().mockResolvedValue(response('{}', new Headers(), status))
   const subject = provider('observe', {
-    experimentalResponseSigning: { mode: 'observe', trustedRootCertificates: roots },
+    experimentalResponseSigning: { mode: 'observe', protocolVersion: 1 as const, trustedRootCertificates: roots },
   })
   await expect(subject.initialize(context)).rejects.toThrow('Failed to fetch flag configuration')
 })
@@ -607,7 +621,12 @@ test.each(['required', 'observe'] as const)(
   async (mode) => {
     global.fetch = jest.fn(signed)
     const subject = provider(mode, {
-      experimentalResponseSigning: { mode, trustedRootCertificates: roots, expireVerifiedFlags: true },
+      experimentalResponseSigning: {
+        mode,
+        protocolVersion: 1 as const,
+        trustedRootCertificates: roots,
+        expireVerifiedFlags: true,
+      },
     })
     await subject.initialize(context)
     const resolve = () => subject.resolveBooleanEvaluation('critical', false, {}, logger)
@@ -817,7 +836,15 @@ describe('expiry timer at expires-at', () => {
       global.fetch = jest.fn(signed)
       const subject = provider(
         'required',
-        strictMode ? strict() : { experimentalResponseSigning: { mode: 'required', trustedRootCertificates: roots } }
+        strictMode
+          ? strict()
+          : {
+              experimentalResponseSigning: {
+                mode: 'required',
+                protocolVersion: 1 as const,
+                trustedRootCertificates: roots,
+              },
+            }
       )
       await subject.initialize(context)
       if (from === 'STALE') {
@@ -1114,7 +1141,10 @@ test('unverified observe refresh cannot replace the separate verified memory fal
 test.each(['9007199254740993', '1e-999', '1e999'])(
   'retains numeric token %s when observe mode continues without a signing request',
   async (token) => {
-    const signing = createResponseSigningController({ mode: 'observe', trustedRootCertificates: roots }, STAGING)!
+    const signing = createResponseSigningController(
+      { mode: 'observe', protocolVersion: 1 as const, trustedRootCertificates: roots },
+      STAGING
+    )!
     const request = await signing.prepare(
       'https://example.test/assign',
       { 'dd-client-token': 'a', 'DD-Client-Token': 'b' },
@@ -1137,7 +1167,10 @@ test.each(['9007199254740993', '1e-999', '1e999'])(
   }
 )
 test('public v1 persistence is isolated from prototype signing cache namespaces', async () => {
-  const signing = createResponseSigningController({ mode: 'observe', trustedRootCertificates: roots }, STAGING)!
+  const signing = createResponseSigningController(
+    { mode: 'observe', protocolVersion: 1 as const, trustedRootCertificates: roots },
+    STAGING
+  )!
   const namespace = await signing.cacheNamespace()
   expect(namespace).toMatch(/^response-signing-v1-[0-9a-f]{64}$/)
   const prototypeScope = JSON.stringify({ version: 3, mode: 'observe', roots, scope: STAGING })
@@ -1205,10 +1238,13 @@ test('direct fetch opt-in verifies and rejects unsupported HTTP requests locally
       ...defaultOptions,
       env: 'production',
       context,
-      experimentalResponseSigning: { mode: 'required', trustedRootCertificates: roots },
+      experimentalResponseSigning: { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: roots },
     })
   ).resolves.toHaveProperty('precomputed')
-  const signing = createResponseSigningController({ mode: 'required', trustedRootCertificates: roots }, STAGING)!
+  const signing = createResponseSigningController(
+    { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: roots },
+    STAGING
+  )!
   await expect(signing.prepare('http://example.test/', { 'dd-client-token': 'test' }, '{}')).rejects.toThrow(
     'unsupported-request'
   )
@@ -1231,7 +1267,7 @@ test('direct fetch combines flag selection with required response signing', asyn
       env: 'production',
       context,
       flagSelection: { tags: [' beta ', 'beta'], keyPatterns: ['critical*'] },
-      experimentalResponseSigning: { mode: 'required', trustedRootCertificates: roots },
+      experimentalResponseSigning: { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: roots },
     })
   ).resolves.toHaveProperty('precomputed')
   expect(assignmentRequests()).toHaveLength(1)
@@ -1249,7 +1285,7 @@ test('the signed request lists each bound header that it sends', async () => {
     context,
     applicationId: 'rum-application',
     service: 'checkout',
-    experimentalResponseSigning: { mode: 'required', trustedRootCertificates: roots },
+    experimentalResponseSigning: { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: roots },
   })
   expect(sent!.get('x-datadog-feature-flags-signed-headers')).toBe(
     'content-type,dd-application-id,x-dd-feature-flags-capabilities'
@@ -1265,7 +1301,7 @@ describe('DD-Flag-Selection-Ignored on a signed response', () => {
       env: 'production',
       context,
       flagSelection: { tags: ['beta'], keyPatterns: [] },
-      experimentalResponseSigning: { mode, trustedRootCertificates: roots },
+      experimentalResponseSigning: { mode, protocolVersion: 1 as const, trustedRootCertificates: roots },
     })
   const ignoredReports = (error: jest.SpyInstance) =>
     error.mock.calls.filter(([message]) => String(message).includes('ignored by the server'))
@@ -1316,7 +1352,7 @@ describe('DD-Flag-Selection-Ignored on a signed response', () => {
 test('observe retains network availability without WebCrypto; required fails before fetch', async () => {
   Object.defineProperty(globalThis, 'crypto', { configurable: true, value: undefined })
   global.fetch = jest.fn().mockResolvedValue(unsigned())
-  const observer = provider('observe', { experimentalResponseSigning: { mode: 'observe' } })
+  const observer = provider('observe', { experimentalResponseSigning: { mode: 'observe', protocolVersion: 1 } })
   await observer.initialize(context)
   expect(evaluation(observer)).toBe(true)
   expect(new Headers((global.fetch as jest.Mock).mock.calls[0][1].headers).get(SIGNING_VERSION_HEADER)).toBeNull()
@@ -1327,7 +1363,7 @@ test('observe retains network availability without WebCrypto; required fails bef
 
 test('observe without a provisioned anchor accepts responses and required never promotes its cached entry', async () => {
   global.fetch = jest.fn(signed)
-  const observer = provider('observe', { experimentalResponseSigning: { mode: 'observe' } })
+  const observer = provider('observe', { experimentalResponseSigning: { mode: 'observe', protocolVersion: 1 } })
   await observer.initialize(context)
   expect(evaluation(observer)).toBe(true)
   await flush()
@@ -1549,7 +1585,7 @@ test('direct required fetch binds admission to the original nested context acros
     ...defaultOptions,
     env: 'production',
     context: mutable,
-    experimentalResponseSigning: { mode: 'required', trustedRootCertificates: roots },
+    experimentalResponseSigning: { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: roots },
   })
   mutable.targetingKey = 'after'
   mutable.nested.plan = 'enterprise'
@@ -1569,7 +1605,7 @@ test.each(['observe', 'required'] as const)(
         ...defaultOptions,
         env: 'production',
         context,
-        experimentalResponseSigning: { mode, trustedRootCertificates: roots },
+        experimentalResponseSigning: { mode, protocolVersion: 1 as const, trustedRootCertificates: roots },
       })
     ).rejects.toThrow('redirects')
     expect(assignmentRequests()).toHaveLength(1)
@@ -1605,7 +1641,10 @@ test('invalid ordinary configuration cannot downgrade required mode or admit boo
 
 describe('required response stream reads', () => {
   async function setup() {
-    const signing = createResponseSigningController({ mode: 'required', trustedRootCertificates: roots }, STAGING)!
+    const signing = createResponseSigningController(
+      { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: roots },
+      STAGING
+    )!
     const request = (await signing.prepare(
       'https://example.test/assign',
       { 'content-type': 'application/json', 'dd-client-token': 'test' },
@@ -1716,7 +1755,7 @@ describe('Date-valued signing contexts', () => {
           ...defaultOptions,
           env: 'production',
           context: input,
-          experimentalResponseSigning: { mode, trustedRootCertificates: roots },
+          experimentalResponseSigning: { mode, protocolVersion: 1 as const, trustedRootCertificates: roots },
         })
       }
       const init = (global.fetch as jest.Mock).mock.calls[0][1] as RequestInit
@@ -1747,7 +1786,7 @@ describe('Date-valued signing contexts', () => {
         ...defaultOptions,
         env: 'production',
         context: input,
-        experimentalResponseSigning: { mode, trustedRootCertificates: roots },
+        experimentalResponseSigning: { mode, protocolVersion: 1 as const, trustedRootCertificates: roots },
       })
       await started
       input.joined.setTime(10000)
@@ -1961,7 +2000,7 @@ describe('response signing with assignment authorization', () => {
         ...defaultOptions,
         env: 'production',
         context: tokenContext,
-        experimentalResponseSigning: { mode: 'required', trustedRootCertificates: roots },
+        experimentalResponseSigning: { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: roots },
       })
       expect(config.precomputed?.context).not.toHaveProperty('dd_assignment_token')
     }
@@ -2002,7 +2041,7 @@ describe('response signing with assignment authorization', () => {
         ...defaultOptions,
         env: 'production',
         context: { ...context, dd_assignment_token: token },
-        experimentalResponseSigning: { mode: 'observe', trustedRootCertificates: roots },
+        experimentalResponseSigning: { mode: 'observe', protocolVersion: 1 as const, trustedRootCertificates: roots },
       })
     ).rejects.toThrow('Assignment response is not valid JSON')
   })

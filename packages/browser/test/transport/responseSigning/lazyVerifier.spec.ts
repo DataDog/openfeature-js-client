@@ -74,7 +74,7 @@ test.each([
 })
 
 test.each([
-  ['an empty trustedRootCertificates', { trustedRootCertificates: [] }, {}],
+  ['an empty trustedRootCertificates', { protocolVersion: 1 as const, trustedRootCertificates: [] }, {}],
   ['a cross-origin flaggingProxy', {}, { flaggingProxy: 'https://flags-proxy.example' }],
 ] as const)(
   'observe mode with %s sends ordinary requests and does not load the verifier chunk',
@@ -96,7 +96,10 @@ test.each([
 
 test.each(['observe', 'required'] as const)('mode %s on staging loads the verifier chunk once', async (mode) => {
   const { controller, loads } = isolatedController()
-  const signing = controller.createResponseSigningController({ mode, trustedRootCertificates: [ROOT_A] }, STAGING)!
+  const signing = controller.createResponseSigningController(
+    { mode, protocolVersion: 1 as const, trustedRootCertificates: [ROOT_A] },
+    STAGING
+  )!
   await expect(signing.prepare(URL, HEADERS, '{}')).resolves.toBeDefined()
   await expect(signing.prepare(URL, HEADERS, '{}')).resolves.toBeDefined()
   expect(loads()).toBe(1)
@@ -105,7 +108,7 @@ test.each(['observe', 'required'] as const)('mode %s on staging loads the verifi
 test('required mode fails closed with verifier-unavailable when the verifier chunk does not load', async () => {
   const { controller, protocol } = isolatedController({ failChunk: true })
   const signing = controller.createResponseSigningController(
-    { mode: 'required', trustedRootCertificates: [ROOT_A] },
+    { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: [ROOT_A] },
     STAGING
   )!
   const error = await signing.prepare(URL, HEADERS, '{}').catch((thrown: unknown) => thrown)
@@ -135,7 +138,7 @@ test('a required provider emits one ERROR event and reports verifier-unavailable
       applicationId: 'app-a',
       enableFlagEvaluationTracking: false,
       enableRumFeatureFlagTracking: false,
-      experimentalResponseSigning: { mode: 'required', trustedRootCertificates: [ROOT_A] },
+      experimentalResponseSigning: { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: [ROOT_A] },
     })
     subject.events.addHandler(ProviderEvents.Error, providerErrors)
     await expect(OpenFeature.setProviderAndWait(domain, subject, { targetingKey: 'user-123' })).rejects.toThrow(
@@ -170,7 +173,7 @@ test('observe mode sends the request without signing when the verifier chunk doe
   const core: typeof import('@datadog/browser-core') = require('@datadog/browser-core')
   const warn = jest.spyOn(core.display, 'warn').mockImplementation(() => undefined)
   const signing = controller.createResponseSigningController(
-    { mode: 'observe', trustedRootCertificates: [ROOT_A] },
+    { mode: 'observe', protocolVersion: 1 as const, trustedRootCertificates: [ROOT_A] },
     STAGING
   )!
   await expect(signing.prepare(URL, HEADERS, '{}')).resolves.toBeUndefined()
@@ -192,7 +195,10 @@ describe('a stalled verifier chunk', () => {
       const { controller } = isolatedController({ stallChunk: true })
       const core: typeof import('@datadog/browser-core') = require('@datadog/browser-core')
       jest.spyOn(core.display, 'warn').mockImplementation(() => undefined)
-      const signing = controller.createResponseSigningController({ mode, trustedRootCertificates: [ROOT_A] }, STAGING)!
+      const signing = controller.createResponseSigningController(
+        { mode, protocolVersion: 1 as const, trustedRootCertificates: [ROOT_A] },
+        STAGING
+      )!
       let settled = false
       const result = signing.prepare(URL, HEADERS, '{}').then(
         (value) => ({ value }),
@@ -217,7 +223,10 @@ describe('a stalled verifier chunk', () => {
       const { controller } = isolatedController({ stallChunk: true })
       const core: typeof import('@datadog/browser-core') = require('@datadog/browser-core')
       const warn = jest.spyOn(core.display, 'warn').mockImplementation(() => undefined)
-      const signing = controller.createResponseSigningController({ mode, trustedRootCertificates: [ROOT_A] }, STAGING)!
+      const signing = controller.createResponseSigningController(
+        { mode, protocolVersion: 1 as const, trustedRootCertificates: [ROOT_A] },
+        STAGING
+      )!
       const abort = new AbortController()
       const result = signing.prepare(URL, HEADERS, '{}', undefined, abort.signal).then(
         (value) => ({ value }),
@@ -235,7 +244,7 @@ describe('a stalled verifier chunk', () => {
 test('a failed verifier chunk load is tried again on the next request', async () => {
   const { controller, loads } = isolatedController({ failChunk: true })
   const signing = controller.createResponseSigningController(
-    { mode: 'required', trustedRootCertificates: [ROOT_A] },
+    { mode: 'required', protocolVersion: 1 as const, trustedRootCertificates: [ROOT_A] },
     STAGING
   )!
   await expect(signing.prepare(URL, HEADERS, '{}')).rejects.toThrow(controller.VERIFIER_UNAVAILABLE_MESSAGE)
