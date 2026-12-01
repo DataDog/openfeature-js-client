@@ -81,6 +81,8 @@ const ALLOWED_RESPONSE_COMPONENTS = new Set([
   FLAG_SELECTION_IGNORED_HEADER,
 ])
 /** Rule 4: the response headers that the SDK acts on, only when the signature covers them. */
+/** Rule 6: the only signature parameters. */
+const SIGNATURE_PARAMETERS = ['created', 'expires', 'nonce', 'keyid', 'alg', 'tag']
 const ACT_ON_HEADERS = [FLAG_SELECTION_IGNORED_HEADER, MINIMUM_LEAF_NOT_BEFORE_HEADER]
 
 interface Component {
@@ -126,6 +128,7 @@ const RULES = {
   'component-duplicate': 'invalid-proof',
   'required-component-missing': 'invalid-proof',
   'request-header-not-covered': 'invalid-proof',
+  'parameter-unknown': 'invalid-proof',
   'parameter-alg': 'invalid-proof',
   'parameter-tag': 'invalid-proof',
   'parameter-nonce': 'invalid-proof',
@@ -401,7 +404,11 @@ export async function verifyResponseV2(
     if (requestValues(lines, name).length) check(coveredKeys.includes(`${name};req`), 'request-header-not-covered')
   }
 
-  // Step 5: rule 6.
+  // Step 5: rule 6. Only the six named parameters are allowed.
+  check(
+    input.params.every(([key]) => SIGNATURE_PARAMETERS.includes(key)),
+    'parameter-unknown'
+  )
   check(stringParameter(input, 'alg', 'parameter-alg') === V2_ALG, 'parameter-alg')
   check(stringParameter(input, 'tag', 'parameter-tag') === V2_TAG, 'parameter-tag')
   check(stringParameter(input, 'nonce', 'parameter-nonce') === nonce, 'parameter-nonce')

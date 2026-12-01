@@ -131,16 +131,19 @@ describe('accepted responses', () => {
       if (url.includes('dd_env')) expect(response.base).toContain('"@query";req: ?dd_env=prod&a=%20b')
     }
   })
-  test('an unknown signature parameter is allowed, and the base includes it', async () => {
-    const created = FIXTURE_NOW
+  test('rule 6: an unknown signature parameter is parameter-unknown', async () => {
     const keyid = createHash('sha256').update(Buffer.from(credential.leafBase64, 'base64')).digest('hex')
-    const params = `;created=${created};expires=${created + 300};nonce="${NONCE}";keyid="${keyid}";alg="ecdsa-p256-sha256";tag="${TAG}";x=1.50;y=tok;z=?0`
-    // The SDK serializes 1.50 as 1.5 again, so the signer signs the canonical form and sends the other form.
+    for (const extra of [';x=1.5', ';y=tok', ';z=?0', ';zz=1']) {
+      const params = `;created=${FIXTURE_NOW};expires=${FIXTURE_NOW + 300};nonce="${NONCE}";keyid="${keyid}";alg="ecdsa-p256-sha256";tag="${TAG}"${extra}`
+      await rejectsResponse({ params }, 'parameter-unknown')
+    }
+  })
+  test('rule 6: ;req=?1 is the same value as ;req, and the base serializes it as ;req', async () => {
     const { request, response } = signed({
-      params: params.replace('x=1.50', 'x=1.5'),
-      signatureInput: (value) => value.replace('x=1.5', 'x=1.50'),
+      signatureInput: (value) => value.replace('"@method";req', '"@method";req=?1'),
     })
     await expect(verify(request, response)).resolves.toBeDefined()
+    expect(response.base).toContain('"@method";req: POST')
   })
   test('RFC 8941 whitespace in Signature-Input does not change the base', async () => {
     const { request, response } = signed({
