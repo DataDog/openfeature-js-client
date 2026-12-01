@@ -30,7 +30,7 @@ import { verifyChain } from './verification'
 
 /**
  * Response signing: the FFE profile of RFC 9421 HTTP Message Signatures (ffe-system-test-data
- * `response-signing/v1s/PROFILE.md`). This is response signing v1. The chain and time rules are
+ * `response-signing/v1/PROFILE.md`). This is response signing v1. The chain and time rules are
  * in `verification.ts`. This module is part of the verifier chunk.
  */
 export const SIGNATURE_LABEL = 'ffe'

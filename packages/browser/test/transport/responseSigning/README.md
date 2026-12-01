@@ -18,7 +18,7 @@ them adds no runtime network requests, certificate fetches or trust anchors.
 ## Test signer and tests
 
 `rfc9421Fixtures.ts` is an independent test signer. It is written from
-`response-signing/v1s/PROFILE.md` and RFC 9421 only, and does not call the SDK.
+`response-signing/v1/PROFILE.md` and RFC 9421 only, and does not call the SDK.
 It builds the request field lines, the signature base and a raw `r || s`
 signature with the chain credentials above. Its signatures are low-s.
 `flipS` gives the high-s encoding of the same signature.
@@ -34,9 +34,9 @@ signature with the chain credentials above. Its signatures are low-s.
 - `providerRfc9421.spec.ts` tests the request headers, the debug rule codes and
   the edge `x-datadog-feature-flags-signing-skipped` header through the provider.
 - `rfc9421Conformance.spec.ts` runs every response case of
-  `response-signing/v1s/corpus.json` of the `ffe-response-signing-data` git
+  `response-signing/v1/corpus.json` of the `ffe-response-signing-data` git
   submodule (`ffe-system-test-data`), and pins the SHA-256 of
-  `v1s/manifest.json`. To refresh, move the submodule to a new commit and update
+  `v1/manifest.json`. To refresh, move the submodule to a new commit and update
   the manifest hash in the same change.
   The response headers go through `Headers.append`, so repeated field lines
   arrive joined with `, `, as in a browser. For an accepted case, the test

@@ -1,6 +1,6 @@
 /** @jest-environment node */
 /**
- * The shared response signing corpus (`response-signing/v1s/corpus.json` of the ffe-response-signing-data
+ * The shared response signing corpus (`response-signing/v1/corpus.json` of the ffe-response-signing-data
  * submodule). Each response case runs through verifyResponse with the browser's view of the headers: repeated field
  * lines arrive joined with ", ", as `fetch` gives them. The test skips `signing_cases`, because they apply only to
  * signers.
@@ -13,9 +13,9 @@ import { setBuildFloorForTests } from '../../../src/transport/responseSigning/ex
 import { BUILD_FLOOR, ResponseVerificationError } from '../../../src/transport/responseSigning/protocol'
 import { verifyResponse } from '../../../src/transport/responseSigning/rfc9421'
 
-const directory = join(__dirname, '../../ffe-response-signing-data/response-signing/v1s')
+const directory = join(__dirname, '../../ffe-response-signing-data/response-signing/v1')
 /** Update with the submodule commit, after a review of the corpus changes. */
-const MANIFEST_SHA256 = 'efbebf32f8bf58a041d90d7b3a755a66aa55b5b25b59bb65f589d1b0f81b49d3'
+const MANIFEST_SHA256 = '822788e2df05036b21da6210223de64b4b2834cfba1af01ef82f62a588890a28'
 
 interface Case {
   id: string

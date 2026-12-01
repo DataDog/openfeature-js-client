@@ -224,7 +224,7 @@ Proxies must support the signing request headers and expose the proof headers in
 #### Protocol: RFC 9421 profile
 
 Response signing v1 is the FFE profile of RFC 9421 HTTP Message Signatures (ffe-system-test-data
-`response-signing/v1s/PROFILE.md`). Its tag is `datadog.feature-flags.precomputed-assignments.v1`. Debug logs call it
+`response-signing/v1/PROFILE.md`). Its tag is `datadog.feature-flags.precomputed-assignments.v1`. Debug logs call it
 `v1`. It replaces the earlier custom transcript prototype, which the SDK no longer sends or accepts. This protocol
 number is independent of X.509 v3 certificate encoding.
 
