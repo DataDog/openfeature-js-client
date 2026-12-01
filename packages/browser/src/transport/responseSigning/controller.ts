@@ -262,7 +262,7 @@ export function createResponseSigningController(
     /** Hash the full immutable provider scope only when cache is used; never expose tokens in storage keys. */
     cacheNamespace(): Promise<string | undefined> {
       namespace ??= sha256(utf8(serializedScope)).then(
-        (digest) => `response-signing-v1s-${hex(digest)}`,
+        (digest) => `response-signing-v1-${hex(digest)}`,
         () => {
           debug.event('cache.namespace_unavailable', () => ({
             reason: 'signing_digest_failed',
@@ -307,7 +307,7 @@ export function createResponseSigningController(
       }
       try {
         const request = await loaded.signedRequest(url, headers, body)
-        logger.event('signing.prepared', () => ({ mode, noncePresent: true, protocol: 'v1s' }))
+        logger.event('signing.prepared', () => ({ mode, noncePresent: true, protocol: 'v1' }))
         return request
       } catch (error) {
         return failure(error, logger, 'request_preparation')

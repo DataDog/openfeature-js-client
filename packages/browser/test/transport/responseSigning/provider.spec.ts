@@ -1297,7 +1297,7 @@ test('signing persistence is isolated from the transcript prototype cache namesp
     STAGING
   )!
   const namespace = await signing.cacheNamespace()
-  expect(namespace).toMatch(/^response-signing-v1s-[0-9a-f]{64}$/)
+  expect(namespace).toMatch(/^response-signing-v1-[0-9a-f]{64}$/)
   const prototypeScope = JSON.stringify({ version: 1, mode: 'observe', roots, scope: STAGING })
   const prototypeHash = Buffer.from(await webcrypto.subtle.digest('SHA-256', Buffer.from(prototypeScope))).toString(
     'hex'

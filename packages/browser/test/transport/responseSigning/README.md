@@ -1,6 +1,6 @@
 # Response signing fixtures
 
-Response signing v1 (internal name `v1s`) is the FFE profile of RFC 9421 HTTP
+Response signing v1 is the FFE profile of RFC 9421 HTTP
 Message Signatures. The earlier custom transcript prototype is removed. The SDK
 does not send its request headers and does not accept its proof headers. X.509 v3
 certificate encoding is unchanged.
