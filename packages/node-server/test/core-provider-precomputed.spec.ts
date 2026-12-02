@@ -233,6 +233,25 @@ describe('DatadogCoreProvider precomputed configuration', () => {
     }
   )
 
+  it.each([
+    ['a Date targeting key', { ...context, targetingKey: new Date(0) }],
+    ['an infinite number', { ...context, score: Number.POSITIVE_INFINITY }],
+    ['a nested NaN', { ...context, profile: { scores: [Number.NaN] } }],
+  ])('rejects a stored context with %s without replacing the active snapshot', async (_name, storedContext) => {
+    const invalid = precomputed()
+    invalid.precomputed!.context = storedContext as unknown as EvaluationContext
+    expect(() => new DatadogCoreProvider(invalid)).toThrow(TypeError)
+    const provider = new DatadogCoreProvider(precomputed())
+    const client = clientFor(provider)
+    const changed = jest.fn()
+    client.addHandler(ProviderEvents.ConfigurationChanged, changed)
+
+    expect(() => provider.setConfiguration(invalid)).toThrow(TypeError)
+    expect(changed).not.toHaveBeenCalled()
+    expect(provider.getConfiguration().precomputed!.context).toEqual(context)
+    await expect(client.getBooleanValue('test-flag', false, context)).resolves.toBe(true)
+  })
+
   it.each([false, true])('reads all value types with encoded keys=%s and detaches object values', async (encoded) => {
     const configuration = precomputed()
     const flags = configuration.precomputed!.response.data.attributes.flags
