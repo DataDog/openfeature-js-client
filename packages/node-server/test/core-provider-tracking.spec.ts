@@ -462,6 +462,76 @@ describe('DatadogCoreProvider optional tracking', () => {
     expect(sink.publish).toHaveBeenCalledTimes(2)
   })
 
+  it.each(['unchanged', 'missing'])(
+    'keeps value-only rules changes deduplicated when the timestamp is %s',
+    async (timestamp) => {
+      const configuration = rules()
+      if (timestamp === 'missing') delete configuration.rules!.response.createdAt
+      const sink = channel()
+      const provider = new DatadogCoreProvider(configuration, { exposureChannel: sink })
+      const client = clientFor(provider)
+      const first = await client.getBooleanDetails('test-flag', false, context)
+      expect(first).toMatchObject({ value: true, variant: 'on', flagMetadata: { __dd_exposure_cache_hit: false } })
+
+      const next = structuredClone(configuration)
+      next.rules!.response.flags['test-flag'].variations[0].value = { case: 'booleanValue', value: false }
+      provider.setConfiguration(next)
+
+      await expect(client.getBooleanDetails('test-flag', true, context)).resolves.toMatchObject({
+        value: false,
+        variant: 'on',
+        flagMetadata: { __dd_exposure_cache_hit: true },
+      })
+      expect(provider.getConfiguration().rules!.response.createdAt).toEqual(configuration.rules!.response.createdAt)
+      expect(sink.publish).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it.each(
+    ['unchanged', 'missing'].flatMap((timestamp) =>
+      ['allocation', 'variant', 'serial ID'].map((changed) => ({ timestamp, changed }))
+    )
+  )('tracks a changed $changed when the timestamp is $timestamp', async ({ timestamp, changed }) => {
+    const configuration = rules()
+    if (timestamp === 'missing') delete configuration.rules!.response.createdAt
+    const sink = channel()
+    const provider = new DatadogCoreProvider(configuration, { exposureChannel: sink })
+    const client = clientFor(provider)
+    await client.getBooleanValue('test-flag', false, context)
+    const first = sink.publish.mock.calls[0][0] as ExposureEvent
+
+    const next = structuredClone(configuration)
+    const response = next.rules!.response
+    const flag = response.flags['test-flag']
+    const expected = structuredClone({
+      flag: first.flag,
+      allocation: first.allocation,
+      variant: first.variant,
+      serial_id: first.serial_id,
+      subject: first.subject,
+    })
+    if (changed === 'allocation') {
+      flag.allocations[0].key = 'replacement-allocation'
+      expected.allocation.key = 'replacement-allocation'
+    } else if (changed === 'variant') {
+      flag.variations[0].keyStringIndex = response.strings.push('replacement-variant') - 1
+      expected.variant.key = 'replacement-variant'
+    } else {
+      flag.allocations[0].splits[0].serialId = (first.serial_id ?? 0) + 1
+      expected.serial_id = flag.allocations[0].splits[0].serialId
+    }
+    provider.setConfiguration(next)
+
+    await expect(client.getBooleanDetails('test-flag', false, context)).resolves.toMatchObject({
+      value: true,
+      flagMetadata: { __dd_exposure_cache_hit: false },
+    })
+    expect(sink.publish).toHaveBeenCalledTimes(2)
+    expect(sink.publish.mock.calls[1][0]).toMatchObject(expected)
+    await client.getBooleanValue('test-flag', false, context)
+    expect(sink.publish).toHaveBeenCalledTimes(2)
+  })
+
   it('respects experimentation opt-out without suppressing evaluation hooks', async () => {
     const sink = channel()
     const client = clientFor(

@@ -52,6 +52,8 @@ Tracking is off by default. Internal tracer integrations can use `createExposure
 
 Both Node providers exclude `dd_assignment_token` from exposure attributes and exposure deduplication. Targeting in `DatadogNodeServerProvider` is unchanged.
 
+Deduplication resets when the configuration kind or its `createdAt` changes; rules without `createdAt` share one generation. Within a generation, value-only changes remain deduplicated, while changes to allocation key, variant key, or split serial ID are new exposures.
+
 ## Standalone Configuration Helpers
 
 Requires Node.js 18 or newer. Fetch and parse rules without initializing a tracer or provider.
