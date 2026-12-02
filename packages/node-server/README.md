@@ -50,6 +50,8 @@ Helper-generated snapshots require the same evaluation context; a mismatch retur
 
 Tracking is off by default. Internal tracer integrations can use `createExposureTracking({ collectDependencyEvaluations: true })` and spread its `providerOptions` into the provider options without replacing the cache or sidecar. Attach `createHook(sink)` with `provider.hooks.push()` or, for a single client, `client.addHooks()`. Do not use global `OpenFeature.addHooks()`: the hook would also receive unrelated providers' evaluations. Dependency evaluation collection defaults to false and requires rules; precomputed snapshots track only the requested root flag. Alternatively, `exposureChannel` installs a hook; do not register the same sink twice. Shared tracking state shares deduplication and configuration-generation resets. Supplied caches must invalidate their lookup state synchronously when cleared; deferred persistence must preserve later admissions. The integration owns telemetry opt-out, delivery, writer cleanup, and clearing supplied caches; provider shutdown clears only its own cache.
 
+Both Node providers exclude `dd_assignment_token` from exposure attributes and exposure deduplication. Targeting in `DatadogNodeServerProvider` is unchanged.
+
 ## Standalone Configuration Helpers
 
 Requires Node.js 18 or newer. Fetch and parse rules without initializing a tracer or provider.
@@ -84,7 +86,7 @@ provider.setConfiguration(configurationFromString(wire))
 await OpenFeature.setProviderAndWait(provider, context)
 ```
 
-The returned `FlagsConfiguration` is **not** the legacy UFC JSON accepted by `DatadogNodeServerProvider.setConfiguration()`. The existing Node provider is unchanged, and importing it from the root entrypoint does not load the protobuf decoder.
+The returned `FlagsConfiguration` is **not** the legacy UFC JSON accepted by `DatadogNodeServerProvider.setConfiguration()`. Importing that provider from the root entrypoint does not load the protobuf decoder.
 
 ### Precomputed Fetching
 
