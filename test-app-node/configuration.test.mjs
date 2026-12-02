@@ -18,12 +18,8 @@ import {
 
 const require = createRequire(import.meta.url)
 const cjs = require('@datadog/openfeature-node-server/rules-based')
-let OpenFeature
-try {
-  ;({ OpenFeature } = require('@openfeature/server-sdk'))
-} catch (error) {
-  if (error.code !== 'MODULE_NOT_FOUND') throw error
-}
+const { loadOpenFeature } = require('./openfeature.cjs')
+const OpenFeature = loadOpenFeature(require)
 
 for (const mode of ['require', 'import']) {
   test(`${mode}: root entrypoint does not load protobuf; rules-based entrypoint opts in`, () => {
@@ -130,7 +126,7 @@ for (const [format, registration] of [
     `installed OpenFeature supports synchronous core registration and ${registration} exposures with ${format}`,
     { skip: !OpenFeature },
     async () => {
-      const fixture = require('../packages/browser/test/data/rules-v1-wire.json')
+      const fixture = require('./fixtures/rules-v1-wire.json')
       const rules = configurationFromString(JSON.stringify(fixture))
       const context = { targetingKey: 'subject', country: 'US' }
       const sink = channel('test:offline-core:exposures')
@@ -192,7 +188,7 @@ for (const [format, registration] of [
 }
 
 test('packed helpers fetch server rules and precompute a snapshot for the Node provider', async () => {
-  const fixture = require('../packages/browser/test/data/rules-v1-wire.json')
+  const fixture = require('./fixtures/rules-v1-wire.json')
   let requests = 0
   const rules = await fetchRulesConfiguration({
     distributionChannel: 'server',
