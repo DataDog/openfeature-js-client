@@ -34,13 +34,16 @@ provider.setConfiguration(next)
 
 Unlike the browser provider, Node requires a valid configuration at construction, throws `TypeError` for invalid replacements, and returns a full detached copy from `getConfiguration()`. Construction, `setConfiguration()`, and `getConfiguration()` synchronously copy the configuration and can block the event loop for large snapshots; keep them outside the per-request evaluation path. Failed fetches or invalid replacements leave the active configuration and provider status unchanged; handle refresh errors in the calling application. Mixed configurations retain only their rules. Applications own refresh timing and ordering; snapshots do not expire automatically. Evaluation errors use the caller's default.
 
-To use a [locally precomputed snapshot](#local-precomputation) instead:
+For a provider dedicated to one subject, such as a single-subject worker, use a [locally precomputed snapshot](#local-precomputation):
 
 ```javascript
 import { precomputeConfiguration } from '@datadog/openfeature-node-server/rules-based'
 
 const context = { targetingKey: 'user-123' }
-provider.setConfiguration(precomputeConfiguration(configuration, context))
+const subjectProvider = new DatadogCoreProvider(precomputeConfiguration(configuration, context))
+OpenFeature.setProvider('single-subject', subjectProvider)
+const subjectClient = OpenFeature.getClient('single-subject')
+const subjectEnabled = await subjectClient.getBooleanValue('checkout-enabled', false, context)
 ```
 
 Helper-generated snapshots require the same evaluation context; a mismatch returns the caller's default with `INVALID_CONTEXT`. External snapshots without a stored context apply to every request, so retain the context for subject-specific assignments. Use rules for a shared provider serving multiple users, not per-user snapshot swaps. Keep server-distributed rules and their precomputed results on the server.
