@@ -97,7 +97,9 @@ export function evaluate<T extends FlagValueType>(
       flagMetadata: createEvaluationMetadata(timeStampNow(), false),
       ...(error.errorMessage === undefined ? {} : { errorMessage: error.errorMessage }),
     },
-    precomputedEnvironmentIdentity(flagsConfiguration?.precomputed?.response)
+    // Selection can fail before either evaluator runs; keep the loaded configuration's identity.
+    precomputedEnvironmentIdentity(flagsConfiguration?.precomputed?.response) ??
+      rulesEnvironmentIdentity(flagsConfiguration?.rules?.response)
   )
 }
 

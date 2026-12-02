@@ -4,7 +4,7 @@ import * as preparedActivation from '../configuration/prepared-activation'
 import { prepareJsonFlagActivations, prepareUniversalFlagConfiguration } from '../configuration/prepared-activation'
 import { prepareRulesResponse } from '../configuration/prepared-rules-response'
 import { decodeFlagsConfiguration, encodeFlagsConfiguration } from '../configuration/ufc-protobuf'
-import { evaluateRulesBasedConfiguration } from './evaluation'
+import { evaluate, evaluateRulesBasedConfiguration } from './evaluation'
 import * as optOut from './experimentation-opt-out'
 import {
   acknowledgesExperimentationOptOut,
@@ -127,6 +127,37 @@ it('carries JSON rules environment identity in evaluation metadata', () => {
     __dd_environment_name: 'test',
   })
 })
+
+it.each(['immediate', 'future_experiments_only'] as const)(
+  'carries rules environment identity on a malformed %s opt-out default',
+  (optOutMode) => {
+    const response = prepareRulesResponse(
+      fromJson(FlagsConfigurationSchema, {
+        environmentId: '11111111-1111-4111-8111-111111111111',
+        environmentName: 'test',
+      })
+    )
+
+    expect(
+      evaluate(
+        { rules: { response } },
+        'boolean',
+        'flag',
+        false,
+        { targetingKey: 'subject', dd_experimentation_opt_out_at: 'yesterday' },
+        logger,
+        optOutMode
+      )
+    ).toMatchObject({
+      value: false,
+      errorCode: 'INVALID_CONTEXT',
+      flagMetadata: {
+        __dd_environment_id: '11111111-1111-4111-8111-111111111111',
+        __dd_environment_name: 'test',
+      },
+    })
+  }
+)
 
 describe.each(['disabled', 'immediate', 'future_experiments_only'] as const)(
   'invalid activation in %s mode',
