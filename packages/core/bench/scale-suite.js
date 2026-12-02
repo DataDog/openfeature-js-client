@@ -4,9 +4,10 @@
 //   node --expose-gc packages/core/bench/scale-suite.js packages/core/cjs \
 //     packages/core/test/ffe-system-test-data/evaluation-suites/scale one-of.json one-of-many.json [--ms=2000] [--rounds=5]
 //
-// Every case is checked against its expected value and reason before it is timed.
+// Every case is checked against its expected result before it is timed (scale-suite-cases.js).
 const fs = require('node:fs')
 const path = require('node:path')
+const { checkScaleResult, readScaleCases } = require('./scale-suite-cases')
 
 const args = process.argv.slice(2)
 const options = Object.fromEntries(args.filter((arg) => arg.startsWith('--')).map((arg) => arg.slice(2).split('=')))
@@ -15,7 +16,6 @@ const core = require(path.resolve(coreDirectory, 'index.js'))
 const measureMs = Number(options.ms ?? 2000)
 const rounds = Number(options.rounds ?? 5)
 const logger = { debug() {}, info() {}, warn() {}, error() {} }
-const flagValueType = { BOOLEAN: 'boolean', STRING: 'string', INTEGER: 'number', NUMERIC: 'number', JSON: 'object' }
 
 function collectGarbage() {
   if (!global.gc) throw new Error('Run with --expose-gc')
@@ -51,11 +51,7 @@ console.log(
 )
 
 for (const caseFile of caseFiles) {
-  const cases = JSON.parse(fs.readFileSync(path.join(suiteDirectory, 'cases', caseFile), 'utf8')).map((testCase) => ({
-    ...testCase,
-    type: flagValueType[testCase.variationType],
-    context: { targetingKey: testCase.targetingKey, ...testCase.attributes },
-  }))
+  const cases = readScaleCases(suiteDirectory, caseFile)
   const evaluate = (testCase) =>
     core.evaluateRulesBasedConfiguration(
       configuration,
@@ -65,15 +61,7 @@ for (const caseFile of caseFiles) {
       testCase.context,
       logger
     )
-  for (const testCase of cases) {
-    const result = evaluate(testCase)
-    if (
-      JSON.stringify(result.value) !== JSON.stringify(testCase.result.value) ||
-      result.reason !== testCase.result.reason
-    ) {
-      throw new Error(`${caseFile} ${testCase.flag}: got ${JSON.stringify([result.value, result.reason])}`)
-    }
-  }
+  for (const testCase of cases) checkScaleResult(caseFile, testCase, evaluate(testCase))
   const nsPerEvaluation = []
   for (let round = 0; round <= rounds; round++) {
     let evaluations = 0
