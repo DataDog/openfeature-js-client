@@ -68,6 +68,16 @@ header, so Usage Attribution can split Feature Flags usage by `application.name`
 entry with that name, in any letter case, replaces the SDK value. With `overwriteRequestHeaders: true`, the header is
 not sent.
 
+When `service` is set, both requests also send it in the `dd-service` header, so Usage Attribution can split usage
+by `service`. The value is sent as `fetch` sends it: as configured, without leading or trailing spaces. Datadog
+decides which values it keeps, and normalizes them like other tags: `Checkout-API` is shown as `checkout-api`. If
+`fetch` rejects the value (for example one with a line break or with `支付`), no header is sent, and the request still
+goes out. There is no default service: without `service`, no header is sent. Apps that use Datadog RUM should pass
+the same `service` to the flags provider, so usage splits the same way. A `customHeaders` entry for `dd-service`, in any letter case, replaces the SDK value.
+Requests through `flaggingProxy` do not send `dd-service` by default. Proxy owners can opt in
+through `customHeaders`. The proxy must forward the header and, for cross-origin requests, allow it in its CORS
+response before enabling it.
+
 ### Evaluation telemetry privacy
 
 Flag-evaluation telemetry uses the `observeFullEvaluationData` setting from the configuration used
@@ -109,96 +119,6 @@ timeout of `0` disables the timer. Valid timeout values end at `2_147_483_647`. 
 backoff is added; responses that request a longer delay are not retried. It does not retry HTTP 429. Browsers report
 network, CORS, and CSP failures as `TypeError`, so the wrapper cannot separate those causes. For timeout only, pass
 `withTimeout(globalThis.fetch, 5_000)` directly as `flagConfigurationFetch`.
-
-### Response signing
-
-Signing-enabled requests set `X-stream: false` because whole-body proofs require buffered delivery.
-Both observe and required modes apply this override. Signing-off requests keep their ordinary transport selection.
-Custom proxies must forward this header and permit it in CORS preflights.
-
-Response signing is opt-in and defaults to `off`. Use `observe` to attempt verification while accepting ordinary valid
-assignments, or `required` to admit only verified responses. Existing authentication,
-HTTP errors, JSON validation, and experimentation opt-out checks still apply.
-
-```typescript
-const provider = new DatadogProvider({
-  clientToken: '<client-token>',
-  env: 'production',
-  responseSigning: {
-    mode: 'observe',
-    trustedRootCertificates: [locallyProvisionedPublicRootDerBase64],
-  },
-})
-```
-
-`DatadogProvider.responseSigningVersion === 1` identifies support at runtime.
-`trustedRootCertificates` accepts at most four standard padded base64 DER public
-root certificates fixed at initialization. The SDK bundles **no production root**. Production verification requires an
-approved root, supplied explicitly or through the endpoint trust catalog. Never obtain trust
-anchors from an assignment response. In required mode, `new DatadogProvider(...)` throws immediately
-if no trusted root is available, before any network request.
-Observe mode accepts an otherwise valid response when no anchor is available. It also accepts unsigned or invalidly signed responses without calling
-them verified. Verification error messages contain no token, context, response, or certificate data.
-
-Required-mode verification failures use OpenFeature error code `GENERAL`.
-`PROVIDER_ERROR` events include the failure message, such as `Response signing: missing-proof`.
-When no usable verified configuration remains, evaluation details return the default value,
-reason `ERROR`, error code `GENERAL`, and the verification failure message.
-Observe-mode verification failures do not emit provider errors or change successful evaluation reasons.
-There is no separate verification callback.
-
-For Datadog staging, select `site: 'datad0g.com'` and
-`responseSigning: { mode: 'observe' }`. The resolved assignment endpoint selects
-the bundled **public staging root** automatically. Signing still defaults to off.
-The current catalog recognizes exactly `https://preview.ff-cdn.datad0g.com`.
-A `flaggingProxy` override takes precedence over `site` for both requests and trust;
-unknown origins, HTTP, nonstandard ports and URLs containing credentials receive
-no bundled root. `trustedRootCertificates` explicitly replaces the catalog roots
-(including when empty), for custom proxies and tests. Additional Datadog aliases
-and production site roots must be provisioned before they enter the catalog.
-
-A response carries its leaf and intermediate certificates, so rotating either under
-the unchanged trusted root requires no SDK update or prior rotation history. The
-SDK verifies the chain, exact request and response bytes, nonce, effective client
-token and semantic headers, and the original proof lifetime (at most five minutes).
-Signed requests require HTTPS and reject redirects. A custom fetch implementation
-must preserve the generated URL, body and headers and the exact returned bytes.
-Proxies must support the signing request headers and expose the proof headers in
-CORS. The `response-signing-v1` capability and signature version `1` are added only
-when signing is enabled. Public v1 is the first release format; earlier POC v1/v2
-and draft v3 formats are not supported compatibility targets. This protocol number
-is independent of X.509 v3 certificate encoding.
-
-Verification requires an accurate device clock and uses the browser's `Date.now()`.
-Proofs issued more than 30 seconds ahead of that clock fail verification with `expired-proof`.
-Proofs at or past their expiry time also fail with `expired-proof`; there is no expiry grace period.
-
-Required mode uses only verified memory for the same provider and full evaluation
-context. It does not read bootstrap or persistent configurations, never retries
-unsigned, and returns defaults after proof expiry or restart until a fresh verified
-response arrives. This includes expiry while offline, without another refresh.
-The first evaluation that detects expiry returns the default with reason `ERROR`,
-error code `GENERAL`, and an explicit proof-expiry message. The provider changes
-from `READY` or `STALE` to recoverable `ERROR` and emits one `PROVIDER_ERROR` event
-per expiry episode. Repeated evaluations do not repeat that event. A fresh verified
-response restores `READY` and emits `PROVIDER_READY` after expiry recovery.
-Expiry does not start a refresh. There is no expiry timer;
-an idle provider signals expiry when its next evaluation detects it. An update
-already in progress keeps its reconciliation status until that update completes.
-Observe mode keeps ordinary bootstrap and persistent fallback as **unverified**;
-its persistent namespace binds the complete token, endpoint, environment, app ID,
-headers, mode, selection and nested context. Upgrading into observe causes a
-one-time cache cold start. Context snapshots preserve Date values, including nested
-dates. Signing context keys distinguish dates from strings and objects. The updated
-key encoding also causes a one-time cold start for existing observe-mode caches. An unsigned observation cannot overwrite the separately
-retained verified memory fallback. If WebCrypto is unavailable, observe retains
-ordinary network and in-memory availability but cannot use its scoped persistent
-cache. Required mode fails locally.
-
-Off mode preserves ordinary transport and caching and performs no signing work.
-Signing covers complete buffered JSON responses in the same assignment request;
-it adds no signing-specific fetch or unsigned compatibility retry. It does not add signed streaming
-or change the existing unsigned streaming protocol.
 
 ### Flag selection
 
@@ -282,10 +202,10 @@ Useful events:
 | `evaluation.completed`, `evaluation.trace`, `evaluation.returned` | Value/default origin, variant metadata, local-rule trace and OpenFeature hook result |
 | `exposure.*`, `tracking.policy`, `rum.*`                          | Eligibility, duplicates, opt-outs and handoff to RUM                                 |
 | `evaluation.aggregated`, `batch.*`, `upload.*`                    | Aggregation, admission, flush, intake acceptance, retry and drop                     |
-| `signing.*`, `authorization.*`                                    | Verification/admission, proof expiry, credential rejection and subject isolation     |
+| `authorization.*`                                                 | Credential rejection and subject isolation                                           |
 | `shutdown.*`                                                      | Close/cancellation and retained state                                                |
 
-Signing logs distinguish observe-mode continuation from required rejection and verified-memory fallback. Required signing retains bounded body reading; raw accepted configurations are logged after parsing. A rejected fetch records `httpStatus: null` and a separate synthetic `transportStatus: 0`.
+Raw accepted configurations are logged after parsing. A rejected fetch records `httpStatus: null` and a separate synthetic `transportStatus: 0`.
 
 `intake_accepted` means an HTTP success response; it does not prove downstream processing. `browser_queued` means
 `sendBeacon` accepted the send, without server acknowledgement. Browser network/CORS/CSP/content-blocker failures
@@ -433,7 +353,7 @@ OpenFeature.addHooks(
 ```
 
 - `isExposure()` is true when the evaluation succeeded and selected an allocation that logs exposures, repeats
-  included.
+  included. It is false for every evaluation through a provider created with `recordExposures: false`.
 - `isCacheHit()` is true when this subject was already exposed to the same flag, allocation, variant and serial ID.
 - `shouldSend()` is true for a new or changed exposure: exactly what the SDK sends to Datadog.
 - `getFeatures()` returns the read-only `HOOK` features of the selected split, such as `holdout.key` and
@@ -449,6 +369,57 @@ hit, so `shouldSend()` stays false and Datadog does not log the exposure again.
 Set `trackExposures: false` to stop sending exposure events to Datadog only. The hook still receives every
 evaluation, `shouldSend()` keeps its results, and the cache keeps recording. `enableExposureLogging` is deprecated
 and superseded by `trackExposures`; when both are set, `trackExposures` wins.
+
+#### Evaluate without recording (peeking)
+
+To evaluate a flag now, for example to choose content, and record the exposure later, create a second provider
+with `recordExposures: false` and `trackEvaluations: false`, and register it under its own domain. Both options
+default to `true` and apply only to that provider, on `DatadogProvider` and `DatadogCoreProvider`:
+
+- `recordExposures: false`: the provider's evaluations are not exposures. Nothing is sent to the exposure intake,
+  the exposure cache is neither read nor written, and `ExposureHook` reports `isExposure()`, `isCacheHit()` and
+  `shouldSend()` as false. This is stronger than `trackExposures: false`, which still records exposures without
+  sending them.
+- `trackEvaluations: false`: no flag evaluation events are sent and no RUM feature flag evaluations are added. With
+  `DatadogProvider`, the RUM user still enriches the evaluation context. `DatadogCoreProvider` never reads the RUM
+  user.
+
+Both also apply to shared hooks from `createDatadogExposureLoggingHook`, `createDatadogEvaluationLoggingHook` and
+`createDatadogRumTrackingHook`. They can only turn recording off: they do not re-enable tracking that other options
+turn off. Flag values and assignments are unchanged, and a later evaluation of the same flag through a provider with
+the defaults records the exposure as new.
+
+These options are not aliases of the existing tracking options. `trackEvaluations` is not a successor of
+`enableFlagEvaluationTracking` the way `trackExposures` is of `enableExposureLogging`:
+
+| Option                                | Exposure intake | Exposure cache and `ExposureHook`         | Flag evaluation events          | RUM feature flag evaluations    | RUM user in the context (`DatadogProvider`) |
+| ------------------------------------- | --------------- | ----------------------------------------- | ------------------------------- | ------------------------------- | ------------------------------------------- |
+| `trackExposures: false`               | Off             | Still recorded                            | Unchanged                       | Unchanged                       | Unchanged                                   |
+| `recordExposures: false`              | Off             | Not read or written; `isExposure()` false | Unchanged                       | Unchanged                       | Unchanged                                   |
+| `enableFlagEvaluationTracking: false` | Unchanged       | Unchanged                                 | Off for the provider's own hook | Unchanged                       | Unchanged                                   |
+| `enableRumFeatureFlagTracking: false` | Unchanged       | Unchanged                                 | Unchanged                       | Off for the provider's own hook | Off                                         |
+| `trackEvaluations: false`             | Unchanged       | Unchanged                                 | Off, also through shared hooks  | Off, also through shared hooks  | Unchanged                                   |
+
+```javascript
+const options = { clientToken: 'client-token', applicationId: 'application-id', site: 'datadoghq.com' }
+await OpenFeature.setProviderAndWait(new DatadogProvider(options), context)
+// No context of its own: the peek domain follows the global context.
+await OpenFeature.setProviderAndWait(
+  'peek',
+  new DatadogProvider({ ...options, recordExposures: false, trackEvaluations: false })
+)
+
+const variant = OpenFeature.getClient('peek').getStringValue('checkout-layout', 'control') // nothing recorded
+// Later, when the subject sees the content:
+OpenFeature.getClient().getStringValue('checkout-layout', 'control') // records the exposure
+```
+
+Register the peek domain without a context of its own. `OpenFeature.setContext()` does not update a domain that
+was given its own context, so after a login the peek client would keep evaluating for the previous subject.
+
+Each `DatadogProvider` fetches its assignments separately, so a peek provider doubles the assignment requests. Around a
+configuration publish, the two providers can hold different assignments, and the peeked variant can differ from the
+one recorded later.
 
 Exposures require a Datadog provider registered directly with OpenFeature, or wrapped in `DatadogDevtools`.
 Composed providers such as OpenFeature's `MultiProvider` are not supported: their child hooks finish before the
@@ -841,6 +812,8 @@ await tracking.shutdown()
 The exposure controller accepts the same `trackExposures` option as `DatadogProvider` (default `true`; the deprecated
 `enableExposureLogging` alias behaves identically). With `trackExposures: false` it runs record-only: nothing is
 sent to Datadog, but the shared cache keeps recording so `ExposureHook` verdicts stay correct.
+`recordExposures` is a provider option, not a controller option: pass it to `DatadogCoreProvider`. The controller
+ignores it.
 
 `tracking.initialize()` loads the exposure deduplication cache and starts the included hooks' transports, timers, and subscriptions. Exposure and evaluation hooks do not collect events until initialization completes; creating their controllers does not start those resources. Initialization is a no-op for hooks without a lifecycle, such as RUM tracking.
 

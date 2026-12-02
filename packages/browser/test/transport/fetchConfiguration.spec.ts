@@ -37,7 +37,7 @@ describe('createFlagsConfigurationFetcher', () => {
           return null
         }),
       },
-      json: jest.fn().mockResolvedValue(validPrecomputedResponse),
+      text: jest.fn().mockResolvedValue(JSON.stringify(validPrecomputedResponse)),
     })
     global.fetch = mockFetch
   })
@@ -400,7 +400,7 @@ describe('createFlagsConfigurationFetcher', () => {
             return null
           }),
         },
-        json: jest.fn().mockResolvedValue(validPrecomputedResponse),
+        text: jest.fn().mockResolvedValue(JSON.stringify(validPrecomputedResponse)),
       })
 
       const config = { ...baseConfig, flaggingProxy: 'https://proxy.example.com' }
@@ -424,7 +424,7 @@ describe('createFlagsConfigurationFetcher', () => {
       mockFetch.mockResolvedValue({
         ok: true,
         headers: new Headers(),
-        json: jest.fn().mockResolvedValue(response),
+        text: jest.fn().mockResolvedValue(JSON.stringify(response)),
       })
 
       const result = await fetchPrecomputedConfiguration({
@@ -439,17 +439,19 @@ describe('createFlagsConfigurationFetcher', () => {
       mockFetch.mockResolvedValue({
         ok: true,
         headers: new Headers(),
-        json: jest.fn().mockResolvedValue({
-          data: {
-            attributes: {
-              createdAt: '2026-08-19T00:00:00.000Z',
-              flags: {
-                valid: validFlag,
-                malformed: {},
+        text: jest.fn().mockResolvedValue(
+          JSON.stringify({
+            data: {
+              attributes: {
+                createdAt: '2026-08-19T00:00:00.000Z',
+                flags: {
+                  valid: validFlag,
+                  malformed: {},
+                },
               },
             },
-          },
-        }),
+          })
+        ),
       })
 
       const result = await fetchPrecomputedConfiguration({
@@ -467,7 +469,7 @@ describe('createFlagsConfigurationFetcher', () => {
         return {
           ok: true,
           headers: new Headers(),
-          json: jest.fn().mockResolvedValue(validPrecomputedResponse),
+          text: jest.fn().mockResolvedValue(JSON.stringify(validPrecomputedResponse)),
         }
       })
 
@@ -563,6 +565,91 @@ describe('createFlagsConfigurationFetcher', () => {
 
       expect(new Headers(headers).get('dd-application-id')).toBe('manual-app')
       expect(headers).toMatchObject({ [name]: 'manual-app' })
+    })
+
+    describe('dd-service', () => {
+      const endpoints = ['precomputed', 'rules'] as const
+
+      // serviceHeader.spec.ts checks which values fetch accepts, with the platform Headers.
+      it.each(endpoints)('sends the service on %s requests', (endpoint) => {
+        for (const service of ['checkout', '_svc', 'My-Service', 'web-store.v2:prod/api', 'my service']) {
+          expect(buildConfigurationHeaders({ clientToken: 'test-token', service }, {}, endpoint)).toMatchObject({
+            'dd-service': service,
+          })
+        }
+      })
+
+      it.each(endpoints)('sends no header on %s requests without a service', (endpoint) => {
+        for (const service of [undefined, null, '']) {
+          expect(buildConfigurationHeaders({ clientToken: 'test-token', service }, {}, endpoint)).not.toHaveProperty(
+            'dd-service'
+          )
+        }
+      })
+
+      it.each(endpoints)('sends no header on %s requests with overwriteRequestHeaders', (endpoint) => {
+        expect(
+          buildConfigurationHeaders(
+            { clientToken: 'test-token', service: 'checkout', overwriteRequestHeaders: true },
+            {},
+            endpoint
+          )
+        ).toEqual({})
+      })
+
+      it.each(endpoints)('sends no header through a proxy on %s requests unless configured', (endpoint) => {
+        const proxy = { clientToken: 'test-token', service: 'checkout', flaggingProxy: 'https://proxy.example.com' }
+
+        expect(buildConfigurationHeaders(proxy, {}, endpoint)).not.toHaveProperty('dd-service')
+        expect(
+          buildConfigurationHeaders({ ...proxy, customHeaders: { 'dd-service': 'checkout' } }, {}, endpoint)
+        ).toMatchObject({ 'dd-service': 'checkout' })
+      })
+
+      it.each([
+        ['precomputed', 'DD-Service'],
+        ['precomputed', 'DD-SERVICE'],
+        ['rules', 'Dd-Service'],
+        ['rules', 'dd-Service'],
+      ] as const)('lets a custom %s header named %s replace service', (endpoint, name) => {
+        const headers = buildConfigurationHeaders(
+          { clientToken: 'test-token', service: 'automatic-service', customHeaders: { [name]: 'manual-service' } },
+          {},
+          endpoint
+        )
+
+        expect(new Headers(headers).get('dd-service')).toBe('manual-service')
+        expect(headers).toMatchObject({ [name]: 'manual-service' })
+      })
+
+      it('lets a custom header replace the provider service on precomputed requests', async () => {
+        await createFlagsConfigurationFetcher({
+          ...baseConfig,
+          service: 'automatic-service',
+          customHeaders: { 'DD-Service': 'manual-service' },
+        })(mockContext)
+
+        expect(new Headers(mockFetch.mock.calls[0][1].headers).get('dd-service')).toBe('manual-service')
+      })
+
+      it('sends the provider service on precomputed requests', async () => {
+        await createFlagsConfigurationFetcher({ ...baseConfig, service: 'checkout' })(mockContext)
+
+        expect(mockFetch.mock.calls[0][1].headers).toMatchObject({ 'dd-service': 'checkout' })
+      })
+
+      it('sends the service on standalone rules requests', async () => {
+        const bytes = Uint8Array.from(Buffer.from(rulesWire.rules.response, 'base64'))
+        const customFetch = jest.fn().mockResolvedValue({
+          ok: true,
+          headers: new Headers(),
+          arrayBuffer: async () => bytes.buffer,
+        })
+
+        await fetchRulesConfiguration({ ...baseFetchOptions, service: 'checkout', fetch: customFetch })
+
+        expect(customFetch.mock.calls[0][1].headers).toMatchObject({ 'dd-service': 'checkout' })
+      })
     })
   })
 
@@ -679,7 +766,7 @@ describe('createFlagsConfigurationFetcher', () => {
         mockFetch.mockResolvedValue({
           ok: true,
           headers: new Headers({ 'DD-Flag-Selection-Ignored': 'invalid_tag' }),
-          json: jest.fn().mockResolvedValue(validPrecomputedResponse),
+          text: jest.fn().mockResolvedValue(JSON.stringify(validPrecomputedResponse)),
         })
         const fetcher = createFlagsConfigurationFetcher({ ...baseConfig, flagSelection: { tags: ['beta'] } })
 
@@ -703,7 +790,7 @@ describe('createFlagsConfigurationFetcher', () => {
             ok: true,
             status: 200,
             headers: new Headers(ignoredHeaders),
-            json: jest.fn().mockResolvedValue(validPrecomputedResponse),
+            text: jest.fn().mockResolvedValue(JSON.stringify(validPrecomputedResponse)),
           })
         const fetcher = createFlagsConfigurationFetcher({
           ...baseConfig,
@@ -725,7 +812,7 @@ describe('createFlagsConfigurationFetcher', () => {
         mockFetch.mockResolvedValue({
           ok: true,
           headers,
-          json: jest.fn().mockResolvedValue(validPrecomputedResponse),
+          text: jest.fn().mockResolvedValue(JSON.stringify(validPrecomputedResponse)),
         })
 
         await createFlagsConfigurationFetcher(baseConfig)(mockContext)
@@ -740,7 +827,11 @@ describe('createFlagsConfigurationFetcher', () => {
       it('reports a reflected ignored header as unknown when the context carries an assignment token', async () => {
         const token = 'private.jwt.signature'
         const headers = new Headers({ 'DD-Flag-Selection-Ignored': `DD-Assignment-Token=${token}` })
-        mockFetch.mockResolvedValue({ ok: true, headers, json: async () => validPrecomputedResponse })
+        mockFetch.mockResolvedValue({
+          ok: true,
+          headers,
+          text: async () => JSON.stringify(await validPrecomputedResponse),
+        })
 
         await fetchPrecomputedConfiguration({
           ...baseFetchOptions,
@@ -801,7 +892,11 @@ describe('createFlagsConfigurationFetcher', () => {
       it.each([true, false])('reports an ignored selection only when one was sent: %s', async (selected) => {
         const headers = new Headers({ 'DD-Flag-Selection-Ignored': 'invalid_tag' })
         const getHeader = jest.spyOn(headers, 'get')
-        mockFetch.mockResolvedValue({ ok: true, headers, json: async () => validPrecomputedResponse })
+        mockFetch.mockResolvedValue({
+          ok: true,
+          headers,
+          text: async () => JSON.stringify(await validPrecomputedResponse),
+        })
         const result = await fetchPrecomputedConfiguration({
           ...baseFetchOptions,
           context: mockContext,
@@ -993,7 +1088,12 @@ describe('createFlagsConfigurationFetcher', () => {
       })
 
       const fetchWithSelection = (headers: unknown) => {
-        mockFetch.mockResolvedValue({ ok: true, status: 200, headers, json: async () => validPrecomputedResponse })
+        mockFetch.mockResolvedValue({
+          ok: true,
+          status: 200,
+          headers,
+          text: async () => JSON.stringify(await validPrecomputedResponse),
+        })
         return createFlagsConfigurationFetcher({ ...baseConfig, flagSelection: { tags: ['beta'] } })(mockContext)
       }
 
@@ -1140,7 +1240,12 @@ describe('createFlagsConfigurationFetcher', () => {
         })
 
         it('does not report when the standalone fetch returns a parse error', async () => {
-          mockFetch.mockResolvedValue({ ok: true, status: 200, headers: ignoredHeaders(), json: async () => ({}) })
+          mockFetch.mockResolvedValue({
+            ok: true,
+            status: 200,
+            headers: ignoredHeaders(),
+            text: async () => JSON.stringify({}),
+          })
 
           const result = await fetchPrecomputedConfiguration({
             ...baseFetchOptions,
@@ -1181,7 +1286,12 @@ describe('createFlagsConfigurationFetcher', () => {
           ],
           ['a subject that did not opt out receives an acknowledgement', mockContext, acknowledgedResponse],
         ])('does not report when %s', async (_description, context, body) => {
-          mockFetch.mockResolvedValue({ ok: true, status: 200, headers: ignoredHeaders(), json: async () => body })
+          mockFetch.mockResolvedValue({
+            ok: true,
+            status: 200,
+            headers: ignoredHeaders(),
+            text: async () => JSON.stringify(await body),
+          })
           const fetcher = createFlagsConfigurationFetcher({
             ...baseConfig,
             ...immediateOptOut,
@@ -1260,7 +1370,7 @@ describe('createFlagsConfigurationFetcher', () => {
       const customFetch = jest.fn().mockResolvedValue({
         ok: true,
         headers: { get: jest.fn((name: string) => (name === 'content-type' ? 'application/json' : null)) },
-        json: jest.fn().mockResolvedValue(validPrecomputedResponse),
+        text: jest.fn().mockResolvedValue(JSON.stringify(validPrecomputedResponse)),
       })
       const fetcher = createFlagsConfigurationFetcher({ ...baseConfig, flagConfigurationFetch: customFetch })
 
@@ -1280,7 +1390,7 @@ describe('createFlagsConfigurationFetcher', () => {
       const customFetch = jest.fn().mockResolvedValue({
         ok: true,
         headers: { get: jest.fn((name: string) => (name === 'content-type' ? 'application/json' : null)) },
-        json: jest.fn().mockResolvedValue(validPrecomputedResponse),
+        text: jest.fn().mockResolvedValue(JSON.stringify(validPrecomputedResponse)),
       })
       const fetcher = createFlagsConfigurationFetcher({ ...baseConfig, flagConfigurationFetch: customFetch })
 

@@ -32,6 +32,7 @@ function response(body: unknown = precomputed, status = 200): Response {
     type: 'basic',
     statusText: 'Test response',
     headers: new Headers({ 'content-type': 'application/json' }),
+    text: async () => JSON.stringify(await body),
     json: async () => body,
     clone: () => ({ text: async () => JSON.stringify(body) }),
   } as Response
@@ -162,7 +163,7 @@ describe('browser debug-mode scenarios', () => {
     const failure = new SyntaxError('Unexpected token in JSON')
     fetch.mockResolvedValue({
       ...response(),
-      json: async () => {
+      text: async () => {
         throw failure
       },
     })
@@ -479,6 +480,29 @@ describe('browser debug-mode scenarios', () => {
     expect(value.resolveStringEvaluation('string-flag', 'default', context, logger).value).toBe('red')
   })
 
+  it('reports rejected numeric sources and excludes them from the accepted count', async () => {
+    const partial = JSON.parse(JSON.stringify(precomputed))
+    partial.data.attributes.flags['numeric-flag'].variationValue = '__NUMBER__'
+    const raw = JSON.stringify(partial).replace('"__NUMBER__"', '1e999')
+    fetch.mockResolvedValue({ ...response(), text: async () => raw })
+    const value = provider()
+    await value.initialize(context)
+    const invalidNumericSources = { 'numeric-flag': '1e999' }
+    expect(events('configuration.decoded').slice(-1)[0].details).toMatchObject({
+      acceptedCount: Object.keys(partial.data.attributes.flags).length - 1,
+      rejectedCount: 1,
+      rejectedKeys: ['numeric-flag'],
+      invalidNumericSources,
+    })
+    expect(events('configuration.installed').slice(-1)[0].details.invalidNumericSources).toEqual(invalidNumericSources)
+    expect(value.resolveNumberEvaluation('numeric-flag', -99.5, context, logger)).toMatchObject({
+      value: -99.5,
+      reason: 'ERROR',
+      errorCode: 'TYPE_MISMATCH',
+      errorMessage: 'Precomputed numeric assignment cannot be represented exactly as a JavaScript number',
+    })
+  })
+
   it('correlates superseded responses and preserves the newest context', async () => {
     const first = deferred<Response>()
     const second = deferred<Response>()
@@ -621,8 +645,30 @@ describe('browser debug-mode scenarios', () => {
     await OpenFeature.setProviderAndWait('debug-opt-out', value, { ...context, dd_evaluation_telemetry_opt_out: true })
     OpenFeature.getClient('debug-opt-out').getStringValue('string-flag', 'default')
     expect(events('tracking.policy').some((record) => record.details.allowed === false)).toBe(true)
+    expect(events('tracking.policy').slice(-1)[0].details.reason).toBe('evaluation_telemetry_opt_out')
     expect(events('evaluation.aggregated')).toHaveLength(0)
     expect(events('exposure.decision').slice(-1)[0].details.outcome).toBe('record_only')
+  })
+
+  it('explains per-provider recording options', async () => {
+    const value = provider({
+      recordExposures: false,
+      trackEvaluations: false,
+      trackExposures: true,
+      enableFlagEvaluationTracking: true,
+      enableRumFeatureFlagTracking: true,
+    })
+    await OpenFeature.setProviderAndWait('debug-peek', value, context)
+    OpenFeature.getClient('debug-peek').getStringValue('string-flag', 'default')
+    expect(events('tracking.configured').slice(-1)[0].details).toMatchObject({
+      exposure: false,
+      recordExposures: false,
+      trackEvaluations: false,
+    })
+    expect(events('tracking.policy').slice(-1)[0].details).toMatchObject({
+      allowed: false,
+      reason: 'track_evaluations_disabled',
+    })
   })
 
   it('keeps fresh assignments usable when IndexedDB fails', async () => {
