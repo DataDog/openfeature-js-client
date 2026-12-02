@@ -32,6 +32,12 @@
       "require": "./cjs/rules-based.js",
       "default": "./esm/rules-based.js"
     },
+    "./signing": {
+      "types": "./cjs/signing.d.ts",
+      "import": "./esm/signing.js",
+      "require": "./cjs/signing.js",
+      "default": "./esm/signing.js"
+    },
     "./package.json": "./package.json"
   },
   "sideEffects": false,

@@ -44,13 +44,8 @@ import {
 } from './flagSelection'
 import { serializeRequestBody } from './requestDiagnostics'
 import { cloneSigningContext } from './responseSigning/context'
-import {
-  createResponseSigningController,
-  type ResponseSigningConfiguration,
-  type ResponseSigningController,
-} from './responseSigning/controller'
-
-import { ResponseVerificationError } from './responseSigning/protocol'
+import type { ResponseSigningConfiguration, ResponseSigningController } from './responseSigning/controller'
+import { createResponseSigningController } from './responseSigning/registry'
 
 export { buildConfigurationUrl } from './configurationEndpoint'
 
@@ -326,17 +321,16 @@ async function requestPrecomputedConfiguration(
     signedResponse = signing ? await signing.read(response, signingRequest, debug) : undefined
     responseBody = signedResponse ? signedResponse.json : parsePrecomputedConfigurationJson(await response.text())
   } catch (error) {
+    // Only a signing controller can throw a verification error.
+    const verificationError = !!signing?.isVerificationError(error)
     debug.event('configuration.decode_failed', () => ({
-      stage: error instanceof ResponseVerificationError ? 'signature_verification' : 'body_read_or_json_decode',
+      stage: verificationError ? 'signature_verification' : 'body_read_or_json_decode',
       httpStatus: response.status,
-      error:
-        assignmentToken === undefined || error instanceof ResponseVerificationError
-          ? error
-          : 'Assignment response is not valid JSON',
+      error: assignmentToken === undefined || verificationError ? error : 'Assignment response is not valid JSON',
       action: 'reject_response',
     }))
     // Verification failures contain fixed codes, not server or transport content.
-    if (error instanceof ResponseVerificationError) throw error
+    if (verificationError) throw error
     if (assignmentToken === undefined) throw error
     throw redactAssignmentError(error, new ParseError('Assignment response is not valid JSON'))
   }

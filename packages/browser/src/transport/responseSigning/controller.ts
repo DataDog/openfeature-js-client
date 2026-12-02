@@ -4,6 +4,7 @@ import type { EvaluationContext } from '@openfeature/web-sdk'
 import { type DebugLogger, NO_DEBUG } from '../../debug'
 import { buildConfigurationUrl, type ConfigurationEndpointOptions } from '../configurationEndpoint'
 import { signingContextKey } from './context'
+import { createProofExpiry, type ProofExpiryHost } from './proofExpiry'
 import {
   CLOCK_TOLERANCE_SECONDS,
   hex,
@@ -255,7 +256,7 @@ export function createResponseSigningController(
       throw error instanceof ResponseVerificationError ? error : new ResponseVerificationError(reason)
     return reportObserved(reason)
   }
-  return {
+  const controller = {
     mode,
     expireVerifiedFlags,
     maxStaleAge,
@@ -377,6 +378,19 @@ export function createResponseSigningController(
       const proof = verified.get(config)
       return !!proof && !outsideValidity(proof) && proof.context === contextKey(context)
     },
+    // The provider and the fetcher use these, so that the default entry point does not load the protocol module.
+    isVerificationError(error: unknown): error is ResponseVerificationError {
+      return error instanceof ResponseVerificationError
+    },
+    expiredProofError(): ResponseVerificationError {
+      return new ResponseVerificationError('expired-proof')
+    },
+    expiredProofMessage: signingFailureMessage('expired-proof'),
+    /** The provider expiry and stale state of required mode. */
+    createProofExpiry(host: ProofExpiryHost) {
+      return createProofExpiry(controller, host)
+    },
   }
+  return controller
 }
 export type ResponseSigningController = NonNullable<ReturnType<typeof createResponseSigningController>>

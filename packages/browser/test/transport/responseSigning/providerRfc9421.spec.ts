@@ -9,13 +9,18 @@ import { display } from '@datadog/browser-core'
 import type { DebugLogger } from '../../../src/debug'
 import type { FlaggingInitConfiguration } from '../../../src/domain/configuration'
 import { DatadogProvider } from '../../../src/openfeature/provider'
+import { enableResponseSigning } from '../../../src/signing'
 import { createResponseSigningController } from '../../../src/transport/responseSigning/controller'
 import { setBuildFloorForTests } from '../../../src/transport/responseSigning/exchange'
 import { forgetHighWaterMarks } from '../../../src/transport/responseSigning/minimumNotBefore'
 import { BUILD_FLOOR, type SigningRequest } from '../../../src/transport/responseSigning/protocol'
+import { unregisterResponseSigningForTests } from '../../../src/transport/responseSigning/registry'
 import { FIXTURE_NOW, loadCredential, ROOT_A } from './chainFixtures'
 import { type SignOptions, signResponse } from './rfc9421Fixtures'
 
+// The app opts in to response signing through the signing entry point.
+beforeAll(() => enableResponseSigning())
+afterAll(() => unregisterResponseSigningForTests())
 beforeAll(() => setBuildFloorForTests(0))
 afterAll(() => setBuildFloorForTests(BUILD_FLOOR))
 

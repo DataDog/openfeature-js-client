@@ -7,6 +7,7 @@ import { ErrorCode, OpenFeature, ProviderEvents, ProviderStatus, StandardResolut
 import { IndexedDBFlagsCache } from '../../../src/cache/indexeddb-flags-cache'
 import type { FlaggingInitConfiguration } from '../../../src/domain/configuration'
 import { DatadogProvider } from '../../../src/openfeature/provider'
+import { enableResponseSigning } from '../../../src/signing'
 import {
   createFlagsConfigurationFetcher,
   fetchPrecomputedConfiguration,
@@ -19,12 +20,16 @@ import {
 import { setBuildFloorForTests } from '../../../src/transport/responseSigning/exchange'
 import { forgetHighWaterMarks } from '../../../src/transport/responseSigning/minimumNotBefore'
 import { BUILD_FLOOR } from '../../../src/transport/responseSigning/protocol'
+import { unregisterResponseSigningForTests } from '../../../src/transport/responseSigning/registry'
 import { isSigningSite } from '../../../src/transport/responseSigning/trustRoots'
 import { MAX_SIGNED_RESPONSE, signingFailureMessage } from '../../../src/transport/responseSigning/verification'
 import { FIXTURE_NOW, loadCredential, ROOT_A } from './chainFixtures'
 import { signResponse } from './rfc9421Fixtures'
 
 // The fixture times are before the build floor, so these tests turn it off. Each test starts with no high-water mark.
+// The app opts in to response signing through the signing entry point.
+beforeAll(() => enableResponseSigning())
+afterAll(() => unregisterResponseSigningForTests())
 beforeAll(() => setBuildFloorForTests(0))
 afterAll(() => setBuildFloorForTests(BUILD_FLOOR))
 beforeEach(() => forgetHighWaterMarks())
@@ -1073,7 +1078,7 @@ describe('expiry timer at expires-at', () => {
       // The requested context differs from the proof context, so the timer cannot signal the expiry.
       jest.spyOn(Date, 'now').mockReturnValue((vector.now + 301) * 1000)
       await jest.advanceTimersByTimeAsync(300_000)
-      const schedules = jest.spyOn(subject as unknown as { scheduleProofExpiry(): void }, 'scheduleProofExpiry')
+      const schedules = jest.spyOn((subject as unknown as { proofExpiry: { schedule(): void } }).proofExpiry, 'schedule')
       await jest.advanceTimersByTimeAsync(1_000)
       expect(schedules.mock.calls.length).toBeLessThan(10)
       endFetch()
@@ -1091,7 +1096,7 @@ describe('expiry timer at expires-at', () => {
     // The timer fires at expires-at and re-arms for about 30 days. A delay over the 32-bit range overflows and fires at
     // once, as in browsers, which makes a loop.
     await jest.advanceTimersByTimeAsync(300_000)
-    const schedules = jest.spyOn(subject as unknown as { scheduleProofExpiry(): void }, 'scheduleProofExpiry')
+    const schedules = jest.spyOn((subject as unknown as { proofExpiry: { schedule(): void } }).proofExpiry, 'schedule')
     await jest.advanceTimersByTimeAsync(1_000)
     expect(schedules.mock.calls.length).toBeLessThan(10)
     endFetch()

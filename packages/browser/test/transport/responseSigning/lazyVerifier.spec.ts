@@ -51,6 +51,8 @@ function isolatedController(options: { failChunk?: boolean; stallChunk?: boolean
     return jest.requireActual(EXCHANGE)
   })
   const controller: Controller = require('../../../src/transport/responseSigning/controller')
+  // Opt in within the fresh registry, as an app does with the signing entry point.
+  ;(require('../../../src/signing') as typeof import('../../../src/signing')).enableResponseSigning()
   const protocol: Protocol = require('../../../src/transport/responseSigning/protocol')
   const provider: Provider = require('../../../src/openfeature/provider')
   return { controller, protocol, provider, loads: () => loads }

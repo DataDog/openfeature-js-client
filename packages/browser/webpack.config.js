@@ -6,7 +6,8 @@ module.exports = (_env, argv) => {
   const config = webpackBase({
     mode: argv.mode,
     // cdn/public-path.ts runs first and sets the chunk base URL from the SDK script URL.
-    entry: [path.resolve(__dirname, 'cdn/public-path.ts'), path.resolve(__dirname, 'src/index.ts')],
+    // cdn/index.ts is the global registration of src/index.ts, with response signing enabled.
+    entry: [path.resolve(__dirname, 'cdn/public-path.ts'), path.resolve(__dirname, 'cdn/index.ts')],
     filename: 'datadog-openfeature-browser.js',
     types: ['chrome'],
   })

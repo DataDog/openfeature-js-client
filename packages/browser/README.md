@@ -130,7 +130,17 @@ it buffers that response itself. A staging edge without this buffering returns n
 `required` then fails closed with reason `missing-proof`, and `observe` accepts the response as unverified.
 
 Response signing is opt-in and defaults to `off`. Use `observe` to attempt verification while accepting ordinary valid
-assignments, or `required` to admit only verified responses. Existing authentication,
+assignments, or `required` to admit only verified responses.
+
+With a bundler, the signing code is in a separate entry point, `@datadog/openfeature-browser/signing`. Call
+`enableResponseSigning()` from it once, before you create a provider or call `fetchPrecomputedConfiguration` with
+`experimentalResponseSigning`. An app that never imports this entry point loads no signing code. Without the call:
+
+- `off` works as before.
+- `observe` logs one warning, sends unsigned requests, and does not verify flags.
+- `required` fails at construction with `Response signing is not enabled. ...`, and sends no assignment request.
+
+The CDN bundle (`datadog-openfeature-browser.js`) calls `enableResponseSigning()` itself, so CDN users need no change. Existing authentication,
 HTTP errors, JSON validation, and experimentation opt-out checks still apply.
 
 Response signing is staging only: it is available only on the Datadog staging site, `site: 'datad0g.com'`.
@@ -145,6 +155,10 @@ Production support comes in a later release. On every other site, including the 
   To load flags on that site, remove `required` or use `observe`.
 
 ```typescript
+import { DatadogProvider } from '@datadog/openfeature-browser'
+import { enableResponseSigning } from '@datadog/openfeature-browser/signing'
+
+enableResponseSigning()
 const provider = new DatadogProvider({
   clientToken: '<client-token>',
   site: 'datad0g.com',

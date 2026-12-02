@@ -17,7 +17,9 @@ const MAIN_FILE = 'datadog-openfeature-browser.js'
 const BASE_GZIP_BYTES = 49979
 // Response signing adds its option checks, state checks and the chunk loader to the main file. The verifier is a
 // dynamic chunk while signing is experimental. Raise this budget only in a reviewed change.
-const GZIP_BUDGET_BYTES = BASE_GZIP_BYTES + 5500
+// +400 B: the CDN bundle enables signing (cdn/index.ts), so it also carries the opt-in registry and the proof-expiry
+// interface of the `@datadog/openfeature-browser/signing` entry point. npm apps that do not opt in carry neither.
+const GZIP_BUDGET_BYTES = BASE_GZIP_BYTES + 5900
 // Fingerprints of the verifier code. They detect the usual leaks into the main file, not every leak.
 const VERIFIER_MARKERS = [
   'datadog.feature-flags.precomputed-assignments.v1',

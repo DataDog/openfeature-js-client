@@ -38,6 +38,10 @@ signature with the chain credentials above. Its signatures are low-s.
   `verifyChain` without the proof window, and `verifyLeafSignature`. The verdict
   must match. The browser reports the rule 8 certificate codes as `chain`. The
   test pins the SHA-256 of each case file.
+- `signingOptIn.spec.ts` tests the default entry point without
+  `enableResponseSigning()`, and checks that the import graphs of `index.ts`
+  and `rules-based.ts` contain no signing module. The other provider tests call
+  `enableResponseSigning()` first.
 - `rfc9421.spec.ts` has one group for each verifier step and rule of PROFILE.md.
   Each rejection asserts the shared reason code and the rule code.
 - `structuredFields.spec.ts` tests the strict RFC 8941 parser and serializer.
