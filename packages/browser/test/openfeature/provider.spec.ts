@@ -260,7 +260,7 @@ describe('DatadogProvider', () => {
             return null
           }),
         },
-        json: async () => precomputedResponse,
+        text: async () => JSON.stringify(await precomputedResponse),
       }))
 
       global.fetch = fetchMock
@@ -283,7 +283,9 @@ describe('DatadogProvider', () => {
       // Check that fetch was called with the correct URL and method
       expect(fetchMock).toHaveBeenCalled()
       const [url, requestOptions] = fetchMock.mock.calls[0]
-      expect(url.toString()).toBe(`https://preview.ff-cdn.datad0g.com/precompute-assignments?dd_env=test`)
+      expect(url.toString()).toBe(
+        `https://preview.ff-cdn.datad0g.com/precompute-assignments?dd_env=test&cap_dependent-flags-variant-key=v1`
+      )
       expect(requestOptions.method).toBe('POST')
 
       // Verify headers were set correctly
@@ -410,7 +412,7 @@ describe('DatadogProvider', () => {
       headers: {
         get: (name: string) => (name === 'content-type' ? 'application/vnd.api+json' : null),
       },
-      json: async () => body,
+      text: async () => JSON.stringify(await body),
     })
 
     /** Installs a fetch mock where each call creates a deferred promise accessible via `calls[n]`. */
@@ -563,7 +565,7 @@ describe('DatadogProvider', () => {
       const originalFetch = global.fetch
       global.fetch = jest.fn().mockResolvedValue({
         ok: true,
-        json: async () => precomputedResponse,
+        text: async () => JSON.stringify(await precomputedResponse),
       })
       const testProvider = new DatadogProvider({
         clientToken: 'xxx',
@@ -603,7 +605,7 @@ describe('DatadogProvider', () => {
         headers: {
           get: jest.fn(),
         },
-        json: async () => precomputedResponse,
+        text: async () => JSON.stringify(await precomputedResponse),
       })
       global.fetch = globalFetch
       mockLogger = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() }
@@ -618,7 +620,7 @@ describe('DatadogProvider', () => {
 
       expect(globalFetch).not.toHaveBeenCalled()
       expect(customFetch).toHaveBeenCalledWith(
-        'https://preview.ff-cdn.datad0g.com/precompute-assignments?dd_env=test',
+        'https://preview.ff-cdn.datad0g.com/precompute-assignments?dd_env=test&cap_dependent-flags-variant-key=v1',
         expect.objectContaining({
           method: 'POST',
           headers: {
@@ -688,7 +690,7 @@ describe('DatadogProvider', () => {
           headers: new Headers({
             'content-type': 'application/vnd.api+json',
           }),
-          json: async () => precomputedResponse,
+          text: async () => JSON.stringify(await precomputedResponse),
         }))
         const testProvider = new DatadogProvider(options)
         await OpenFeature.setProviderAndWait(testProvider)
@@ -713,7 +715,7 @@ describe('DatadogProvider', () => {
           headers: new Headers({
             'content-type': 'application/vnd.api+json',
           }),
-          json: async () => precomputedResponse,
+          text: async () => JSON.stringify(await precomputedResponse),
         }))
 
         const testProvider = new DatadogProvider(options)
@@ -746,7 +748,7 @@ describe('DatadogProvider', () => {
           headers: new Headers({
             'content-type': 'application/vnd.api+json',
           }),
-          json: async () => precomputedResponse,
+          text: async () => JSON.stringify(await precomputedResponse),
         }))
 
         const testProvider = new DatadogProvider(options)

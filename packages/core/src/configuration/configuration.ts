@@ -27,6 +27,8 @@ export type PrecomputedConfiguration = {
   etag?: string
   /** Parsing errors for malformed flags, retained by flag key. */
   flagErrors?: Record<string, string>
+  /** Rejected JSON number tokens by flag key. Their variationValue is only a placeholder, not an evaluable value. */
+  invalidNumericSources?: Record<string, string>
 }
 
 /** @internal */
@@ -65,7 +67,10 @@ export type PrecomputedConfigurationResponse = {
       obfuscated?: boolean
       /** Required when obfuscated is true; retained with the map in caches. */
       obfuscation?: FlagKeyObfuscation
+      /** Complete successful assignments only. */
       flags: Record<string, PrecomputedFlag>
+      /** Terminal per-flag evaluation failures for dependent-flags-capable clients. */
+      flagEvaluationErrors?: Record<string, PrecomputedErrorFlag>
     }
   }
 }
@@ -79,9 +84,33 @@ export type PrecomputedFlag<T extends FlagValueType = FlagValueType> = {
   reason: ResolutionReason
   doLog: boolean
   serialId?: number | null
+  dependencyEvaluations?: PrecomputedDependencyEvaluation[]
   /** Split features of the selected assignment; parsed leniently at evaluation time. */
   features?: unknown
 }
+
+/** @internal */
+export type PrecomputedErrorFlag = {
+  reason: 'ERROR'
+  errorCode: string
+  errorMessage?: string
+  dependencyEvaluations?: PrecomputedDependencyEvaluation[]
+}
+
+/** @internal */
+export type PrecomputedDependencyEvaluation =
+  | {
+      flagKey: string
+      /** Whether this dependency belongs to the root flag's selected assignment path. */
+      isPresentInAssignment: boolean
+    }
+  | {
+      flagKey: string
+      /** Root-relative prerequisite failure; error entries never belong to an assignment. */
+      reason: 'ERROR'
+      errorCode: string
+      errorMessage?: string
+    }
 
 /** @internal */
 export type PrecomputedFlagMetadata = {

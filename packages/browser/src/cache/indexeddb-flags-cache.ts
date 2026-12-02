@@ -11,6 +11,8 @@ import { signingContextKey } from '../transport/responseSigning/controller'
 import { hex, sha256, utf8 } from '../transport/responseSigning/verification'
 import { openDB, STORE_NAME } from './indexeddb-store'
 
+type CacheVersion = 'v2' | 'v3' | 'v4'
+
 function buildConfigKey(clientToken: string, context: EvaluationContext): string {
   const tokenSuffix = buildStorageKeySuffix(clientToken)
   // Sort keys so {a:1, b:2} and {b:2, a:1} produce the same hash
@@ -45,10 +47,8 @@ export class IndexedDBFlagsCache {
     debug.event('cache.read_started', () => ({ cache: 'assignments', backend: 'indexeddb', context, optedOut }))
     try {
       const legacyKey = buildConfigKey(this.clientToken, context)
-      const configKey = this.signingNamespace
-        ? await this.scopedKey(context, optedOut)
-        : `${policyPrefix(optedOut)}-${legacyKey}${this.selectionSuffix}`
-      if (!configKey) {
+      const signingNamespace = await this.signingNamespace?.()
+      if (this.signingNamespace && !signingNamespace) {
         debug.event('cache.read_completed', () => ({
           cache: 'assignments',
           outcome: 'skipped',
@@ -56,15 +56,27 @@ export class IndexedDBFlagsCache {
         }))
         return undefined
       }
+      const configKeys: string[] = []
+      for (const version of ['v4', 'v3', 'v2'] as const) {
+        configKeys.push(
+          signingNamespace
+            ? await this.scopedKey(signingNamespace, context, optedOut, version)
+            : `${policyPrefix(optedOut, version)}-${legacyKey}${this.selectionSuffix}`
+        )
+      }
       const db = await openDB()
       try {
         const config = await new Promise<FlagsConfiguration | undefined>((resolve, reject) => {
           const tx = db.transaction(STORE_NAME, 'readonly')
           const store = tx.objectStore(STORE_NAME)
-          const request = store.get(configKey)
-          request.onsuccess = () => {
-            if (request.result !== undefined) {
-              resolve(request.result as FlagsConfiguration)
+          const readNext = (index: number) => {
+            if (index < configKeys.length) {
+              const request = store.get(configKeys[index])
+              request.onerror = () => reject(request.error)
+              request.onsuccess = () => {
+                if (request.result !== undefined) resolve(request.result as FlagsConfiguration)
+                else readNext(index + 1)
+              }
               return
             }
             if (this.signingNamespace || optedOut || this.selectionSuffix) {
@@ -87,7 +99,7 @@ export class IndexedDBFlagsCache {
               )
             }
           }
-          request.onerror = () => reject(request.error)
+          readNext(0)
         })
         debug.event('cache.read_completed', () => ({
           cache: 'assignments',
@@ -134,15 +146,17 @@ export class IndexedDBFlagsCache {
       debug.event('cache.write_failed', () => ({ cache: 'assignments', error, action: 'retain_memory' }))
     try {
       if (this.signingNamespace) {
-        void this.scopedKey(context, optedOut)
-          .then((key) => {
-            if (!key) debug.event('cache.write_skipped', () => ({ reason: 'signing_namespace_unavailable' }))
-            else this.persist(config, key, signal, debug)
+        void this.signingNamespace()
+          .then(async (namespace) => {
+            if (!namespace) debug.event('cache.write_skipped', () => ({ reason: 'signing_namespace_unavailable' }))
+            else this.persist(config, await this.scopedKey(namespace, context, optedOut, 'v4'), signal, debug)
           })
           .catch(fail)
         return
       }
-      const key = `${policyPrefix(optedOut)}-${buildConfigKey(this.clientToken, context)}${this.selectionSuffix}`
+      // New wire shapes use a new namespace so an older SDK cannot consume a
+      // snapshot it does not understand after an application rollback.
+      const key = `${policyPrefix(optedOut, 'v4')}-${buildConfigKey(this.clientToken, context)}${this.selectionSuffix}`
       this.persist(config, key, signal, debug)
     } catch (error) {
       fail(error)
@@ -150,12 +164,12 @@ export class IndexedDBFlagsCache {
   }
 
   private async scopedKey(
+    namespace: string,
     context: EvaluationContext,
-    optedOut: ExperimentationOptOutPolicy
-  ): Promise<string | undefined> {
-    const namespace = await this.signingNamespace?.()
-    if (!namespace) return undefined
-    return `${namespace}-${policyPrefix(optedOut)}-${hex(await sha256(utf8(signingContextKey(context))))}${this.selectionSuffix}`
+    optedOut: ExperimentationOptOutPolicy,
+    version: CacheVersion
+  ): Promise<string> {
+    return `${namespace}-${policyPrefix(optedOut, version)}-${hex(await sha256(utf8(signingContextKey(context))))}${this.selectionSuffix}`
   }
 
   private persist(
@@ -201,6 +215,7 @@ export class IndexedDBFlagsCache {
   }
 }
 
-function policyPrefix(policy: ExperimentationOptOutPolicy): string {
-  return policy ? experimentationOptOutCacheKey(policy) : 'v2'
+function policyPrefix(policy: ExperimentationOptOutPolicy, version: CacheVersion): string {
+  if (version === 'v2') return policy ? experimentationOptOutCacheKey(policy) : version
+  return policy ? `${version}-${experimentationOptOutCacheKey(policy)}` : version
 }

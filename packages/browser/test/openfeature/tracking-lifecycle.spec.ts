@@ -1,5 +1,13 @@
-import { OpenFeature, ProviderEvents, ProviderStatus } from '@openfeature/web-sdk'
+import {
+  type EvaluationDetails,
+  type FlagValue,
+  type HookContext,
+  OpenFeature,
+  ProviderEvents,
+  ProviderStatus,
+} from '@openfeature/web-sdk'
 import * as indexeddbStore from '../../src/cache/indexeddb-store'
+import { createTrackingHookController } from '../../src/openfeature/tracking'
 import {
   composeDatadogTrackingHooks,
   configurationFromString,
@@ -100,6 +108,19 @@ describe('tracking resource lifecycle', () => {
     }
   )
 
+  it('forwards the after stage to an initialized managed hook', async () => {
+    const after = jest.fn()
+    const controller = createTrackingHookController(() => ({ after, shutdown: jest.fn() }))
+    controllers.push(controller)
+    await controller.initialize()
+    const context = {} as HookContext
+    const details = {} as EvaluationDetails<FlagValue>
+
+    controller.hooks[0].after?.(context, details)
+
+    expect(after).toHaveBeenCalledWith(context, details)
+  })
+
   it.each(['exposure', 'evaluation'] as const)(
     'cleans up %s resources when the final proxy call throws',
     async (kind) => {
@@ -183,7 +204,9 @@ describe('tracking resource lifecycle', () => {
     const provider = new DatadogProvider({
       ...options,
       enableRumFeatureFlagTracking: false,
-      flagConfigurationFetch: jest.fn().mockResolvedValue({ ok: true, json: async () => precomputedResponse }),
+      flagConfigurationFetch: jest
+        .fn()
+        .mockResolvedValue({ ok: true, text: async () => JSON.stringify(await precomputedResponse) }),
     })
     expect(jest.getTimerCount()).toBe(0)
     await OpenFeature.setProviderAndWait(domain, provider, { targetingKey: 'online-user' })
@@ -205,11 +228,11 @@ describe('tracking resource lifecycle', () => {
         let completeFetch!: () => void
         const configurationFetch = jest
           .fn()
-          .mockResolvedValueOnce({ ok: true, json: async () => precomputedResponse })
+          .mockResolvedValueOnce({ ok: true, text: async () => JSON.stringify(await precomputedResponse) })
           .mockImplementation(
             (_url: string, request?: RequestInit) =>
               new Promise((resolve, reject) => {
-                completeFetch = () => resolve({ ok: true, json: async () => precomputedResponse })
+                completeFetch = () => resolve({ ok: true, text: async () => JSON.stringify(await precomputedResponse) })
                 if (outcome === 'rejects on abort') {
                   request?.signal?.addEventListener('abort', () => reject(request.signal?.reason), { once: true })
                 }

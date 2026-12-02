@@ -115,7 +115,7 @@ describe('assignment credential diagnostic isolation', () => {
       'response-body rejection',
       async () => {
         const result = success()
-        jest.spyOn(result, 'json').mockRejectedValue(leakingError())
+        jest.spyOn(result, 'text').mockRejectedValue(leakingError())
         return result
       },
       'ParseError',
@@ -124,7 +124,7 @@ describe('assignment credential diagnostic isolation', () => {
       'response-body cancellation',
       async () => {
         const result = success()
-        jest.spyOn(result, 'json').mockRejectedValue(new DOMException(jwt, 'AbortError'))
+        jest.spyOn(result, 'text').mockRejectedValue(new DOMException(jwt, 'AbortError'))
         return result
       },
       'AbortError',
@@ -150,7 +150,7 @@ describe('assignment credential diagnostic isolation', () => {
     expectNoCredential([caught, errors.mock.calls, loggedData()])
   })
 
-  it('redacts an echoed server diagnostic header from both console and debug telemetry', async () => {
+  it('reports an echoed server diagnostic header as unknown in both console and debug telemetry', async () => {
     const provider = new DatadogProvider({
       ...options,
       flagSelection: { tags: ['beta'] },
@@ -163,7 +163,7 @@ describe('assignment credential diagnostic isolation', () => {
     await OpenFeature.setProviderAndWait(provider, context)
     expect(OpenFeature.getClient().getBooleanValue('boolean-flag', false)).toBe(true)
     expect(display.error).toHaveBeenCalledTimes(1)
-    expect(addTelemetryDebug).toHaveBeenCalledWith('Flag selection ignored', { reason: 'redacted' })
+    expect(addTelemetryDebug).toHaveBeenCalledWith('Flag selection ignored', { reason: 'unknown' })
     await OpenFeature.clearProviders()
     expectNoCredential(loggedData())
   })
@@ -273,7 +273,7 @@ describe('assignment credential diagnostic isolation', () => {
   it('preserves existing response-body errors when there is no assignment token', async () => {
     const original = new SyntaxError('invalid response')
     const result = success()
-    jest.spyOn(result, 'json').mockRejectedValue(original)
+    jest.spyOn(result, 'text').mockRejectedValue(original)
     await expect(
       fetchPrecomputedConfiguration({
         ...options,

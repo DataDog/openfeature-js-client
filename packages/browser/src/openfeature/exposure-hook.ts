@@ -13,7 +13,8 @@ import type {
   HookContext,
 } from '@openfeature/web-sdk'
 import { getEvaluationTrackingContext } from './evaluation-telemetry-policy'
-import { supportsExposureAdmission } from './exposure-scope'
+import { recordsExposures, supportsExposureAdmission } from './exposure-scope'
+import { getPrecomputedDependencyEvaluations } from './precomputed-dependencies'
 
 const METADATA_ALLOCATION_KEY = '__dd_allocation_key'
 const METADATA_DO_LOG = '__dd_do_log'
@@ -37,7 +38,8 @@ export interface ExposureEvaluation {
   readonly targetingKey: string | undefined
   /**
    * True when the evaluation succeeded and selected an allocation that logs
-   * exposures, whether or not this subject was already exposed.
+   * exposures, whether or not this subject was already exposed. Always false
+   * through a provider created with `recordExposures: false`.
    */
   isExposure(): boolean
   /**
@@ -60,15 +62,21 @@ class ExposureEvaluationImpl implements ExposureEvaluation {
   readonly flagKey: string
   readonly details: EvaluationDetails<FlagValue>
   private readonly evaluationContext: EvaluationContext | undefined
+  private readonly recordsExposures: boolean
 
-  constructor(hookContext: HookContext, details: EvaluationDetails<FlagValue>) {
+  constructor(
+    hookContext: HookContext,
+    details: EvaluationDetails<FlagValue>,
+    trackingContext: EvaluationContext | undefined,
+    recordsExposures: boolean
+  ) {
     this.flagKey = hookContext?.flagKey ?? details.flagKey
     this.details = details
-    // Prefer the context the provider actually evaluated (for example the
-    // RUM-enriched subject); fall back to the hook context for unbound results.
+    this.recordsExposures = recordsExposures
+    // The caller resolves the provider-bound context once for the whole graph.
     // A wrapper may expose an unreadable context; the exposure decision below never reads it.
     try {
-      this.evaluationContext = cloneExposureContext(getEvaluationTrackingContext(details, () => hookContext?.context))
+      this.evaluationContext = cloneExposureContext(trackingContext)
     } catch {
       this.evaluationContext = undefined
     }
@@ -94,6 +102,7 @@ class ExposureEvaluationImpl implements ExposureEvaluation {
 
   isExposure(): boolean {
     return (
+      this.recordsExposures &&
       this.details.errorCode === undefined &&
       this.details.reason !== 'ERROR' &&
       this.details.variant != null &&
@@ -148,7 +157,9 @@ function cloneExposureContext(context: EvaluationContext | undefined): Evaluatio
  * its own data store.
  *
  * This hook is optional. The provider puts the same data in the flag metadata,
- * so any OpenFeature hook can read it. This class reads it for you.
+ * so any OpenFeature hook can read it. This class reads it for you, and also
+ * applies the provider's `recordExposures` option, which the flag metadata
+ * does not carry.
  *
  * Register it with `OpenFeature.addHooks(new ExposureHook(callback))` or on a
  * client. The callback runs for every evaluation, including errors and repeats.
@@ -180,18 +191,58 @@ export class ExposureHook implements Hook {
   /** Runs in the final hook stage, so a later hook's error is seen. */
   finally(hookContext: HookContext, evaluationDetails: EvaluationDetails<FlagValue>): void {
     if (evaluationDetails == null || !supportsExposureAdmission(hookContext)) return
+    let evaluations: Array<
+      EvaluationDetails<FlagValue> | (Omit<EvaluationDetails<FlagValue>, 'value'> & { value?: FlagValue })
+    >
     try {
-      // The callback must read the final verdict, whether or not a provider or
-      // tracking hook finalized the decision first.
-      completeExposureDecision(evaluationDetails)
-      this.callback(new ExposureEvaluationImpl(hookContext, evaluationDetails))
+      const succeeded =
+        evaluationDetails.errorCode === undefined &&
+        evaluationDetails.reason !== 'ERROR' &&
+        evaluationDetails.variant != null
+      evaluations = succeeded
+        ? [
+            ...getPrecomputedDependencyEvaluations(evaluationDetails).filter(
+              (dependency) => dependency.isPresentInAssignment
+            ),
+            evaluationDetails,
+          ]
+        : [evaluationDetails]
     } catch (error) {
-      if (this.warned) {
-        console.debug('Exposure callback failed', error)
-      } else {
-        this.warned = true
-        console.warn('Exposure callback failed; later failures are logged at debug level', error)
+      this.logCallbackFailure(error)
+      return
+    }
+    const providerRecordsExposures = recordsExposures(hookContext)
+    let trackingContext: EvaluationContext | undefined
+    try {
+      trackingContext = getEvaluationTrackingContext(evaluationDetails, () => hookContext.context)
+    } catch {
+      // An unreadable caller context must not suppress an otherwise valid callback.
+    }
+    for (const evaluation of evaluations) {
+      try {
+        // The callback must read the final verdict, whether or not a provider or
+        // tracking hook finalized the decision first.
+        completeExposureDecision(evaluation)
+        this.callback(
+          new ExposureEvaluationImpl(
+            evaluation === evaluationDetails ? hookContext : ({ flagKey: evaluation.flagKey } as HookContext),
+            evaluation as EvaluationDetails<FlagValue>,
+            trackingContext,
+            providerRecordsExposures
+          )
+        )
+      } catch (error) {
+        this.logCallbackFailure(error)
       }
+    }
+  }
+
+  private logCallbackFailure(error: unknown): void {
+    if (this.warned) {
+      console.debug('Exposure callback failed', error)
+    } else {
+      this.warned = true
+      console.warn('Exposure callback failed; later failures are logged at debug level', error)
     }
   }
 }

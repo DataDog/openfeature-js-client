@@ -13,11 +13,7 @@ import {
 import type { ExperimentationOptOutConfiguration } from '../openfeature/experimentation-opt-out'
 import type { DDRum } from '../openfeature/rumIntegration'
 import { createFlagsConfigurationFetcher } from '../transport/fetchConfiguration'
-import {
-  createResponseSigningController,
-  type ResponseSigningConfiguration,
-  type ResponseSigningController,
-} from '../transport/responseSigning/controller'
+import { type ResponseSigningController } from '../transport/responseSigning/controller'
 
 export interface EvaluationTelemetryOptOutConfiguration {
   /**
@@ -26,6 +22,31 @@ export interface EvaluationTelemetryOptOutConfiguration {
    * The attribute remains available to targeting and exposure reporting.
    */
   enableEvaluationTelemetryOptOutParameter?: boolean
+}
+
+/**
+ * Per-provider recording options. They only narrow what the other tracking options
+ * and shared tracking hooks enable. With both off, a provider evaluates flags
+ * without recording anything, and another provider can record the exposure later.
+ */
+export interface ProviderRecordingConfiguration {
+  /**
+   * Whether this provider's evaluations are exposures (default: true). With this
+   * off, nothing is sent to the exposure intake, the exposure cache is neither read
+   * nor written, and `ExposureHook` reports `isExposure()` false, also through
+   * shared hooks from `createDatadogExposureLoggingHook`. A later evaluation of the
+   * same flag through another provider still records its exposure.
+   * Unlike `trackExposures: false`, which still records exposures without sending them.
+   */
+  recordExposures?: boolean
+
+  /**
+   * Whether this provider's evaluations send evaluation telemetry (default: true).
+   * With this off, no flag evaluation events are sent and no RUM feature flag
+   * evaluations are added, also through shared tracking hooks. With
+   * `DatadogProvider`, the RUM user still enriches the evaluation context.
+   */
+  trackEvaluations?: boolean
 }
 
 /**
@@ -91,15 +112,13 @@ export interface FlaggingTrackingInitConfiguration extends InitConfiguration, De
 export interface FlaggingInitConfiguration
   extends
     FlaggingTrackingInitConfiguration,
+    ProviderRecordingConfiguration,
     EvaluationTelemetryOptOutConfiguration,
     ExperimentationOptOutConfiguration {
   /**
    * Initial flags configuration (precomputed flags)
    */
   initialFlagsConfiguration?: FlagsConfiguration
-
-  /** Opt-in assignment response signing. Default: off. */
-  responseSigning?: ResponseSigningConfiguration
 
   /**
    * Custom headers to add to the request to the Datadog API.
@@ -244,34 +263,10 @@ export function validateAndBuildFlaggingConfiguration(
   debug = createDebugLogger(initConfiguration.debugMode)
 ): FlaggingConfiguration | undefined {
   const trackingConfiguration = validateAndBuildFlaggingTrackingConfiguration(initConfiguration, debug)
-  if (!trackingConfiguration) {
-    // Invalid ordinary configuration must never erase a requested required-signing policy.
-    if (initConfiguration.responseSigning?.mode === 'required')
-      throw new Error('Required response signing needs valid provider configuration')
-    return
-  }
-
-  const snapshot =
-    initConfiguration.responseSigning && initConfiguration.responseSigning.mode !== 'off'
-      ? { ...initConfiguration, customHeaders: { ...initConfiguration.customHeaders } }
-      : initConfiguration
-  const responseSigning = createResponseSigningController(
-    initConfiguration.responseSigning,
-    {
-      clientToken: snapshot.clientToken,
-      applicationId: snapshot.applicationId,
-      env: snapshot.env,
-      site: snapshot.site,
-      flaggingProxy: snapshot.flaggingProxy,
-      customHeaders: snapshot.customHeaders,
-      overwriteRequestHeaders: snapshot.overwriteRequestHeaders,
-      flagSelection: snapshot.flagSelection,
-    },
-    debug
-  )
+  if (!trackingConfiguration) return
+  // Response signing has no public option yet, so the provider never builds a signing controller.
   return {
-    responseSigning,
-    fetchFlagsConfiguration: createFlagsConfigurationFetcher(snapshot, responseSigning, debug),
+    fetchFlagsConfiguration: createFlagsConfigurationFetcher(initConfiguration, undefined, debug),
     ...trackingConfiguration,
   }
 }

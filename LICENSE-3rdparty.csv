@@ -1,4 +1,5 @@
 "component","origin","license","copyright"
+"lossless-json","https://github.com/josdejong/lossless-json","['MIT']","['Copyright (c) 2016-2026 Jos de Jong']"
 "@gar/promise-retry","@gar/promise-retry","['MIT']","['Tim Koschützki (tim@debuggable.com)', 'Felix Geisendörfer (felix@debuggable.com)', 'IndigoUnited']"
 "@jridgewell/remapping","@jridgewell/remapping","['MIT']","['Justin Ridgewell <justin@ridgewell.name>']"
 "@asamuzakjp/generational-cache","@asamuzakjp/generational-cache","['MIT']","['asamuzaK (Kazz)']"
@@ -147,6 +148,7 @@
 "@npmcli/run-script","@npmcli/run-script","['ISC']","['npm, Inc.']"
 "@nx/devkit","@nx/devkit","['MIT']","[]"
 "@nx/nx-darwin-arm64","@nx/nx-darwin-arm64","['MIT']","[]"
+"@noble/ciphers","@noble/ciphers","['MIT']","['Paul Miller (https://paulmillr.com)', 'Thomas Pornin <pornin@bolet.org>']"
 "@nx/nx-darwin-x64","@nx/nx-darwin-x64","['MIT']","[]"
 "@nx/nx-freebsd-x64","@nx/nx-freebsd-x64","['MIT']","[]"
 "@nx/nx-linux-arm-gnueabihf","@nx/nx-linux-arm-gnueabihf","['MIT']","[]"

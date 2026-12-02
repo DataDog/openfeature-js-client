@@ -4,10 +4,12 @@ import {
   type CanonicalFlagSelection,
   type ClientFingerprint,
   canonicalizeFlagSelection,
+  DEPENDENT_FLAG_VARIANT_KEY_CAPABILITY,
   type ExperimentationOptOutModeValue,
   experimentationOptOutPolicy,
   FLAG_KEY_SHA256_CAPABILITY,
   type FlagsConfiguration,
+  parsePrecomputedConfigurationJson,
   parsePrecomputedConfigurationResponse,
 } from '@datadog/flagging-core'
 import type { EvaluationContext, JsonValue } from '@openfeature/core'
@@ -105,7 +107,6 @@ export async function fetchPrecomputedConfiguration(
         'Content-Type': 'application/vnd.api+json',
         'dd-client-token': clientToken,
         ...(applicationId !== undefined && { 'dd-application-id': applicationId }),
-        ...(capabilities.length > 0 && { 'X-DD-FEATURE-FLAGS-CAPABILITIES': capabilities.join(',') }),
       },
       body,
     },
@@ -125,7 +126,7 @@ export async function fetchPrecomputedConfiguration(
       checkAborted()
       let json: unknown
       try {
-        json = JSON.parse(text)
+        json = parsePrecomputedConfigurationJson(text)
       } catch {
         throw new ConfigurationFetchError('decode', 'Configuration JSON could not be decoded')
       }
@@ -217,6 +218,9 @@ function validateOptions(options: PrecomputedConfigurationFetchOptions) {
   }
   const url = new URL(`https://${host}/precompute-assignments`)
   url.searchParams.set('dd_env', env)
+  if (capabilities.includes(DEPENDENT_FLAG_VARIANT_KEY_CAPABILITY)) {
+    url.searchParams.set('cap_dependent-flags-variant-key', 'v1')
+  }
   return {
     url,
     clientToken,

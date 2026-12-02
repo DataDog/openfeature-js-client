@@ -62,13 +62,13 @@ describe.each(['core', 'online'] as const)('%s provider evaluation tracking', (k
         ...options,
         flagConfigurationFetch: jest.fn().mockResolvedValue({
           ok: true,
-          json: async () => ({
-            ...precomputedResponse,
-            data: {
-              ...precomputedResponse.data,
-              attributes: { ...precomputedResponse.data.attributes, environment },
-            },
-          }),
+          text: async () => {
+            const response = await precomputedResponse
+            return JSON.stringify({
+              ...response,
+              data: { ...response.data, attributes: { ...response.data.attributes, environment } },
+            })
+          },
         }),
       })
       await OpenFeature.setProviderAndWait(domain, provider, { country: 'US' })
