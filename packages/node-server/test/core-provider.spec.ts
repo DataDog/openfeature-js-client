@@ -225,12 +225,15 @@ describe('DatadogCoreProvider offline initialization', () => {
     expect(() => new DatadogCoreProvider({ configuration: invalid as FlagsConfiguration })).toThrow(TypeError)
     const provider = new DatadogCoreProvider({ configuration: rules() })
     const client = clientFor(provider)
+    const error = jest.fn()
     const changed = jest.fn()
+    provider.events.addHandler(ProviderEvents.Error, error)
     provider.events.addHandler(ProviderEvents.ConfigurationChanged, changed)
 
     expect(() => provider.setConfiguration(invalid as FlagsConfiguration)).toThrow(TypeError)
     expect(client.providerStatus).toBe(ServerProviderStatus.READY)
     await expect(client.getBooleanValue('test-flag', false, context)).resolves.toBe(true)
+    expect(error).not.toHaveBeenCalled()
     expect(changed).not.toHaveBeenCalled()
   })
 
