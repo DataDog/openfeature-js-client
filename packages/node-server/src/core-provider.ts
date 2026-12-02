@@ -210,7 +210,12 @@ function snapshotConfiguration(configuration: FlagsConfiguration): FlagsConfigur
     } else if (rules === undefined) {
       const precomputed = configuration.precomputed
       if (precomputed) {
-        const validated = parsePrecomputedConfigurationResponse(precomputed.response)
+        const numericPlaceholderErrors = new Set<string>()
+        const validated = parsePrecomputedConfigurationResponse(precomputed.response, (key, issue) => {
+          if (issue.field === 'variationValue' && typeof issue.actual === 'number' && !Number.isFinite(issue.actual)) {
+            numericPlaceholderErrors.add(key)
+          }
+        })
         if ('error' in validated) throw new TypeError('Invalid precomputed response')
         const response = validated.response
         const attributes = response.data.attributes
@@ -243,7 +248,14 @@ function snapshotConfiguration(configuration: FlagsConfiguration): FlagsConfigur
               flag.features = features
             }
           }
-          const quarantinedKeys = Object.keys({ ...precomputed.flagErrors, ...validated.flagErrors })
+          const validatedFlagErrors = { ...validated.flagErrors }
+          for (const key of numericPlaceholderErrors) {
+            // The codec restored and validated the numeric token; core reports its conversion as TYPE_MISMATCH.
+            if (Object.prototype.hasOwnProperty.call(snapshot.precomputed.invalidNumericSources ?? {}, key)) {
+              delete validatedFlagErrors[key]
+            }
+          }
+          const quarantinedKeys = Object.keys({ ...precomputed.flagErrors, ...validatedFlagErrors })
           const flagErrors = {
             ...Object.fromEntries(quarantinedKeys.map((key) => [key, 'Invalid precomputed flag configuration'])),
             ...snapshot.precomputed.flagErrors,

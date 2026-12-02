@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Channel } from 'node:diagnostics_channel'
 import {
   type ExposureEvent,
+  evaluatePrecomputedConfiguration,
   FlagEvaluationAggregator,
   type FlagsConfiguration,
   parsePrecomputedConfigurationResponse,
@@ -25,6 +26,16 @@ function rules(): FlagsConfiguration {
 
 function precomputed(): FlagsConfiguration {
   return precomputeConfiguration(rules(), context)
+}
+
+function numericPrecomputed(source: string): FlagsConfiguration {
+  const configuration = precomputed()
+  const flags = configuration.precomputed!.response.data.attributes.flags
+  flags.numeric = { ...flags['test-flag'], variationType: 'number', variationValue: 0 }
+  const wire = JSON.parse(configurationToString(configuration))
+  // Preserve the JSON number token instead of rounding or overflowing it in JavaScript first.
+  wire.precomputed.response = wire.precomputed.response.replace('"variationValue":0', `"variationValue":${source}`)
+  return configurationFromString(JSON.stringify(wire))
 }
 
 function clientFor(provider: DatadogCoreProvider) {
@@ -376,6 +387,78 @@ describe('DatadogCoreProvider precomputed configuration', () => {
     })
     await expect(client.getBooleanValue('test-flag', false, context)).resolves.toBe(true)
   })
+
+  it.each([
+    ['1e999', 'TYPE_MISMATCH', -99.5],
+    ['-1e999', 'TYPE_MISMATCH', -99.5],
+    ['1e-999', 'TYPE_MISMATCH', -99.5],
+    ['9007199254740993', 'TYPE_MISMATCH', -99.5],
+    ['12.5', undefined, 12.5],
+  ] as const)('preserves numeric source %s through construction and replacement', async (source, errorCode, value) => {
+    const configuration = numericPrecomputed(source)
+    const expected = { value, reason: errorCode ? 'ERROR' : 'TARGETING_MATCH' }
+    const direct = evaluatePrecomputedConfiguration(configuration, 'number', 'numeric', -99.5, context)
+    expect(direct).toMatchObject(expected)
+    expect(direct.errorCode).toBe(errorCode)
+    const provider = new DatadogCoreProvider(configuration)
+    const client = clientFor(provider)
+
+    for (const snapshot of [undefined, configuration, provider.getConfiguration()]) {
+      if (snapshot) provider.setConfiguration(snapshot)
+      const result = await client.getNumberDetails('numeric', -99.5, context)
+      expect(result).toMatchObject(expected)
+      expect(result.errorCode).toBe(errorCode)
+      expect(result.errorMessage).toBe(direct.errorMessage)
+      await expect(client.getBooleanValue('test-flag', false, context)).resolves.toBe(true)
+      const copy = provider.getConfiguration()
+      expect(copy).not.toHaveProperty('precomputed.flagErrors.numeric')
+      expect(JSON.parse(configurationToString(copy)).precomputed.response).toContain(`"variationValue":${source}`)
+    }
+  })
+
+  it.each([
+    ['allocationKey', 42],
+    ['doLog', 'true'],
+    ['dependencyEvaluations', [{ flagKey: 'prerequisite' }]],
+    ['explicit quarantine', undefined],
+  ] as const)('retains %s errors alongside rejected numeric sources', async (field, value) => {
+    const configuration = numericPrecomputed('1e999')
+    if (field === 'explicit quarantine') {
+      configuration.precomputed!.flagErrors = { numeric: 'Caller-controlled error' }
+    } else {
+      Object.assign(configuration.precomputed!.response.data.attributes.flags.numeric, { [field]: value })
+    }
+    const provider = new DatadogCoreProvider(configuration)
+    const client = clientFor(provider)
+
+    for (const snapshot of [undefined, configuration, provider.getConfiguration()]) {
+      if (snapshot) provider.setConfiguration(snapshot)
+      await expect(client.getNumberDetails('numeric', -99.5, context)).resolves.toMatchObject({
+        value: -99.5,
+        errorCode: 'PARSE_ERROR',
+        errorMessage: 'Invalid precomputed flag configuration',
+      })
+      await expect(client.getBooleanValue('test-flag', false, context)).resolves.toBe(true)
+      expect(provider.getConfiguration()).toHaveProperty('precomputed.flagErrors.numeric')
+    }
+  })
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'does not reinterpret an application-created non-finite value %s as a retained numeric token',
+    async (value) => {
+      const configuration = precomputed()
+      const flags = configuration.precomputed!.response.data.attributes.flags
+      flags.numeric = { ...flags['test-flag'], variationType: 'number', variationValue: value }
+      const provider = new DatadogCoreProvider(configuration)
+      const client = clientFor(provider)
+
+      await expect(client.getNumberDetails('numeric', -99.5, context)).resolves.toMatchObject({
+        value: -99.5,
+        errorCode: 'PARSE_ERROR',
+      })
+      expect(provider.getConfiguration()).toHaveProperty('precomputed.flagErrors.numeric')
+    }
+  )
 
   it.each([
     [ExperimentationOptOutMode.Disabled, ExperimentationOptOutMode.Disabled, false],
