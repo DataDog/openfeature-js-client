@@ -1707,6 +1707,7 @@ export declare class DependencyTelemetrySidecar {
 	discardDependencyExposures(metadata: object | undefined): void;
 	private deleteBatch;
 }
+type DependencyTelemetrySidecarApi = Pick<DependencyTelemetrySidecar, keyof DependencyTelemetrySidecar>;
 export interface DatadogNodeServerProviderOptions {
 	/**
 	 * Log experiment exposures
@@ -1718,7 +1719,7 @@ export interface DatadogNodeServerProviderOptions {
 	 * Internal sidecar consumed by the integration's root evaluation hook.
 	 * @internal
 	 */
-	dependencyTelemetrySidecar?: DependencyTelemetrySidecar;
+	dependencyTelemetrySidecar?: DependencyTelemetrySidecarApi;
 	/**
 	 * Timeout in milliseconds for provider initialization.
 	 * If the configuration is not set within this time, initialization will fail.
