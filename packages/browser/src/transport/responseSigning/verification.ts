@@ -241,6 +241,12 @@ export function parseCertificate(
       tbs.version === 2 && tbs.issuerUniqueID === undefined && tbs.subjectUniqueID === undefined,
       'invalid-certificate'
     )
+    // RFC 5280 section 4.1.2.2: a positive, non-zero serial of 1 to 20 content octets. checkDer has checked minimal DER.
+    const serial = new Uint8Array(tbs.serialNumber)
+    requireCondition(
+      serial.length >= 1 && serial.length <= 20 && !(serial[0] & 0x80) && serial.some((byte) => byte !== 0),
+      'invalid-certificate'
+    )
     for (const algorithm of [tbs.signature, certificate.signatureAlgorithm]) {
       requireCondition(
         algorithm.algorithm === ECDSA_SHA256 && algorithm.parameters === undefined,

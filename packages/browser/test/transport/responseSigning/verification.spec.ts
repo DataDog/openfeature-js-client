@@ -873,6 +873,7 @@ describe('ffe-v1 algorithm rules', () => {
     new AlgorithmIdentifier({ algorithm: oid, ...(parameters && { parameters }) })
   const spkiOf = (key: KeyObject) => new Uint8Array(key.export({ format: 'der', type: 'spki' }))
   interface Change {
+    serial?: Uint8Array
     spki?: Uint8Array
     tbsAlgorithm?: AlgorithmIdentifier
     outerAlgorithm?: AlgorithmIdentifier
@@ -883,6 +884,7 @@ describe('ffe-v1 algorithm rules', () => {
     const { node, issuer } = roles[role]
     const certificate = AsnConvert.parse(Buffer.from(node.der), Certificate)
     const tbs = certificate.tbsCertificate
+    if (change.serial) tbs.serialNumber = new Uint8Array(change.serial).buffer
     if (change.spki) tbs.subjectPublicKeyInfo = AsnConvert.parse(Buffer.from(change.spki), SubjectPublicKeyInfo)
     if (change.tbsAlgorithm) tbs.signature = change.tbsAlgorithm
     const tbsDer = Buffer.from(AsnConvert.serialize(tbs))
@@ -971,6 +973,27 @@ describe('ffe-v1 algorithm rules', () => {
       name: 'ResponseVerificationError',
       reason: 'invalid-certificate',
       rule: 'chain',
+    })
+  })
+  const octets = (...parts: Array<number | [number, number]>) =>
+    Uint8Array.from(parts.flatMap((part) => (Array.isArray(part) ? Array(part[1]).fill(part[0]) : [part])))
+  describe.each(Object.keys(roles) as Role[])('%s serial number (RFC 5280 4.1.2.2)', (role) => {
+    test.each([
+      ['01', octets(1)],
+      ['20 octets, 7f first', octets(0x7f, [0x11, 19])],
+      ['20 octets with a leading 00 for a high bit', octets(0, 0x80, [0x11, 18])],
+    ])('%s is accepted', (_name, serial) => {
+      expect(() => parseCertificate(vary(role, { serial }), role)).not.toThrow()
+    })
+    test.each([
+      ['zero (00)', octets(0)],
+      ['-1 (ff)', octets(0xff)],
+      ['negative, 20 octets', octets(0x80, [0, 19])],
+      ['21 octets', octets(1, [0x11, 20])],
+      ['21 octets with a leading 00', octets(0, 0x80, [0x11, 19])],
+      ['32 octets', octets(1, [0x11, 31])],
+    ])('%s is rejected', (_name, serial) => {
+      expect(() => parseCertificate(vary(role, { serial }), role)).toThrow('(invalid-certificate)')
     })
   })
   test('a chain with a P-384 leaf key fails verification with invalid-certificate', async () => {
