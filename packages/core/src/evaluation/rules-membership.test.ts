@@ -1,7 +1,8 @@
 import type { EvaluationContext, EvaluationContextValue, Logger } from '@openfeature/core'
 import { prepareUniversalFlagConfiguration } from '../configuration/prepared-activation'
 import { evaluateRulesBasedConfiguration } from './evaluation'
-import { isValidRule, isValidStringList, matchesRule, OperatorType, type Rule } from './rules'
+import { isValidStringList } from './membership-index'
+import { isValidRule, matchesRule, OperatorType, type Rule } from './rules'
 import type { UniversalFlagConfigurationV1 } from './ufc-v1'
 
 const logger: Logger = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} }
@@ -270,3 +271,73 @@ function jsonConfiguration(
     },
   } as unknown as UniversalFlagConfigurationV1
 }
+
+describe('ONE_OF index, configuration shapes', () => {
+  const evaluateFlag = (configuration: UniversalFlagConfigurationV1, value: string) =>
+    evaluateRulesBasedConfiguration(configuration, 'string', 'flag', 'default', { targetingKey: 's', value }, logger)
+
+  it.each([OperatorType.ONE_OF, OperatorType.NOT_ONE_OF] as const)(
+    'keeps a %s flag with a non-string element invalid, prepared or not',
+    (operator) => {
+      const list = ['a', 1, 'b'] as unknown as string[]
+      for (const configuration of [
+        prepareUniversalFlagConfiguration(jsonConfiguration(operator, list)),
+        jsonConfiguration(operator, [...list]),
+      ]) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          expect(evaluateFlag(configuration, 'a')).toMatchObject({
+            value: 'default',
+            reason: 'ERROR',
+            errorCode: 'PARSE_ERROR',
+          })
+        }
+      }
+    }
+  )
+
+  it('reads no element of an indexed list after validation', () => {
+    let counting = false
+    let reads = 0
+    const list = new Proxy(
+      Array.from({ length: 1000 }, (_, index) => `id-${index}`),
+      {
+        get(target, key, receiver) {
+          if (counting && typeof key === 'string' && /^\d+$/.test(key)) reads++
+          return Reflect.get(target, key, receiver)
+        },
+      }
+    )
+    const indexed = rule(OperatorType.ONE_OF, list)
+    expect(isValidRule(indexed)).toBe(true)
+    counting = true
+    expect(matchesRule(indexed, { value: 'id-999' })).toBe(true)
+    expect(matchesRule(indexed, { value: 'id-1000' })).toBe(false)
+    expect(matchesRule(rule(OperatorType.NOT_ONE_OF, list), { value: 'id-1000' })).toBe(true)
+    expect(isValidRule(indexed)).toBe(true)
+    expect(reads).toBe(0)
+  })
+
+  it('prepares the other flags when one flag has a throwing accessor', () => {
+    const configuration = jsonConfiguration(OperatorType.ONE_OF, ['a', 'b'])
+    Object.assign(configuration.flags, {
+      broken: {
+        key: 'broken',
+        enabled: true,
+        variationType: 'STRING',
+        variations: {},
+        allocations: [
+          {
+            key: 'broken',
+            get rules() {
+              throw new Error('accessor')
+            },
+            splits: [],
+          },
+        ],
+      },
+    })
+
+    const prepared = prepareUniversalFlagConfiguration(configuration)
+    expect(evaluateFlag(prepared, 'a')).toMatchObject({ value: 'listed', reason: 'TARGETING_MATCH' })
+  })
+})

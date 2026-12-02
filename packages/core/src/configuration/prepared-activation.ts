@@ -1,5 +1,5 @@
 import { type OptOutInstant, parseOptOutInstant } from '../evaluation/experimentation-opt-out'
-import { prepareMembershipIndexes } from '../evaluation/rules'
+import { prepareJsonMembershipIndexes } from '../evaluation/membership-index'
 import type { Allocation, Flag, UniversalFlagConfigurationV1 } from '../evaluation/ufc-v1'
 
 export type RandomizationActivation =
@@ -47,7 +47,12 @@ export function prepareUniversalFlagConfiguration(
     if (flag && Array.isArray(flag.allocations)) {
       prepareJsonFlagActivations(flag)
       // Servers pay for the ONE_OF indexes here, on receipt, instead of on the first evaluation.
-      prepareMembershipIndexes(flag.allocations)
+      // A shape that fails here, such as a throwing accessor, is left to per-flag validation.
+      try {
+        prepareJsonMembershipIndexes(flag.allocations)
+      } catch {
+        // The first evaluation of the flag reports it.
+      }
     }
   }
   return configuration

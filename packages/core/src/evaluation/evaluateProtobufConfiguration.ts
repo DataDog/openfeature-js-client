@@ -27,6 +27,7 @@ import { DependencyGraphError, FlagConfigurationError, InvalidContextError, Targ
 import { createEvaluationTimestampMetadata } from './evaluationMetadata'
 import { type ExperimentationOptOutPolicy, excludesExperimentAt, needsActivation } from './experimentation-opt-out'
 import { getOwnProperty } from './getOwnProperty'
+import { MIN_INDEXED_LIST_LENGTH } from './membership-index'
 import type { DependencyExposureTransaction } from './rules'
 import { compareVersions, isParsedVersion, parseVersion } from './semver'
 import { sha256 } from './sha256'
@@ -646,17 +647,18 @@ function variationValueCase(
   throw new FlagConfigurationError('Unsupported variation type')
 }
 
-// A list of one element keeps the scan; a Set is not faster there.
-const MIN_INDEXED_LIST_LENGTH = 2
-
 type InternedStringIndex = {
+  /** The string table the members were read from. */
+  strings: string[]
   /** The strings before the first invalid index: the only ones the scan can reach. */
   members: ReadonlySet<string>
   /** The first invalid string index. The scan throws there unless an earlier element matches. */
   invalidIndex: number | undefined
 }
 
-// Decoded configurations are not mutated after decoding, so the index list's identity is the key.
+// Decoded configurations are not mutated after decoding, so the index list's identity is the
+// key. The index also records its string table, and a list read through another table is
+// indexed again.
 const internedStringIndexes = new WeakMap<number[], InternedStringIndex>()
 const sha256Indexes = new WeakMap<Uint8Array[], ReadonlySet<string>>()
 
@@ -665,10 +667,13 @@ function containsInternedString(indexes: number[], value: string, strings: strin
     return indexes.some((index) => atIndex(strings, index, 'condition string') === value)
   }
   let index = internedStringIndexes.get(indexes)
-  if (!index) {
+  if (index?.strings !== strings) {
     const members = new Set<string>()
     let invalidIndex: number | undefined
-    for (const stringIndex of indexes) {
+    for (let position = 0; position < indexes.length; position++) {
+      // Skip holes, as the scan's Array.some does.
+      if (!(position in indexes)) continue
+      const stringIndex = indexes[position]
       const member = strings[stringIndex]
       if (member === undefined) {
         invalidIndex = stringIndex
@@ -676,7 +681,7 @@ function containsInternedString(indexes: number[], value: string, strings: strin
       }
       members.add(member)
     }
-    index = { members, invalidIndex }
+    index = { strings, members, invalidIndex }
     internedStringIndexes.set(indexes, index)
   }
   if (index.members.has(value)) return true

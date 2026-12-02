@@ -1,9 +1,26 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { Logger } from '@openfeature/core'
-import { readScaleCases, SCALE_CASE_FILES, SCALE_SUITE_DIRECTORY, scaleResultOf } from '../../bench/scale-suite-cases'
+import type { EvaluationContext, FlagValue, FlagValueType, Logger, ResolutionDetails } from '@openfeature/core'
 import { prepareUniversalFlagConfiguration } from '../../src/configuration/prepared-activation'
 import { evaluateRulesBasedConfiguration, type UniversalFlagConfigurationV1 } from '../../src/evaluation'
+
+type ScaleCase = {
+  flag: string
+  defaultValue: FlagValue
+  attributes: Record<string, unknown>
+  result: Record<string, unknown>
+  type: FlagValueType
+  context: EvaluationContext
+}
+
+// Shared with bench/scale-suite.js, which runs on the built package and so stays JavaScript.
+const { readScaleCases, SCALE_CASE_FILES, SCALE_SUITE_DIRECTORY, scaleResultOf } =
+  require('../../bench/scale-suite-cases') as {
+    readScaleCases(suiteDirectory: string, caseFile: string): ScaleCase[]
+    SCALE_CASE_FILES: readonly string[]
+    SCALE_SUITE_DIRECTORY: string
+    scaleResultOf(testCase: ScaleCase, resolution: ResolutionDetails<FlagValue>): Record<string, unknown>
+  }
 
 const logger: Logger = { error: jest.fn(), warn: jest.fn(), info: jest.fn(), debug: jest.fn() }
 const configurationText = fs.readFileSync(path.join(SCALE_SUITE_DIRECTORY, 'ufc-config.json'), 'utf8')
@@ -37,7 +54,7 @@ describe('ffe-system-test-data scale suite', () => {
           flag: testCase.flag,
           attributes: testCase.attributes,
           ...scaleResultOf(testCase, resolution),
-        }).toEqual({ flag: testCase.flag, attributes: testCase.attributes, ...testCase.result })
+        }).toStrictEqual({ flag: testCase.flag, attributes: testCase.attributes, ...testCase.result })
       }
     })
 

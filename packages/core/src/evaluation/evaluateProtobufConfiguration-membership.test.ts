@@ -151,6 +151,7 @@ describe('protobuf membership index', () => {
   ] as const)('returns the results of the scan for random %s lists', (kind, randomList, lists) => {
     const next = random(kind === 'stringMembership' ? 0xabc : 0xdef)
     let errors = 0
+    let matches = 0
     for (let iteration = 0; iteration < lists; iteration++) {
       const list = randomList(next)
       const prepared = configuration(kind, list)
@@ -161,6 +162,7 @@ describe('protobuf membership index', () => {
         const expected = evaluate('scanned')
         const expectedNegated = evaluate('scannedNegated')
         if (expected.reason === 'ERROR') errors++
+        if (expected.reason === 'TARGETING_MATCH') matches++
         const actual = evaluate('indexed')
         const actualNegated = evaluate('indexedNegated')
         if (JSON.stringify([actual, actualNegated]) !== JSON.stringify([expected, expectedNegated])) {
@@ -171,6 +173,8 @@ describe('protobuf membership index', () => {
         }
       }
     }
+    // Both kinds must match some attributes, or the comparison would only see misses.
+    expect(matches).toBeGreaterThan(lists)
     if (kind === 'stringMembership') expect(errors).toBeGreaterThan(100)
   })
 
@@ -205,5 +209,92 @@ describe('protobuf membership index', () => {
     } finally {
       some.mockRestore()
     }
+  })
+})
+
+describe('protobuf membership index, constructed configurations', () => {
+  const evaluate = (prepared: ReturnType<typeof configuration>, value: string) =>
+    evaluateRulesBasedConfiguration(prepared, 'boolean', 'indexed', false, { targetingKey: 's', value }, logger)
+
+  it('reads a list shared by two configurations through each one’s string table', () => {
+    const first = FIXED_STRINGS.length
+    const one = configuration('stringMembership', [first, first + 1])
+    const other = configuration('stringMembership', [first + 2, first + 3])
+    const shared = one.conditions[0].kind
+    const target = other.conditions[0].kind
+    if (shared.case !== 'stringMembership' || target.case !== 'stringMembership')
+      throw new Error('unexpected condition')
+    target.value.stringIndexes = shared.value.stringIndexes
+    other.strings = [...other.strings]
+    other.strings[first] = 'only-in-other'
+
+    expect(evaluate(one, STRINGS[first])).toMatchObject({ value: true, reason: 'TARGETING_MATCH' })
+    expect(evaluate(other, STRINGS[first])).toMatchObject({ value: false, reason: 'STATIC' })
+    expect(evaluate(other, 'only-in-other')).toMatchObject({ value: true, reason: 'TARGETING_MATCH' })
+  })
+
+  it('skips the holes of a sparse list, as the scan does', () => {
+    const first = FIXED_STRINGS.length
+    const prepared = configuration('stringMembership', [first, first + 1])
+    const condition = prepared.conditions[0].kind
+    if (condition.case !== 'stringMembership') throw new Error('unexpected condition')
+    delete (condition.value.stringIndexes as unknown as Record<number, number>)[0]
+
+    expect(evaluate(prepared, STRINGS[first + 1])).toMatchObject({ value: true, reason: 'TARGETING_MATCH' })
+    expect(evaluate(prepared, STRINGS[first])).toMatchObject({ value: false, reason: 'STATIC' })
+  })
+
+  it.each([
+    ['a match before the invalid index', [1, STRINGS.length, 2], { value: true, reason: 'TARGETING_MATCH' }],
+    [
+      'a match after the invalid index',
+      [2, STRINGS.length, 1],
+      { reason: 'ERROR', errorCode: 'PARSE_ERROR', errorMessage: 'Invalid condition string index' },
+    ],
+    ['no match', [2, 0], { value: false, reason: 'STATIC' }],
+  ] as const)('indexes a flag-dependency variant list with %s', (_description, variantKeyStringIndexes, expected) => {
+    const variations = [
+      { keyStringIndex: 1, booleanValue: true },
+      { keyStringIndex: 2, booleanValue: false },
+    ]
+    const prepared = prepareRulesResponse(
+      fromJson(FlagsConfigurationSchema, {
+        environmentName: 'test',
+        createdAt: '2026-01-01T00:00:00Z',
+        strings: STRINGS,
+        conditions: [
+          {
+            flagEvaluationStringMembership: {
+              flagKeyStringIndex: 3,
+              variantKeyStringIndexes: [...variantKeyStringIndexes],
+            },
+          },
+        ],
+        flags: {
+          // The parent always evaluates to its variant "in" (string 1).
+          parent: {
+            variationType: 'VARIATION_TYPE_BOOLEAN',
+            variations,
+            allocations: [{ key: 'in', splits: [{ variationIndex: 0, reason: 'REASON_STATIC' }] }],
+          },
+          child: {
+            variationType: 'VARIATION_TYPE_BOOLEAN',
+            variations,
+            allocations: [
+              {
+                key: 'in',
+                targetingConditionIndex: 0,
+                splits: [{ variationIndex: 0, reason: 'REASON_TARGETING_MATCH' }],
+              },
+              { key: 'out', splits: [{ variationIndex: 1, reason: 'REASON_STATIC' }] },
+            ],
+          },
+        },
+      })
+    )
+
+    expect(
+      evaluateRulesBasedConfiguration(prepared, 'boolean', 'child', false, { targetingKey: 's' }, logger)
+    ).toMatchObject(expected)
   })
 })
