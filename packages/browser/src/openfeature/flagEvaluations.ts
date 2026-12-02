@@ -1,5 +1,11 @@
 import { addTelemetryDebug, type Context } from '@datadog/browser-core'
-import { FlagEvaluationAggregator, type FlagEvaluationEvent } from '@datadog/flagging-core'
+import {
+  type EnvironmentIdentity,
+  FlagEvaluationAggregator,
+  type FlagEvaluationEvent,
+  metadataEnvironmentIdentity,
+  withEnvironmentIdentity,
+} from '@datadog/flagging-core'
 import {
   ErrorCode,
   type EvaluationContext,
@@ -30,9 +36,13 @@ export function createFlagEvalEVPHook(
 ): ManagedTrackingHook {
   const transport = sharedTransport ?? createFlagEvaluationTransport(configuration)
   const flagEvaluationBatch = transport.batch
-  const completedDependencies = new WeakMap<
+  const completedEvaluations = new WeakMap<
     HookContext,
-    { context: EvaluationContext; evaluations: ReturnType<typeof getPrecomputedDependencyEvaluations> }
+    {
+      context: EvaluationContext
+      evaluations: ReturnType<typeof getPrecomputedDependencyEvaluations>
+      environment?: EnvironmentIdentity
+    }
   >()
   const aggregationInstanceId = ++aggregationInstances
   const debug = configuration.debug?.child({ channel: 'evaluation', aggregationInstanceId }) ?? NO_DEBUG
@@ -99,22 +109,32 @@ export function createFlagEvalEVPHook(
           if (!sharedTransport) transport.stop()
         }
       },
-      // Provider hooks run before application after hooks. Retain prerequisite
-      // telemetry in case a later hook replaces the successful root result.
+      // Provider hooks run before application after hooks. Retain prerequisite telemetry, the
+      // tracking context and the evaluated environment in case a later hook replaces the root result.
       after: (hookContext: HookContext, details: EvaluationDetails<FlagValue>) => {
         try {
           const evaluations = getPrecomputedDependencyEvaluations(details)
-          if (evaluations.length === 0) return
+          const environment = metadataEnvironmentIdentity(details.flagMetadata)
+          if (evaluations.length === 0 && !environment) return
           const context = getEvaluationTrackingContext(details, () => getEvaluationContext(hookContext.context))
-          completedDependencies.set(hookContext, { context, evaluations })
+          completedEvaluations.set(hookContext, { context, evaluations, environment })
         } catch {
           // Telemetry capture must not turn a successful evaluation into an error.
         }
       },
       // Failed evaluations skip `after`; `finally` receives the result returned to the application.
-      finally: (hookContext: HookContext, details: EvaluationDetails<FlagValue>) => {
-        const completed = completedDependencies.get(hookContext)
-        completedDependencies.delete(hookContext)
+      finally: (hookContext: HookContext, resultDetails: EvaluationDetails<FlagValue>) => {
+        const completed = completedEvaluations.get(hookContext)
+        completedEvaluations.delete(hookContext)
+        // A replacement result from a failed later hook has fresh metadata. Attribute its telemetry
+        // to the environment that was evaluated, without changing the result the application received.
+        const details =
+          completed?.environment && !metadataEnvironmentIdentity(resultDetails.flagMetadata)
+            ? withEnvironmentIdentity(
+                { ...resultDetails, flagMetadata: { ...resultDetails.flagMetadata } },
+                completed.environment
+              )
+            : resultDetails
         const evaluation = evaluationDebug(hookContext.context, debug)
         try {
           // OpenFeature can copy a customer hook's error.code without validation.

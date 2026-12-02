@@ -283,9 +283,11 @@ describe.each(['core', 'online'] as const)('%s provider evaluation tracking', (k
     expect(evaluationEvents()).toEqual([
       expect.objectContaining({
         flag: { key: flagKey },
+        environment,
         evaluation_count: 1,
         runtime_default_used: true,
         error: { message: 'GENERAL' },
+        targeting_key: expectedContext().targeting_key,
       }),
     ])
     expect(rumEvaluation).not.toHaveBeenCalled()
@@ -306,6 +308,25 @@ describe.each(['core', 'online'] as const)('%s provider evaluation tracking', (k
         runtime_default_used: false,
       }),
     ])
+  })
+
+  it('attributes a discarded result to the evaluated subject and environment after a context change', async () => {
+    await OpenFeature.setContext(domain, { targetingKey: 'subject-b', country: 'US' })
+    OpenFeature.addHooks({
+      after: () => {
+        throw new Error('after hook failed')
+      },
+    })
+
+    const details = client.getBooleanDetails(flagKey, false)
+    expect(details).toMatchObject({ value: false, reason: 'ERROR', errorCode: 'GENERAL' })
+    expect(details.flagMetadata).toEqual({})
+    jest.advanceTimersByTime(31_000)
+
+    const [event] = evaluationEvents()
+    expect(event).toMatchObject({ flag: { key: flagKey }, environment, runtime_default_used: true })
+    expect(event.targeting_key).toBe(`sha256_${createHash('sha256').update('subject-b').digest('hex')}`)
+    OpenFeature.clearHooks()
   })
 
   it('preserves the successful result and other tracking when RUM tracking throws', () => {

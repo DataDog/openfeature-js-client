@@ -25,6 +25,11 @@ export function precomputedEnvironmentIdentity(
   return identity(environment?.id, environment?.name)
 }
 
+/** Read the identity a completed evaluation already carries in its metadata. */
+export function metadataEnvironmentIdentity(metadata: FlagMetadata | undefined): EnvironmentIdentity | undefined {
+  return identity(metadata?.__dd_environment_id, metadata?.__dd_environment_name)
+}
+
 export function environmentIdentityMetadata(identity: EnvironmentIdentity | undefined): PrecomputedFlagMetadata {
   return identity
     ? {
