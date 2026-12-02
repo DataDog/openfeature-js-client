@@ -11,7 +11,16 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { TextDecoder, TextEncoder } from 'node:util'
 import { AsnConvert, OctetString } from '@peculiar/asn1-schema'
-import { BasicConstraints, Certificate, ExtendedKeyUsage, Extension, Extensions, Validity } from '@peculiar/asn1-x509'
+import {
+  AlgorithmIdentifier,
+  BasicConstraints,
+  Certificate,
+  ExtendedKeyUsage,
+  Extension,
+  Extensions,
+  SubjectPublicKeyInfo,
+  Validity,
+} from '@peculiar/asn1-x509'
 import { createResponseSigningController } from '../../../src/transport/responseSigning/controller'
 import { setBuildFloorForTests } from '../../../src/transport/responseSigning/exchange'
 import {
@@ -839,5 +848,143 @@ describe('leaf validity span', () => {
       const { validFrom, validTo } = new X509Certificate(Buffer.from(node.der))
       expect((Date.parse(validTo) - Date.parse(validFrom)) / 1000).toBeGreaterThan(432_300)
     }
+  })
+})
+
+/**
+ * ffe-v1 algorithm rules: every certificate signature is ecdsa-with-SHA256 (no parameters) in both the TBS and the
+ * outer algorithm, and every certificate key is id-ecPublicKey on prime256v1, uncompressed. Each case re-signs one
+ * certificate of a valid synthetic chain with one change, so the rule is the only failure.
+ */
+describe('ffe-v1 algorithm rules', () => {
+  const root = forge(templates.root, 'self', [caBasic(2)], [], 40 * 24 * 3600)
+  const upper = forge(templates.upper, root, [caBasic(1)], [], 30 * 24 * 3600)
+  const lower = forge(templates.lower, upper, [caBasic(0)], [], 20 * 24 * 3600)
+  const leaf = forge(templates.leaf, lower, [eku(FFE_EKU)], [], 3 * 24 * 3600)
+  const roles = {
+    leaf: { node: leaf, issuer: lower.privateKey },
+    intermediate: { node: lower, issuer: upper.privateKey },
+    anchor: { node: root, issuer: root.privateKey },
+  } as const
+  type Role = keyof typeof roles
+  const ECDSA_SHA256 = '1.2.840.10045.4.3.2'
+  const P256_OID_DER = new Uint8Array([6, 8, 42, 134, 72, 206, 61, 3, 1, 7]).buffer
+  const algorithm = (oid: string, parameters?: ArrayBuffer) =>
+    new AlgorithmIdentifier({ algorithm: oid, ...(parameters && { parameters }) })
+  const spkiOf = (key: KeyObject) => new Uint8Array(key.export({ format: 'der', type: 'spki' }))
+  interface Change {
+    spki?: Uint8Array
+    tbsAlgorithm?: AlgorithmIdentifier
+    outerAlgorithm?: AlgorithmIdentifier
+    hash?: string
+  }
+  /** Re-sign the certificate of `role` with one change. The issuer key signs, so only the changed rule fails. */
+  function vary(role: Role, change: Change = {}): Uint8Array {
+    const { node, issuer } = roles[role]
+    const certificate = AsnConvert.parse(Buffer.from(node.der), Certificate)
+    const tbs = certificate.tbsCertificate
+    if (change.spki) tbs.subjectPublicKeyInfo = AsnConvert.parse(Buffer.from(change.spki), SubjectPublicKeyInfo)
+    if (change.tbsAlgorithm) tbs.signature = change.tbsAlgorithm
+    const tbsDer = Buffer.from(AsnConvert.serialize(tbs))
+    const forged = new Certificate({
+      tbsCertificate: tbs,
+      signatureAlgorithm: change.outerAlgorithm ?? change.tbsAlgorithm ?? certificate.signatureAlgorithm,
+      signatureValue: new Uint8Array(sign(change.hash ?? 'sha256', tbsDer, issuer)).buffer,
+    })
+    return new Uint8Array(AsnConvert.serialize(forged))
+  }
+  function compressedP256(): Uint8Array {
+    const point = new Uint8Array(generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ format: 'der', type: 'spki' })).slice(-65)
+    const compressed = new Uint8Array(33)
+    compressed[0] = point[64] % 2 === 0 ? 2 : 3
+    compressed.set(point.subarray(1, 33), 1)
+    return new Uint8Array(
+      AsnConvert.serialize(
+        new SubjectPublicKeyInfo({
+          algorithm: algorithm('1.2.840.10045.2.1', P256_OID_DER),
+          subjectPublicKey: compressed.buffer,
+        })
+      )
+    )
+  }
+
+  test.each(Object.keys(roles) as Role[])('the re-signed %s without a change is accepted', (role) => {
+    expect(() => parseCertificate(vary(role), role)).not.toThrow()
+  })
+
+  const signatureCases: Array<[string, Change]> = [
+    ['ecdsa-with-SHA384', { tbsAlgorithm: algorithm('1.2.840.10045.4.3.3'), hash: 'sha384' }],
+    ['ecdsa-with-SHA512', { tbsAlgorithm: algorithm('1.2.840.10045.4.3.4'), hash: 'sha512' }],
+    ['ecdsa-with-SHA256 with NULL parameters', { tbsAlgorithm: algorithm(ECDSA_SHA256, new Uint8Array([5, 0]).buffer) }],
+    ['sha256WithRSAEncryption', { tbsAlgorithm: algorithm('1.2.840.113549.1.1.11', new Uint8Array([5, 0]).buffer) }],
+    ['Ed25519', { tbsAlgorithm: algorithm('1.3.101.112') }],
+    [
+      'an outer algorithm that differs from the TBS algorithm (SHA-384 outside)',
+      { outerAlgorithm: algorithm('1.2.840.10045.4.3.3'), hash: 'sha384' },
+    ],
+    [
+      'a TBS algorithm that differs from the outer algorithm (SHA-384 inside)',
+      { tbsAlgorithm: algorithm('1.2.840.10045.4.3.3'), outerAlgorithm: algorithm(ECDSA_SHA256) },
+    ],
+  ]
+  describe.each(Object.keys(roles) as Role[])('%s', (role) => {
+    test.each(signatureCases)('signature algorithm %s is rejected', (_name, change) => {
+      expect(() => parseCertificate(vary(role, change), role)).toThrow('(invalid-certificate)')
+    })
+    test.each([
+      ['P-384', () => spkiOf(generateKeyPairSync('ec', { namedCurve: 'P-384' }).publicKey)],
+      ['secp256k1', () => spkiOf(generateKeyPairSync('ec', { namedCurve: 'secp256k1' }).publicKey)],
+      ['Ed25519', () => spkiOf(generateKeyPairSync('ed25519').publicKey)],
+      ['RSA 2048', () => spkiOf(generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey)],
+      ['a compressed P-256 point', compressedP256],
+      [
+        'id-ecPublicKey without the curve parameter',
+        () => {
+          const info = AsnConvert.parse(Buffer.from(spkiOf(generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey)), SubjectPublicKeyInfo)
+          info.algorithm = algorithm('1.2.840.10045.2.1')
+          return new Uint8Array(AsnConvert.serialize(info))
+        },
+      ],
+    ])('a %s key is rejected', (_name, spki) => {
+      expect(() => parseCertificate(vary(role, { spki: spki() }), role)).toThrow('(invalid-certificate)')
+    })
+  })
+
+  /** A P-256 SPKI whose point is not on the curve: the DER is valid, and WebCrypto rejects the key. */
+  function offCurveSpki(): Uint8Array {
+    const spki = spkiOf(generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey)
+    spki[spki.length - 1] ^= 1
+    return spki
+  }
+  test.each([
+    ['leaf', (): [string, string[]] => [Buffer.from(vary('leaf', { spki: offCurveSpki() })).toString('base64'), [b64(lower), b64(upper)]]],
+    [
+      'intermediate',
+      (): [string, string[]] => [b64(leaf), [Buffer.from(vary('intermediate', { spki: offCurveSpki() })).toString('base64'), b64(upper)]],
+    ],
+  ])('a validly signed %s with an off-curve P-256 point is invalid-certificate, not a WebCrypto error', async (_role, parts) => {
+    const [leafBase64, intermediatesBase64] = parts()
+    expect(() => parseCertificate(Buffer.from(leafBase64, 'base64'), 'leaf')).not.toThrow()
+    const request = signingRequest()
+    const signer = { privateKey: leaf.privateKey, leafBase64, intermediatesBase64 }
+    await expect(verifyResponse(request, signedResponse(request, signer), [b64(root)], FIXTURE_NOW)).rejects.toMatchObject({
+      name: 'ResponseVerificationError',
+      reason: 'invalid-certificate',
+      rule: 'chain',
+    })
+  })
+  test('a chain with a P-384 leaf key fails verification with invalid-certificate', async () => {
+    const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-384' })
+    const leafDer = vary('leaf', { spki: spkiOf(publicKey) })
+    const request = signingRequest()
+    const signer = {
+      privateKey,
+      leafBase64: Buffer.from(leafDer).toString('base64'),
+      intermediatesBase64: [b64(lower), b64(upper)],
+    }
+    await expect(verifyResponse(request, signedResponse(request, signer), [b64(root)], FIXTURE_NOW)).rejects.toMatchObject({
+      reason: 'invalid-certificate',
+      rule: 'chain',
+    })
   })
 })

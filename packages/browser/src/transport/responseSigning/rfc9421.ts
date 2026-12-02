@@ -26,7 +26,7 @@ import {
   serializeInnerList,
   serializeItem,
 } from './structuredFields'
-import { verifyChain } from './verification'
+import { importPublicKey, verifyChain } from './verification'
 
 /**
  * Response signing: the FFE profile of RFC 9421 HTTP Message Signatures (ffe-system-test-data
@@ -483,13 +483,12 @@ export async function verifyResponse(
   // Never log the base: it holds the client token and authorization in clear text.
   const base = signatureBase(baseLines, input)
   const subtle = cryptoProvider().subtle
-  const key = await subtle.importKey(
-    'raw',
-    chain.leaf.certificate.tbsCertificate.subjectPublicKeyInfo.subjectPublicKey,
-    { name: 'ECDSA', namedCurve: 'P-256' },
-    false,
-    ['verify']
-  )
+  let key: CryptoKey
+  try {
+    key = await importPublicKey(chain.leaf)
+  } catch (error) {
+    throw new ResponseVerificationError((error as ResponseVerificationError).reason, undefined, 'chain')
+  }
   check(
     await subtle.verify(
       { name: 'ECDSA', hash: 'SHA-256' },

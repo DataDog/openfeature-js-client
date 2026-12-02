@@ -26,6 +26,12 @@ signature with the chain credentials above. Its signatures are low-s.
 - `verification.spec.ts` covers the chain fixture table, the bundled root, the
   leaf floor, the clock floors, and synthetic chains that change one
   certificate-profile rule at a time.
+- `verification.spec.ts` also has the ffe-v1 algorithm rules: every certificate
+  signature is `ecdsa-with-SHA256` without parameters, and every certificate key
+  is an uncompressed P-256 point. Each case changes one field of one role.
+- `certificateFuzz.spec.ts` is a seeded fuzz test of `parseCertificate` and of
+  `verifyResponse` with a malformed chain certificate. Every failure must be a
+  `ResponseVerificationError`. Set `FUZZ_SEED` and `FUZZ_RUNS` for a longer run.
 - `rfc9421.spec.ts` has one group for each verifier step and rule of PROFILE.md.
   Each rejection asserts the shared reason code and the rule code.
 - `structuredFields.spec.ts` tests the strict RFC 8941 parser and serializer.

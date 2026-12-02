@@ -317,14 +317,23 @@ export function parseCertificate(
     throw new ResponseVerificationError('invalid-certificate')
   }
 }
-async function importPublicKey(certificate: ParsedCertificate): Promise<CryptoKey> {
-  return cryptoProvider().subtle.importKey(
-    'raw',
-    certificate.certificate.tbsCertificate.subjectPublicKeyInfo.subjectPublicKey,
-    { name: 'ECDSA', namedCurve: 'P-256' },
-    false,
-    ['verify']
-  )
+/**
+ * The P-256 key of a parsed certificate. WebCrypto rejects a point that is not on the curve with a DOMException; that is
+ * a certificate failure, so it maps to `invalid-certificate`.
+ */
+export async function importPublicKey(certificate: ParsedCertificate): Promise<CryptoKey> {
+  const subtle = cryptoProvider().subtle
+  try {
+    return await subtle.importKey(
+      'raw',
+      certificate.certificate.tbsCertificate.subjectPublicKeyInfo.subjectPublicKey,
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify']
+    )
+  } catch {
+    throw new ResponseVerificationError('invalid-certificate')
+  }
 }
 async function verifySignature(key: CryptoKey, signature: Uint8Array, bytes: Uint8Array): Promise<boolean> {
   return cryptoProvider().subtle.verify(
