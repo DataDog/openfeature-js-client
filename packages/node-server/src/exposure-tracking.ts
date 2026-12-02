@@ -9,9 +9,10 @@ import {
 
 /**
  * Shared provider/hook state for the tracer integration. Creates no uploader and installs no hooks.
- * Pass providerOptions without replacing its cache or sidecar. Register each sink only once,
- * through either createHook() or exposureChannel. Sharing this state also shares deduplication
- * and configuration-generation resets; the integration owns clear() at shutdown.
+ * Pass providerOptions without replacing its cache or sidecar. Use one sink per tracking state,
+ * registered once through either createHook() or exposureChannel. Dependency exposures go only to
+ * the first hook that finalizes them. Sharing this state also shares deduplication and
+ * configuration-generation resets; the integration owns clear() at shutdown.
  * @internal
  */
 export function createExposureTracking(options: { collectDependencyEvaluations?: boolean } = {}): {

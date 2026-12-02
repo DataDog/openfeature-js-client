@@ -37,12 +37,16 @@ export interface DatadogCoreProviderOptions {
   /** Experiment exclusion policy. Defaults to Disabled. */
   experimentationOptOutMode?: ExperimentationOptOutMode
   /**
-   * Caller-owned cache; generation changes call clear() without awaiting it, but onClose() does not.
+   * Caller-owned cache. Generation changes call clear() without awaiting it; onClose() never clears it.
+   * The provider never calls init(); initialize persistent caches before constructing the provider.
    * clear() must synchronously invalidate has(); deferred persistence must preserve later admissions.
    * Installs no hook or uploader. @internal
    */
   exposureCache?: AssignmentCache
-  /** Optional exposure sink owned by the tracer integration. Does not initialize an uploader. @internal */
+  /**
+   * Tracer-owned exposure sink. Installs a hook on provider.hooks; without exposureCache, the provider
+   * creates its own cache and clears it in onClose(). Does not initialize an uploader. @internal
+   */
   exposureChannel?: Channel<ExposureEvent>
   /** Consumed by the integration's root evaluation hook. @internal */
   dependencyTelemetrySidecar?: DependencyTelemetrySidecarApi

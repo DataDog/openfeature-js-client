@@ -1618,12 +1618,16 @@ export interface DatadogCoreProviderOptions {
 	/** Experiment exclusion policy. Defaults to Disabled. */
 	experimentationOptOutMode?: ExperimentationOptOutMode;
 	/**
-	 * Caller-owned cache; generation changes call clear() without awaiting it, but onClose() does not.
+	 * Caller-owned cache. Generation changes call clear() without awaiting it; onClose() never clears it.
+	 * The provider never calls init(); initialize persistent caches before constructing the provider.
 	 * clear() must synchronously invalidate has(); deferred persistence must preserve later admissions.
 	 * Installs no hook or uploader. @internal
 	 */
 	exposureCache?: AssignmentCache;
-	/** Optional exposure sink owned by the tracer integration. Does not initialize an uploader. @internal */
+	/**
+	 * Tracer-owned exposure sink. Installs a hook on provider.hooks; without exposureCache, the provider
+	 * creates its own cache and clears it in onClose(). Does not initialize an uploader. @internal
+	 */
 	exposureChannel?: Channel<ExposureEvent>;
 	/** Consumed by the integration's root evaluation hook. @internal */
 	dependencyTelemetrySidecar?: DependencyTelemetrySidecarApi;
@@ -1655,9 +1659,10 @@ export declare class DatadogCoreProvider implements Provider {
 }
 /**
  * Shared provider/hook state for the tracer integration. Creates no uploader and installs no hooks.
- * Pass providerOptions without replacing its cache or sidecar. Register each sink only once,
- * through either createHook() or exposureChannel. Sharing this state also shares deduplication
- * and configuration-generation resets; the integration owns clear() at shutdown.
+ * Pass providerOptions without replacing its cache or sidecar. Use one sink per tracking state,
+ * registered once through either createHook() or exposureChannel. Dependency exposures go only to
+ * the first hook that finalizes them. Sharing this state also shares deduplication and
+ * configuration-generation resets; the integration owns clear() at shutdown.
  * @internal
  */
 export declare function createExposureTracking(options?: {
