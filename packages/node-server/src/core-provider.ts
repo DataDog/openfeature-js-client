@@ -5,6 +5,7 @@ import {
   evaluatePrecomputedConfiguration,
   type FlagsConfiguration,
   type FlagTypeToValue,
+  getFlagsConfigurationError,
   getPrecomputedContext,
   LRUInMemoryAssignmentCache,
   parsePrecomputedConfigurationResponse,
@@ -34,6 +35,8 @@ import {
 } from './tracking'
 
 export interface DatadogCoreProviderOptions {
+  /** Initial locally supplied configuration. No configuration requests are made. */
+  configuration: FlagsConfiguration
   /** Experiment exclusion policy. Defaults to Disabled. */
   experimentationOptOutMode?: ExperimentationOptOutMode
   /**
@@ -65,9 +68,13 @@ export class DatadogCoreProvider implements Provider {
   private readonly dependencyTelemetrySidecar: DependencyTelemetrySidecarApi
 
   // No initialize(): a valid configuration is required before OpenFeature registration.
-  constructor(configuration: FlagsConfiguration, options: DatadogCoreProviderOptions = {}) {
-    this.experimentationOptOutMode = resolveExperimentationOptOutMode(options.experimentationOptOutMode)
-    this.configuration = snapshotConfiguration(configuration)
+  constructor(options: DatadogCoreProviderOptions) {
+    this.experimentationOptOutMode = resolveExperimentationOptOutMode(options?.experimentationOptOutMode)
+    try {
+      this.configuration = snapshotConfiguration(options.configuration)
+    } catch {
+      throw invalidConfiguration()
+    }
     this.dependencyTelemetrySidecar = options.dependencyTelemetrySidecar ?? new DependencyTelemetrySidecar(false)
     this.exposureCache = options.exposureCache
     this.ownsExposureCache = options.exposureCache === undefined && options.exposureChannel !== undefined
@@ -155,9 +162,18 @@ export class DatadogCoreProvider implements Provider {
     const configuration = this.configuration
     const targetingContext = stripAssignmentToken(context)
     let details: ResolutionDetails<FlagTypeToValue<T>>
-    if (configuration.rules) {
+    const rules = configuration.rules
+    if (
+      rules &&
+      (!configuration.precomputed ||
+        getFlagsConfigurationError(
+          { precomputed: configuration.precomputed },
+          targetingContext,
+          this.experimentationOptOutMode
+        ) !== undefined)
+    ) {
       const trace = evaluateWithTrace(
-        configuration.rules.response,
+        rules.response,
         type,
         flagKey,
         defaultValue,
@@ -201,84 +217,93 @@ export class DatadogCoreProvider implements Provider {
 }
 
 function snapshotConfiguration(configuration: FlagsConfiguration): FlagsConfiguration {
+  const result: FlagsConfiguration = {}
   try {
     const rules = configuration.rules
     if (rules?.response.$typeName === 'datadog.ffe.flagging.ufc.v1.FlagsConfiguration') {
-      // Reuse the wire codec for validation and ownership. Ignore context-bound precomputed entries.
+      // Validate and copy each capability independently so a bad sibling cannot discard a usable one.
       const snapshot = configurationFromString(configurationToString({ rules }))
-      if (snapshot.rules) return snapshot
-    } else if (rules === undefined) {
-      const precomputed = configuration.precomputed
-      if (precomputed) {
-        const numericPlaceholderErrors = new Set<string>()
-        const validated = parsePrecomputedConfigurationResponse(precomputed.response, (key, issue) => {
-          if (issue.field === 'variationValue' && typeof issue.actual === 'number' && !Number.isFinite(issue.actual)) {
-            numericPlaceholderErrors.add(key)
-          }
+      result.rules = snapshot.rules
+    }
+  } catch {
+    // A separately usable precomputed capability can still be accepted.
+  }
+  try {
+    const precomputed = configuration.precomputed
+    if (precomputed) {
+      const numericPlaceholderErrors = new Set<string>()
+      const validated = parsePrecomputedConfigurationResponse(precomputed.response, (key, issue) => {
+        if (issue.field === 'variationValue' && typeof issue.actual === 'number' && !Number.isFinite(issue.actual)) {
+          numericPlaceholderErrors.add(key)
+        }
+      })
+      if ('error' in validated) throw new TypeError('Invalid precomputed response')
+      const response = validated.response
+      const attributes = response.data.attributes
+      const consent = attributes.observeFullEvaluationData
+      const featuresByKey = new Map<string, ReturnType<typeof snapshotFeatures>>()
+      const flags = Object.fromEntries(
+        Object.entries(attributes.flags).map(([key, flag]) => {
+          if (flag === null || typeof flag !== 'object' || Array.isArray(flag)) return [key, flag]
+          const { features, ...assignment } = flag
+          featuresByKey.set(key, snapshotFeatures(features))
+          return [key, assignment]
         })
-        if ('error' in validated) throw new TypeError('Invalid precomputed response')
-        const response = validated.response
-        const attributes = response.data.attributes
-        const consent = attributes.observeFullEvaluationData
-        const featuresByKey = new Map<string, ReturnType<typeof snapshotFeatures>>()
-        const flags = Object.fromEntries(
-          Object.entries(attributes.flags).map(([key, flag]) => {
-            if (flag === null || typeof flag !== 'object' || Array.isArray(flag)) return [key, flag]
-            const { features, ...assignment } = flag
-            featuresByKey.set(key, snapshotFeatures(features))
-            return [key, assignment]
-          })
-        )
-        const context = precomputed.context
-        const input = {
-          ...precomputed,
-          response: { ...response, data: { ...response.data, attributes: { ...attributes, flags } } },
-          context: context === undefined ? undefined : stripAssignmentToken(context),
+      )
+      const context = precomputed.context
+      const input = {
+        ...precomputed,
+        response: { ...response, data: { ...response.data, attributes: { ...attributes, flags } } },
+        context: context === undefined ? undefined : stripAssignmentToken(context),
+      }
+      const snapshot = configurationFromString(configurationToString({ precomputed: input }))
+      if (snapshot.precomputed) {
+        // Serialization hooks must not turn normalized consent back on.
+        const copiedAttributes = snapshot.precomputed.response.data.attributes
+        if (consent === undefined) delete copiedAttributes.observeFullEvaluationData
+        else copiedAttributes.observeFullEvaluationData = consent === true
+        for (const [key, features] of featuresByKey) {
+          if (!Object.prototype.hasOwnProperty.call(copiedAttributes.flags, key)) continue
+          const flag = copiedAttributes.flags[key]
+          if (flag !== null && typeof flag === 'object' && !Array.isArray(flag) && features !== undefined) {
+            flag.features = features
+          }
         }
-        const snapshot = configurationFromString(configurationToString({ precomputed: input }))
-        if (snapshot.precomputed) {
-          // Serialization hooks must not turn normalized consent back on.
-          const copiedAttributes = snapshot.precomputed.response.data.attributes
-          if (consent === undefined) delete copiedAttributes.observeFullEvaluationData
-          else copiedAttributes.observeFullEvaluationData = consent === true
-          for (const [key, features] of featuresByKey) {
-            if (!Object.prototype.hasOwnProperty.call(copiedAttributes.flags, key)) continue
-            const flag = copiedAttributes.flags[key]
-            if (flag !== null && typeof flag === 'object' && !Array.isArray(flag) && features !== undefined) {
-              flag.features = features
-            }
+        const validatedFlagErrors = { ...validated.flagErrors }
+        for (const key of numericPlaceholderErrors) {
+          // The codec restored and validated the numeric token; core reports its conversion as TYPE_MISMATCH.
+          if (Object.prototype.hasOwnProperty.call(snapshot.precomputed.invalidNumericSources ?? {}, key)) {
+            delete validatedFlagErrors[key]
           }
-          const validatedFlagErrors = { ...validated.flagErrors }
-          for (const key of numericPlaceholderErrors) {
-            // The codec restored and validated the numeric token; core reports its conversion as TYPE_MISMATCH.
-            if (Object.prototype.hasOwnProperty.call(snapshot.precomputed.invalidNumericSources ?? {}, key)) {
-              delete validatedFlagErrors[key]
-            }
-          }
-          const quarantinedKeys = Object.keys({ ...precomputed.flagErrors, ...validatedFlagErrors })
-          const flagErrors = {
-            ...Object.fromEntries(quarantinedKeys.map((key) => [key, 'Invalid precomputed flag configuration'])),
-            ...snapshot.precomputed.flagErrors,
-          }
-          if (Object.keys(flagErrors).length > 0) snapshot.precomputed.flagErrors = flagErrors
-          // The portable wire validates the response but cannot preserve in-memory Date values.
-          const detachedContext = getPrecomputedContext({ precomputed: input })
-          if (
-            detachedContext !== undefined &&
-            ((detachedContext.targetingKey !== undefined && typeof detachedContext.targetingKey !== 'string') ||
-              !isContextValue(detachedContext))
-          ) {
-            throw new TypeError('Invalid precomputed context')
-          }
-          snapshot.precomputed.context = detachedContext
-          return snapshot
         }
+        const quarantinedKeys = Object.keys({ ...precomputed.flagErrors, ...validatedFlagErrors })
+        const flagErrors = {
+          ...Object.fromEntries(quarantinedKeys.map((key) => [key, 'Invalid precomputed flag configuration'])),
+          ...snapshot.precomputed.flagErrors,
+        }
+        if (Object.keys(flagErrors).length > 0) snapshot.precomputed.flagErrors = flagErrors
+        // The portable wire validates the response but cannot preserve in-memory Date values.
+        const detachedContext = getPrecomputedContext({ precomputed: input })
+        if (
+          detachedContext !== undefined &&
+          ((detachedContext.targetingKey !== undefined && typeof detachedContext.targetingKey !== 'string') ||
+            !isContextValue(detachedContext))
+        ) {
+          throw new TypeError('Invalid precomputed context')
+        }
+        snapshot.precomputed.context = detachedContext
+        return { ...result, ...snapshot }
       }
     }
   } catch {
-    // Caller-controlled configuration and accessor errors must not leak into diagnostics.
+    // A separately usable rules capability can still be accepted.
   }
-  throw new TypeError('DatadogCoreProvider requires a valid rules-based or precomputed configuration')
+  if (result.rules) return result
+  throw invalidConfiguration()
+}
+
+function invalidConfiguration(): TypeError {
+  return new TypeError('DatadogCoreProvider requires a valid rules-based or precomputed configuration')
 }
 
 function isContextValue(value: unknown): boolean {
@@ -320,9 +345,10 @@ function snapshotFeatures(features: unknown):
 }
 
 function configurationGeneration(configuration: FlagsConfiguration): string {
-  if (configuration.rules) {
-    const createdAt = configuration.rules.response.createdAt
-    return `rules:${createdAt?.seconds}:${createdAt?.nanos}`
-  }
-  return `precomputed:${configuration.precomputed!.response.data.attributes.createdAt}`
+  const createdAt = configuration.rules?.response.createdAt
+  const rules = configuration.rules ? `rules:${createdAt?.seconds}:${createdAt?.nanos}` : ''
+  const precomputed = configuration.precomputed
+    ? `precomputed:${configuration.precomputed.response.data.attributes.createdAt}`
+    : ''
+  return `${rules}|${precomputed}`
 }

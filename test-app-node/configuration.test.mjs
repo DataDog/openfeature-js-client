@@ -103,7 +103,7 @@ test('native ESM and CommonJS expose identical standalone helpers without OpenFe
 
 test('packed core provider evaluates and replaces local rules without OpenFeature or configuration fetching', async () => {
   const rules = configurationFromRulesBinary(new Uint8Array())
-  const provider = new DatadogCoreProvider(rules)
+  const provider = new DatadogCoreProvider({ configuration: rules })
   assert.equal('initialize' in provider, false)
   assert.deepEqual(provider.hooks, [])
   const logger = { debug() {}, info() {}, warn() {}, error() {} }
@@ -135,10 +135,10 @@ for (const [format, registration] of [
       sink.subscribe(record)
       const tracking = registration === 'explicit' ? createExposureTracking() : undefined
       try {
-        const provider = new DatadogCoreProvider(
-          format === 'rules' ? rules : precomputeConfiguration(rules, context),
-          tracking?.providerOptions ?? { exposureChannel: sink }
-        )
+        const provider = new DatadogCoreProvider({
+          configuration: format === 'rules' ? rules : precomputeConfiguration(rules, context),
+          ...(tracking?.providerOptions ?? { exposureChannel: sink }),
+        })
         OpenFeature.setProvider('offline-core', provider)
         const client = OpenFeature.getClient('offline-core')
         assert.equal(client.providerStatus, 'READY')
@@ -205,7 +205,7 @@ test('packed helpers fetch server rules and precompute a snapshot for the Node p
   })
   const context = { targetingKey: 'subject', country: 'US' }
   const snapshot = precomputeConfiguration(rules, context)
-  const provider = new DatadogCoreProvider(configurationFromString(configurationToString(snapshot)))
+  const provider = new DatadogCoreProvider({ configuration: configurationFromString(configurationToString(snapshot)) })
   const logger = { debug() {}, info() {}, warn() {}, error() {} }
   assert.equal(provider.getConfiguration().rules, undefined)
   assert.equal((await provider.resolveBooleanEvaluation('test-flag', false, context, logger)).value, true)
@@ -214,5 +214,23 @@ test('packed helpers fetch server rules and precompute a snapshot for the Node p
     'INVALID_CONTEXT'
   )
   assert.equal(requests, 1)
+  await provider.onClose()
+})
+
+test('packed core provider retains mixed capabilities and prefers matching precomputed assignments', async () => {
+  const fixture = require('./fixtures/rules-v1-wire.json')
+  const rules = configurationFromString(JSON.stringify(fixture))
+  const context = { targetingKey: 'subject', country: 'US' }
+  const snapshot = precomputeConfiguration(rules, context)
+  snapshot.precomputed.response.data.attributes.flags['test-flag'].variationValue = false
+  const provider = new DatadogCoreProvider({ configuration: { ...rules, ...snapshot } })
+  const logger = { debug() {}, info() {}, warn() {}, error() {} }
+  assert.ok(provider.getConfiguration().rules)
+  assert.ok(provider.getConfiguration().precomputed)
+  assert.equal((await provider.resolveBooleanEvaluation('test-flag', true, context, logger)).value, false)
+  assert.equal(
+    (await provider.resolveBooleanEvaluation('test-flag', false, { ...context, targetingKey: 'other' }, logger)).value,
+    true
+  )
   await provider.onClose()
 })

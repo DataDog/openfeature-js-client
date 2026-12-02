@@ -7,7 +7,6 @@ import {
   DatadogCoreProvider,
   ExperimentationOptOutMode,
   fetchRulesConfiguration,
-  precomputeConfiguration,
 } from '../src/rules-based'
 
 const context = { targetingKey: 'user-1', country: 'US' }
@@ -50,7 +49,7 @@ describe('DatadogCoreProvider offline initialization', () => {
     const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Network is unavailable'))
     const ready = jest.fn()
     OpenFeature.addHandler(ProviderEvents.Ready, ready)
-    const provider = new DatadogCoreProvider(rules())
+    const provider = new DatadogCoreProvider({ configuration: rules() })
     const client = clientFor(provider)
 
     expect(provider.metadata.name).toBe('datadog-core')
@@ -67,13 +66,13 @@ describe('DatadogCoreProvider offline initialization', () => {
   })
 
   it('also supports awaitable registration', async () => {
-    const provider = new DatadogCoreProvider(rules())
+    const provider = new DatadogCoreProvider({ configuration: rules() })
     await OpenFeature.setProviderAndWait(domain, provider)
     expect(OpenFeature.getClient(domain).providerStatus).toBe(ServerProviderStatus.READY)
   })
 
   it('evaluates each invocation context independently and supports optional OpenFeature hooks', async () => {
-    const client = clientFor(new DatadogCoreProvider(rules()))
+    const client = clientFor(new DatadogCoreProvider({ configuration: rules() }))
     const after = jest.fn()
     client.addHooks({ after })
     const first = client.getBooleanDetails('test-flag', false, context)
@@ -106,7 +105,7 @@ describe('DatadogCoreProvider offline initialization', () => {
       variationType: 5,
       variations: [{ ...flag.variations[0], value: { case: 'jsonStringIndex', value: jsonIndex } }],
     }
-    const client = clientFor(new DatadogCoreProvider(configuration))
+    const client = clientFor(new DatadogCoreProvider({ configuration }))
 
     await expect(client.getStringValue('string', 'default', context)).resolves.toBe('hello')
     await expect(client.getNumberValue('number', 0, context)).resolves.toBe(12.5)
@@ -117,7 +116,7 @@ describe('DatadogCoreProvider offline initialization', () => {
   })
 
   it('publishes configuration changes after the replacement is available', async () => {
-    const provider = new DatadogCoreProvider(rules())
+    const provider = new DatadogCoreProvider({ configuration: rules() })
     const client = clientFor(provider)
     let observed: Promise<boolean> | undefined
     const changed = jest.fn(() => {
@@ -137,7 +136,7 @@ describe('DatadogCoreProvider offline initialization', () => {
   it.each([ExperimentationOptOutMode.Disabled, ExperimentationOptOutMode.Immediate])(
     'uses the existing Node experimentation policy: %s',
     async (mode) => {
-      const client = clientFor(new DatadogCoreProvider(rules(), { experimentationOptOutMode: mode }))
+      const client = clientFor(new DatadogCoreProvider({ configuration: rules(), experimentationOptOutMode: mode }))
       const details = await client.getBooleanDetails('test-flag', false, {
         ...context,
         dd_experimentation_opt_out_at: 'invalid',
@@ -149,14 +148,15 @@ describe('DatadogCoreProvider offline initialization', () => {
   it('rejects unsupported experimentation policies', () => {
     expect(
       () =>
-        new DatadogCoreProvider(rules(), {
+        new DatadogCoreProvider({
+          configuration: rules(),
           experimentationOptOutMode: 'future_experiments_only' as ExperimentationOptOutMode,
         })
     ).toThrow('experimentationOptOutMode must be disabled or immediate')
   })
 
   it('keeps serving the active rules while a caller-controlled refresh is in flight', async () => {
-    const provider = new DatadogCoreProvider(rules())
+    const provider = new DatadogCoreProvider({ configuration: rules() })
     const client = clientFor(provider)
     let complete!: (response: Response) => void
     const fetch = jest.fn(
@@ -181,7 +181,7 @@ describe('DatadogCoreProvider offline initialization', () => {
   it.each(['http', 'decode', 'transport', 'timeout'])(
     'retains the last good rules after a %s refresh failure',
     async (failure) => {
-      const provider = new DatadogCoreProvider(rules())
+      const provider = new DatadogCoreProvider({ configuration: rules() })
       const client = clientFor(provider)
       const error = jest.fn()
       const changed = jest.fn()
@@ -222,8 +222,8 @@ describe('DatadogCoreProvider offline initialization', () => {
     configurationFromString(JSON.stringify({ version: 1, rules: { response: 'invalid protobuf' } })),
     { precomputed: {} },
   ])('rejects unusable bootstrap data and preserves the active snapshot on an invalid update: %j', async (invalid) => {
-    expect(() => new DatadogCoreProvider(invalid as FlagsConfiguration)).toThrow(TypeError)
-    const provider = new DatadogCoreProvider(rules())
+    expect(() => new DatadogCoreProvider({ configuration: invalid as FlagsConfiguration })).toThrow(TypeError)
+    const provider = new DatadogCoreProvider({ configuration: rules() })
     const client = clientFor(provider)
     const changed = jest.fn()
     provider.events.addHandler(ProviderEvents.ConfigurationChanged, changed)
@@ -236,7 +236,7 @@ describe('DatadogCoreProvider offline initialization', () => {
 
   it('owns its configuration instead of exposing mutable caller state', async () => {
     const input = rules()
-    const provider = new DatadogCoreProvider(input)
+    const provider = new DatadogCoreProvider({ configuration: input })
     const client = clientFor(provider)
     input.rules!.response.flags = {}
     const copy = provider.getConfiguration()
@@ -249,26 +249,22 @@ describe('DatadogCoreProvider offline initialization', () => {
     await expect(client.getBooleanValue('test-flag', true, context)).resolves.toBe(false)
   })
 
-  it('uses rules rather than context-specific assignments in a mixed configuration', async () => {
-    const configuration = rules()
-    const precomputed = precomputeConfiguration(rules(false), context)
-    const provider = new DatadogCoreProvider({ ...configuration, ...precomputed })
-    const client = clientFor(provider)
-    expect(provider.getConfiguration().precomputed).toBeUndefined()
-
-    await expect(client.getBooleanValue('test-flag', false, context)).resolves.toBe(true)
-    await expect(
-      client.getBooleanValue('test-flag', false, { ...context, targetingKey: 'another-user' })
-    ).resolves.toBe(true)
-    provider.setConfiguration({ ...configuration, ...precomputed })
-    expect(provider.getConfiguration().precomputed).toBeUndefined()
+  it('sanitizes errors from the initial configuration option', () => {
+    const options = Object.defineProperty({}, 'configuration', {
+      get() {
+        throw new Error('private configuration data')
+      },
+    }) as ConstructorParameters<typeof DatadogCoreProvider>[0]
+    expect(() => new DatadogCoreProvider(options)).toThrow(
+      new TypeError('DatadogCoreProvider requires a valid rules-based or precomputed configuration')
+    )
   })
 
   it('keeps using the last configuration as it ages without an implicit expiry', async () => {
     const configuration = configurationFromString(
       JSON.stringify({ ...rulesWire, rules: { ...rulesWire.rules, fetchedAt: Date.now() } })
     )
-    const client = clientFor(new DatadogCoreProvider(configuration))
+    const client = clientFor(new DatadogCoreProvider({ configuration }))
 
     jest.setSystemTime(Date.now() + 24 * 60 * 60 * 1000)
 
@@ -282,10 +278,10 @@ describe('DatadogCoreProvider offline initialization', () => {
         throw new Error('private configuration data')
       },
     })
-    const provider = new DatadogCoreProvider(rules())
+    const provider = new DatadogCoreProvider({ configuration: rules() })
     const client = clientFor(provider)
 
-    expect(() => new DatadogCoreProvider(invalid)).toThrow(
+    expect(() => new DatadogCoreProvider({ configuration: invalid })).toThrow(
       new TypeError('DatadogCoreProvider requires a valid rules-based or precomputed configuration')
     )
     expect(() => provider.setConfiguration(invalid)).toThrow(
@@ -295,7 +291,7 @@ describe('DatadogCoreProvider offline initialization', () => {
   })
 
   it('accepts an intentionally empty rules configuration and preserves ordinary evaluation errors', async () => {
-    const provider = new DatadogCoreProvider(rules())
+    const provider = new DatadogCoreProvider({ configuration: rules() })
     const client = clientFor(provider)
     await expect(client.getStringDetails('test-flag', 'fallback', context)).resolves.toMatchObject({
       value: 'fallback',

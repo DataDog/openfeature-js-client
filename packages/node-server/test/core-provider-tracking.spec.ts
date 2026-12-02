@@ -66,7 +66,7 @@ describe('DatadogCoreProvider optional tracking', () => {
   })
 
   it('does not install exposure tracking by default', async () => {
-    const provider = new DatadogCoreProvider(rules())
+    const provider = new DatadogCoreProvider({ configuration: rules() })
     const client = clientFor(provider)
     expect(provider.hooks).toEqual([])
     const result = await client.getBooleanDetails('test-flag', false, context)
@@ -81,19 +81,85 @@ describe('DatadogCoreProvider optional tracking', () => {
     const countryIndex = strings.indexOf('country')
     expect(countryIndex).toBeGreaterThanOrEqual(0)
     strings[countryIndex] = 'dd_assignment_token'
-    const client = clientFor(new DatadogCoreProvider(configuration))
+    const client = clientFor(new DatadogCoreProvider({ configuration }))
 
     await expect(
       client.getBooleanDetails('test-flag', false, { ...context, dd_assignment_token: 'US' })
     ).resolves.toMatchObject({ reason: 'SPLIT' })
   })
 
+  it('tracks selected precomputed roots and preserves dependency tracking when falling back to rules', async () => {
+    const tracking = createExposureTracking({ collectDependencyEvaluations: true })
+    const sink = channel()
+    const precomputed = precomputeConfiguration(rules(), context)
+    precomputed.precomputed!.response.data.attributes.flags['test-flag'].variationValue = false
+    const configuration = { ...dependentRules(), ...precomputed }
+    const provider = new DatadogCoreProvider({ configuration, ...tracking.providerOptions })
+    provider.hooks.push(tracking.createHook(sink))
+    const client = clientFor(provider)
+    const dependencies: string[][] = []
+    client.addHooks({
+      after: (hookContext, details) => {
+        dependencies.push(
+          tracking.providerOptions.dependencyTelemetrySidecar
+            .takeDependencyEvaluations(details.flagMetadata, undefined, hookContext.context)
+            .map((evaluation) => evaluation.flagKey)
+        )
+      },
+    })
+
+    await expect(client.getBooleanValue('test-flag', true, context)).resolves.toBe(false)
+    await expect(
+      client.getBooleanValue('test-flag', false, { ...context, targetingKey: 'another-subject' })
+    ).resolves.toBe(true)
+
+    expect(dependencies).toEqual([[], ['prerequisite']])
+    expect(sink.publish.mock.calls.map(([event]) => (event as ExposureEvent).flag.key)).toEqual([
+      'test-flag',
+      'prerequisite',
+      'test-flag',
+    ])
+  })
+
+  it.each(['rules', 'precomputed'] as const)(
+    'resets exposure state when the %s timestamp changes in a mixed configuration',
+    async (capability) => {
+      const configuration = { ...rules(), ...precomputeConfiguration(rules(), context) }
+      const sink = channel()
+      const provider = new DatadogCoreProvider({ configuration, exposureChannel: sink })
+      const client = clientFor(provider)
+      await client.getBooleanValue('test-flag', false, context)
+      await client.getBooleanValue('test-flag', false, context)
+      expect(sink.publish).toHaveBeenCalledTimes(1)
+
+      const sameGeneration = provider.getConfiguration()
+      sameGeneration.precomputed!.response.data.attributes.flags['test-flag'].variationValue = false
+      provider.setConfiguration(sameGeneration)
+      const repeated = await client.getBooleanDetails('test-flag', true, context)
+      expect(repeated.value).toBe(false)
+      expect(repeated.flagMetadata.__dd_exposure_cache_hit).toBe(true)
+      expect(sink.publish).toHaveBeenCalledTimes(1)
+
+      const next = provider.getConfiguration()
+      if (capability === 'rules') next.rules!.response.createdAt!.seconds += BigInt(1)
+      else {
+        const attributes = next.precomputed!.response.data.attributes
+        attributes.createdAt = new Date(Date.parse(attributes.createdAt) + 1000).toISOString()
+      }
+      provider.setConfiguration(next)
+      const details = await client.getBooleanDetails('test-flag', false, context)
+      expect(details.flagMetadata.__dd_exposure_cache_hit).toBe(false)
+      expect(sink.publish).toHaveBeenCalledTimes(2)
+    }
+  )
+
   it.each(['implicit', 'explicit'])(
     'excludes assignment tokens from root and dependency exposures with %s tracking',
     async (registration) => {
       const tracking = createExposureTracking({ collectDependencyEvaluations: true })
       const sink = channel()
-      const provider = new DatadogCoreProvider(dependentRules(), {
+      const provider = new DatadogCoreProvider({
+        configuration: dependentRules(),
         ...tracking.providerOptions,
         ...(registration === 'implicit' ? { exposureChannel: sink } : {}),
       })
@@ -141,7 +207,7 @@ describe('DatadogCoreProvider optional tracking', () => {
       const tracking = createExposureTracking()
       const sink = channel()
       const configuration = snapshot(rules())
-      const provider = new DatadogCoreProvider(configuration, tracking.providerOptions)
+      const provider = new DatadogCoreProvider({ configuration, ...tracking.providerOptions })
       const client = clientFor(provider)
       expect(provider.hooks).toEqual([])
       await client.getBooleanValue('test-flag', false, context)
@@ -175,7 +241,7 @@ describe('DatadogCoreProvider optional tracking', () => {
   it('explicit exposure tracking preserves dependency exposures and late-error rollback', async () => {
     const tracking = createExposureTracking()
     const sink = channel()
-    const provider = new DatadogCoreProvider(dependentRules(), tracking.providerOptions)
+    const provider = new DatadogCoreProvider({ configuration: dependentRules(), ...tracking.providerOptions })
     provider.hooks.push(tracking.createHook(sink))
     const client = clientFor(provider)
     await client.getBooleanValue('test-flag', false, context, {
@@ -198,11 +264,14 @@ describe('DatadogCoreProvider optional tracking', () => {
   it('scopes a client exposure hook to its provider and rolls back late hook errors', async () => {
     const tracking = createExposureTracking()
     const sink = channel()
-    const provider = new DatadogCoreProvider(dependentRules(), { ...tracking.providerOptions })
+    const provider = new DatadogCoreProvider({ configuration: dependentRules(), ...tracking.providerOptions })
     const client = clientFor(provider)
     client.addHooks(tracking.createHook(sink))
     const unrelatedSink = channel()
-    OpenFeature.setProvider('unrelated-tracking', new DatadogCoreProvider(rules(), { exposureChannel: unrelatedSink }))
+    OpenFeature.setProvider(
+      'unrelated-tracking',
+      new DatadogCoreProvider({ configuration: rules(), exposureChannel: unrelatedSink })
+    )
     await expect(
       OpenFeature.getClient('unrelated-tracking').getBooleanValue('test-flag', false, context)
     ).resolves.toBe(true)
@@ -236,7 +305,7 @@ describe('DatadogCoreProvider optional tracking', () => {
     async (collect) => {
       const tracking = createExposureTracking({ collectDependencyEvaluations: collect })
       const sink = channel()
-      const provider = new DatadogCoreProvider(dependentRules(), tracking.providerOptions)
+      const provider = new DatadogCoreProvider({ configuration: dependentRules(), ...tracking.providerOptions })
       provider.hooks.push(tracking.createHook(sink))
       const client = clientFor(provider)
       const evaluations: string[] = []
@@ -283,7 +352,11 @@ describe('DatadogCoreProvider optional tracking', () => {
     const tracking = createExposureTracking()
     const set = jest.spyOn(tracking.providerOptions.exposureCache, 'set')
     const sink = channel()
-    const provider = new DatadogCoreProvider(rules(), { ...tracking.providerOptions, exposureChannel: sink })
+    const provider = new DatadogCoreProvider({
+      configuration: rules(),
+      ...tracking.providerOptions,
+      exposureChannel: sink,
+    })
     const client = clientFor(provider)
     await client.getBooleanValue('test-flag', false, context)
     expect(sink.publish).toHaveBeenCalledTimes(1)
@@ -302,7 +375,7 @@ describe('DatadogCoreProvider optional tracking', () => {
         return Promise.reject(resetError)
       })
       const cache: AssignmentCache = { init: async () => {}, set: jest.fn(), has: () => false, clear }
-      const provider = new DatadogCoreProvider(rules(), { exposureCache: cache })
+      const provider = new DatadogCoreProvider({ configuration: rules(), exposureCache: cache })
       const client = clientFor(provider)
       const changed = jest.fn()
       provider.events.addHandler(ProviderEvents.ConfigurationChanged, changed)
@@ -323,7 +396,7 @@ describe('DatadogCoreProvider optional tracking', () => {
 
   it('clears a provider-owned cache on close', async () => {
     const clear = jest.spyOn(LRUInMemoryAssignmentCache.prototype, 'clear')
-    const provider = new DatadogCoreProvider(rules(), { exposureChannel: channel() })
+    const provider = new DatadogCoreProvider({ configuration: rules(), exposureChannel: channel() })
     await provider.onClose()
     expect(clear).toHaveBeenCalledTimes(1)
   })
@@ -332,7 +405,11 @@ describe('DatadogCoreProvider optional tracking', () => {
     const tracking = createExposureTracking()
     const clear = jest.spyOn(tracking.providerOptions.exposureCache, 'clear')
     const sink = channel()
-    const provider = new DatadogCoreProvider(rules(), { ...tracking.providerOptions, exposureChannel: sink })
+    const provider = new DatadogCoreProvider({
+      configuration: rules(),
+      ...tracking.providerOptions,
+      exposureChannel: sink,
+    })
     const client = clientFor(provider)
     await client.getBooleanValue('test-flag', false, context)
     expect(sink.publish).toHaveBeenCalledTimes(1)
@@ -345,8 +422,8 @@ describe('DatadogCoreProvider optional tracking', () => {
   it('leaves a shared cache on close, but resets all sharing providers for a new generation', async () => {
     const tracking = createExposureTracking()
     const clear = jest.spyOn(tracking.providerOptions.exposureCache, 'clear')
-    const a = new DatadogCoreProvider(rules(), tracking.providerOptions)
-    const b = new DatadogCoreProvider(rules(), tracking.providerOptions)
+    const a = new DatadogCoreProvider({ configuration: rules(), ...tracking.providerOptions })
+    const b = new DatadogCoreProvider({ configuration: rules(), ...tracking.providerOptions })
     const sink = channel()
     b.hooks.push(tracking.createHook(sink))
     const client = clientFor(b)
@@ -367,7 +444,7 @@ describe('DatadogCoreProvider optional tracking', () => {
 
   it.each([true, false])('deduplicates concurrent exposures with subscribers=%s', async (hasSubscribers) => {
     const sink = channel(hasSubscribers)
-    const client = clientFor(new DatadogCoreProvider(rules(), { exposureChannel: sink }))
+    const client = clientFor(new DatadogCoreProvider({ configuration: rules(), exposureChannel: sink }))
     const results = await Promise.all([
       client.getBooleanDetails('test-flag', false, context),
       client.getBooleanDetails('test-flag', false, context),
@@ -380,7 +457,7 @@ describe('DatadogCoreProvider optional tracking', () => {
 
   it('does not record or publish an exposure after an evaluation or later hook error', async () => {
     const sink = channel()
-    const client = clientFor(new DatadogCoreProvider(rules(), { exposureChannel: sink }))
+    const client = clientFor(new DatadogCoreProvider({ configuration: rules(), exposureChannel: sink }))
     await expect(client.getBooleanDetails('missing', false, context)).resolves.toMatchObject({
       errorCode: 'FLAG_NOT_FOUND',
     })
@@ -409,7 +486,7 @@ describe('DatadogCoreProvider optional tracking', () => {
     sink.publish.mockImplementation(() => {
       throw new Error('sink unavailable')
     })
-    const client = clientFor(new DatadogCoreProvider(rules(), { exposureChannel: sink }))
+    const client = clientFor(new DatadogCoreProvider({ configuration: rules(), exposureChannel: sink }))
     await expect(client.getBooleanDetails('test-flag', false, context)).resolves.toMatchObject({
       value: true,
       variant: 'on',
@@ -437,7 +514,11 @@ describe('DatadogCoreProvider optional tracking', () => {
         },
       }
       const sink = channel()
-      const provider = new DatadogCoreProvider(dependentRules(), { exposureCache: cache, exposureChannel: sink })
+      const provider = new DatadogCoreProvider({
+        configuration: dependentRules(),
+        exposureCache: cache,
+        exposureChannel: sink,
+      })
 
       await expect(clientFor(provider).getBooleanValue('test-flag', false, context)).resolves.toBe(true)
       expect(sink.publish.mock.calls.map(([event]) => (event as ExposureEvent).flag.key)).toEqual(
@@ -448,7 +529,7 @@ describe('DatadogCoreProvider optional tracking', () => {
 
   it('preserves deduplication on identical refreshes and invalid replacements, and resets it for a new generation', async () => {
     const sink = channel()
-    const provider = new DatadogCoreProvider(rules(), { exposureChannel: sink })
+    const provider = new DatadogCoreProvider({ configuration: rules(), exposureChannel: sink })
     const client = clientFor(provider)
     await client.getBooleanValue('test-flag', false, context)
     provider.setConfiguration(rules())
@@ -468,7 +549,7 @@ describe('DatadogCoreProvider optional tracking', () => {
       const configuration = rules()
       if (timestamp === 'missing') delete configuration.rules!.response.createdAt
       const sink = channel()
-      const provider = new DatadogCoreProvider(configuration, { exposureChannel: sink })
+      const provider = new DatadogCoreProvider({ configuration, exposureChannel: sink })
       const client = clientFor(provider)
       const first = await client.getBooleanDetails('test-flag', false, context)
       expect(first).toMatchObject({ value: true, variant: 'on', flagMetadata: { __dd_exposure_cache_hit: false } })
@@ -495,7 +576,7 @@ describe('DatadogCoreProvider optional tracking', () => {
     const configuration = rules()
     if (timestamp === 'missing') delete configuration.rules!.response.createdAt
     const sink = channel()
-    const provider = new DatadogCoreProvider(configuration, { exposureChannel: sink })
+    const provider = new DatadogCoreProvider({ configuration, exposureChannel: sink })
     const client = clientFor(provider)
     await client.getBooleanValue('test-flag', false, context)
     const first = sink.publish.mock.calls[0][0] as ExposureEvent
@@ -535,7 +616,8 @@ describe('DatadogCoreProvider optional tracking', () => {
   it('respects experimentation opt-out without suppressing evaluation hooks', async () => {
     const sink = channel()
     const client = clientFor(
-      new DatadogCoreProvider(rules(), {
+      new DatadogCoreProvider({
+        configuration: rules(),
         exposureChannel: sink,
         experimentationOptOutMode: ExperimentationOptOutMode.Immediate,
       })
@@ -557,7 +639,7 @@ describe('DatadogCoreProvider optional tracking', () => {
   it.each([true, false])('binds consent=%s to the evaluation, not a replacement configuration', async (consent) => {
     const initial = rules()
     initial.rules!.response.observeFullEvaluationData = consent
-    const provider = new DatadogCoreProvider(initial)
+    const provider = new DatadogCoreProvider({ configuration: initial })
     const client = clientFor(provider)
     const observed: unknown[] = []
     client.addHooks({
@@ -596,7 +678,7 @@ describe('DatadogCoreProvider optional tracking', () => {
     })
     const tracking = createExposureTracking({ collectDependencyEvaluations: true })
     const sink = channel()
-    const provider = new DatadogCoreProvider(configuration, tracking.providerOptions)
+    const provider = new DatadogCoreProvider({ configuration, ...tracking.providerOptions })
     provider.hooks.push(tracking.createHook(sink))
     const client = clientFor(provider)
     const batches = new Map<string, Array<[string, unknown]>>()
@@ -657,7 +739,8 @@ describe('DatadogCoreProvider optional tracking', () => {
     const sidecar = new DependencyTelemetrySidecar()
     const sink = channel()
     const client = clientFor(
-      new DatadogCoreProvider(dependentRules(), {
+      new DatadogCoreProvider({
+        configuration: dependentRules(),
         dependencyTelemetrySidecar: sidecar,
         ...(trackExposures ? { exposureChannel: sink } : {}),
       })

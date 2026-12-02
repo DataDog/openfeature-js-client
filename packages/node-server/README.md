@@ -18,7 +18,7 @@ import {
 } from '@datadog/openfeature-node-server/rules-based'
 
 const configuration = configurationFromString(readFileSync('flags.json', 'utf8'))
-const provider = new DatadogCoreProvider(configuration)
+const provider = new DatadogCoreProvider({ configuration })
 OpenFeature.setProvider(provider)
 const client = OpenFeature.getClient()
 
@@ -32,7 +32,7 @@ const next = await fetchRulesConfiguration({ apiKey: process.env.DD_API_KEY, env
 provider.setConfiguration(next)
 ```
 
-Unlike the browser provider, Node requires a valid configuration at construction, throws `TypeError` for invalid replacements, and returns a full detached copy from `getConfiguration()`. Construction, `setConfiguration()`, and `getConfiguration()` synchronously copy the configuration and can block the event loop for large snapshots; keep them outside the per-request evaluation path. Failed fetches or invalid replacements leave the active configuration and provider status unchanged; handle refresh errors in the calling application. Mixed configurations retain only their rules. Applications own refresh timing and ordering; snapshots do not expire automatically. Evaluation errors use the caller's default.
+Unlike the browser provider, Node requires a valid configuration at construction, throws `TypeError` for invalid replacements, and returns a full detached copy from `getConfiguration()`. Construction, `setConfiguration()`, and `getConfiguration()` synchronously copy the configuration and can block the event loop for large snapshots; keep them outside the per-request evaluation path. Failed fetches or invalid replacements leave the active configuration and provider status unchanged; handle refresh errors in the calling application. Mixed configurations prefer precomputed assignments when their context and experimentation opt-out policy match; otherwise, they use valid rules. Applications own refresh timing and ordering; snapshots do not expire automatically. Evaluation errors use the caller's default.
 
 For a provider dedicated to one subject, such as a single-subject worker, use a [locally precomputed snapshot](#local-precomputation):
 
@@ -40,7 +40,7 @@ For a provider dedicated to one subject, such as a single-subject worker, use a 
 import { precomputeConfiguration } from '@datadog/openfeature-node-server/rules-based'
 
 const context = { targetingKey: 'user-123' }
-const subjectProvider = new DatadogCoreProvider(precomputeConfiguration(configuration, context))
+const subjectProvider = new DatadogCoreProvider({ configuration: precomputeConfiguration(configuration, context) })
 OpenFeature.setProvider('single-subject', subjectProvider)
 const subjectClient = OpenFeature.getClient('single-subject')
 const subjectEnabled = await subjectClient.getBooleanValue('checkout-enabled', false, context)
@@ -52,7 +52,7 @@ Tracking is off by default. Internal tracer integrations can use `createExposure
 
 Both Node providers exclude `dd_assignment_token` from exposure attributes and exposure deduplication. Targeting in `DatadogNodeServerProvider` is unchanged.
 
-Deduplication resets when the configuration kind or its `createdAt` changes; rules without `createdAt` share one generation. Within a generation, value-only changes remain deduplicated, while changes to allocation key, variant key, or split serial ID are new exposures.
+Deduplication resets when the configuration kind or either capability's `createdAt` changes; rules without `createdAt` share one generation. Within a generation, value-only changes remain deduplicated, while changes to allocation key, variant key, or split serial ID are new exposures.
 
 ## Standalone Configuration Helpers
 

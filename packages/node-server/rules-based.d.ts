@@ -1617,6 +1617,8 @@ interface ExposureSink {
 	publish(event: ExposureEvent): void;
 }
 export interface DatadogCoreProviderOptions {
+	/** Initial locally supplied configuration. No configuration requests are made. */
+	configuration: FlagsConfiguration$1;
 	/** Experiment exclusion policy. Defaults to Disabled. */
 	experimentationOptOutMode?: ExperimentationOptOutMode;
 	/**
@@ -1647,7 +1649,7 @@ export declare class DatadogCoreProvider implements Provider {
 	private readonly exposureCache;
 	private readonly ownsExposureCache;
 	private readonly dependencyTelemetrySidecar;
-	constructor(configuration: FlagsConfiguration$1, options?: DatadogCoreProviderOptions);
+	constructor(options: DatadogCoreProviderOptions);
 	/** Allocate a full validated, detached copy. Use outside the evaluation path; apply changes with setConfiguration(). */
 	getConfiguration(): FlagsConfiguration$1;
 	/** Validate and copy before replacement. Invalid input throws TypeError and leaves the active snapshot unchanged. */
