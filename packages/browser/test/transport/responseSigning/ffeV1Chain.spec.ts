@@ -18,7 +18,7 @@ const directory = join(__dirname, '../../ffe-v1-chain-data/response-signing/rc-d
 const FILES: Record<string, { sha256: string; cases: number }> = {
   'v1-rules.json': { sha256: 'd26cda012f832a42b9f821165a0293f28c935686516dd8af9432ff2cdfa2d281', cases: 67 },
   'v1-der.json': { sha256: '1b8aa53db6a08a30b031057ff769b8a95e220140f67e3657045967dfe2d92d65', cases: 97 },
-  'v1-integers.json': { sha256: '60133220309b7ea450a693701fe56ddb048b6e27acbd100df88b57d7ad2c6fff', cases: 46 },
+  'v1-integers.json': { sha256: '45f4ea629e04f9b70c4f6a508221a209bc51a47f2d964241cf99277454038626', cases: 58 },
   'v1-validity.json': { sha256: '7076ea4835dbe42cb3095500962fa3f1f18fc60efd7dd58ead6d73c61e9929fa', cases: 32 },
   'v1-cert-ecdsa.json': { sha256: '0ca69ac1437522e02481838e5c57b530e67e8339fddff62f0a02c70c880ec5d3', cases: 11 },
   'v1-alg-mixed.json': { sha256: '12167664830e9a6a24a27872d7f6c3069b8f3a144dcc388f40e91ac261e72755', cases: 81 },
@@ -34,6 +34,7 @@ const CHAIN_RULES = new Set([
   'key-identifier',
   'validity-containment',
   'certificate-encoding',
+  'certificate-serial',
   'critical-extension',
   'unsupported-constraint',
   'leaf-basic-constraints',
