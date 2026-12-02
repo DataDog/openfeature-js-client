@@ -26,7 +26,7 @@ import {
   serializeInnerList,
   serializeItem,
 } from './structuredFields'
-import { importPublicKey, verifyChain } from './verification'
+import { importPublicKey, type ParsedCertificate, verifyChain } from './verification'
 
 /**
  * Response signing: the FFE profile of RFC 9421 HTTP Message Signatures (ffe-system-test-data
@@ -359,6 +359,48 @@ function inScalarRange(value: Uint8Array): boolean {
   return !value.every((byte) => byte === 0) && below(value, P256_ORDER, false)
 }
 
+/** Step 6: the leaf and 1 to 3 intermediates, canonical base64 DER of at most 4096 bytes each. */
+export function proofCertificates(
+  certificateValue: string,
+  chainValue: string
+): { leafDer: Uint8Array; intermediateDers: Uint8Array[] } {
+  const leafDer = base64(certificateValue, MAX_CERTIFICATE, 'certificate-base64', 'certificate-size')
+  check(chainValue.length <= MAX_INTERMEDIATES * (MAX_BASE64_CERTIFICATE + 1) - 1, 'chain-count')
+  // An empty value has no entries. verifyResponse reports an empty header earlier, as missing-proof.
+  const entries = chainValue === '' ? [] : chainValue.split(',')
+  check(entries.length >= 1 && entries.length <= MAX_INTERMEDIATES, 'chain-count')
+  const intermediateDers = entries.map((entry) => base64(entry, MAX_CERTIFICATE, 'chain-encoding', 'certificate-size'))
+  return { leafDer, intermediateDers }
+}
+
+/** Step 11 (rule 11): raw r || s, 64 bytes, 0 < r, s < n, low-s, then ECDSA P-256 SHA-256 with the leaf key. */
+export async function verifyLeafSignature(
+  leaf: ParsedCertificate,
+  signature: Uint8Array,
+  message: Uint8Array
+): Promise<void> {
+  check(signature.length === 64, 'signature-length')
+  const s = signature.slice(32)
+  check(inScalarRange(signature.slice(0, 32)) && inScalarRange(s), 'signature-encoding')
+  // Low-s only: s and n - s both verify, so one signature would have two encodings.
+  check(below(s, P256_HALF_ORDER, true), 'signature-high-s')
+  let key: CryptoKey
+  try {
+    key = await importPublicKey(leaf)
+  } catch (error) {
+    throw new ResponseVerificationError((error as ResponseVerificationError).reason, undefined, 'chain')
+  }
+  check(
+    await cryptoProvider().subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      key,
+      new Uint8Array(signature).buffer,
+      new Uint8Array(message).buffer
+    ),
+    'signature-mismatch'
+  )
+}
+
 export async function verifyResponse(
   request: SigningRequest,
   response: SigningResponse,
@@ -414,11 +456,7 @@ export async function verifyResponse(
   const expires = integerParameter(input, 'expires', 'parameter-expires')
 
   // Step 6.
-  const leafDer = base64(certificateValue, MAX_CERTIFICATE, 'certificate-base64', 'certificate-size')
-  check(chainValue.length <= MAX_INTERMEDIATES * (MAX_BASE64_CERTIFICATE + 1) - 1, 'chain-count')
-  const entries = chainValue.split(',')
-  check(entries.length >= 1 && entries.length <= MAX_INTERMEDIATES, 'chain-count')
-  const intermediateDers = entries.map((entry) => base64(entry, MAX_CERTIFICATE, 'chain-encoding', 'certificate-size'))
+  const { leafDer, intermediateDers } = proofCertificates(certificateValue, chainValue)
   check(keyid === hex(await sha256(leafDer)), 'parameter-keyid')
 
   // Step 7: rule 5, and the signature base lines.
@@ -473,31 +511,8 @@ export async function verifyResponse(
   const responseDigest = digestValue(proofHeader(response.headers, RESPONSE_DIGEST_HEADER), 'response-digest-syntax')
   check(equalBytes(responseDigest, await sha256(response.body)), 'response-digest')
 
-  // Step 11: rule 11. WebCrypto ECDSA takes raw r || s.
-  const signature = signatureItem.value
-  check(signature.length === 64, 'signature-length')
-  const s = signature.slice(32)
-  check(inScalarRange(signature.slice(0, 32)) && inScalarRange(s), 'signature-encoding')
-  // Low-s only: s and n - s both verify, so one signature would have two encodings.
-  check(below(s, P256_HALF_ORDER, true), 'signature-high-s')
-  // Never log the base: it holds the client token and authorization in clear text.
-  const base = signatureBase(baseLines, input)
-  const subtle = cryptoProvider().subtle
-  let key: CryptoKey
-  try {
-    key = await importPublicKey(chain.leaf)
-  } catch (error) {
-    throw new ResponseVerificationError((error as ResponseVerificationError).reason, undefined, 'chain')
-  }
-  check(
-    await subtle.verify(
-      { name: 'ECDSA', hash: 'SHA-256' },
-      key,
-      new Uint8Array(signature).buffer,
-      new Uint8Array(base).buffer
-    ),
-    'signature-mismatch'
-  )
+  // Step 11: rule 11. Never log the base: it holds the client token and authorization in clear text.
+  await verifyLeafSignature(chain.leaf, signatureItem.value, signatureBase(baseLines, input))
   // Step 12 is the caller's: it parses these same bytes only after this function returns.
   return {
     issuedAt: created,

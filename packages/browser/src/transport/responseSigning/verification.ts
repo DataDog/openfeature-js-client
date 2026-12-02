@@ -1,7 +1,6 @@
 import { AsnConvert } from '@peculiar/asn1-schema'
 import {
   AuthorityKeyIdentifier,
-  BasicConstraints,
   Certificate,
   ExtendedKeyUsage,
   KeyUsage,
@@ -164,6 +163,42 @@ function minimalNamedBits(der: Uint8Array): boolean {
   return unused <= 7 && ((last >> unused) & 1) === 1
 }
 
+/**
+ * basicConstraints: SEQUENCE { cA BOOLEAN DEFAULT FALSE, pathLenConstraint INTEGER OPTIONAL }, strict DER. The ASN.1
+ * library gives a 4-byte or longer INTEGER as a string, and encodes 2^63 and more as an empty INTEGER, so its round
+ * trip rejects valid large values. A non-negative pathLenConstraint above Number.MAX_SAFE_INTEGER becomes
+ * Number.MAX_SAFE_INTEGER: the rules compare it only with the intermediate count (at most 3). A negative value is -1.
+ */
+function parseBasicConstraints(der: Uint8Array): { cA: boolean; pathLength?: number } {
+  checkDer(der)
+  // checkDer accepts only minimal lengths, and an extension value is far below 128 bytes here.
+  requireCondition(der[0] === 0x30 && der[1] === der.length - 2, 'invalid-certificate')
+  let offset = 2
+  let cA = false
+  // DER omits the DEFAULT FALSE value, so an encoded cA must be TRUE.
+  if (der[offset] === 0x01) {
+    requireCondition(der[offset + 1] === 1 && der[offset + 2] === 0xff, 'invalid-certificate')
+    cA = true
+    offset += 3
+  }
+  let pathLength: number | undefined
+  if (offset < der.length) {
+    requireCondition(der[offset] === 0x02, 'invalid-certificate')
+    const length = der[offset + 1]
+    const end = offset + 2 + length
+    requireCondition(length > 0 && end === der.length, 'invalid-certificate')
+    if (der[offset + 2] & 0x80) pathLength = -1
+    else {
+      pathLength = 0
+      for (let index = offset + 2; index < end && pathLength < Number.MAX_SAFE_INTEGER; index++)
+        pathLength = Math.min(pathLength * 256 + der[index], Number.MAX_SAFE_INTEGER)
+    }
+    offset = end
+  }
+  requireCondition(offset === der.length, 'invalid-certificate')
+  return { cA, pathLength }
+}
+
 export interface ParsedCertificate {
   certificate: Certificate
   notBefore: number
@@ -248,7 +283,7 @@ export function parseCertificate(
     let pathLength: number | undefined
     if (role === 'anchor') {
       // The anchor pathLenConstraint is read for the chain-length check. Present values must be canonical DER.
-      if (basic) pathLength = parseDer(new Uint8Array(basic.extnValue.buffer), BasicConstraints).pathLenConstraint
+      if (basic) pathLength = parseBasicConstraints(new Uint8Array(basic.extnValue.buffer)).pathLength
       if (usage) {
         const keyUsageDer = new Uint8Array(usage.extnValue.buffer)
         parseDer(keyUsageDer, KeyUsage)
@@ -260,8 +295,8 @@ export function parseCertificate(
       const basicDer = new Uint8Array(basic.extnValue.buffer)
       // A leaf basicConstraints is exactly the empty SEQUENCE (30 00): cA FALSE is the omitted default.
       requireCondition(role !== 'leaf' || equal(basicDer, new Uint8Array([48, 0])), 'invalid-certificate')
-      const constraints = parseDer(basicDer, BasicConstraints)
-      pathLength = constraints.pathLenConstraint
+      const constraints = parseBasicConstraints(basicDer)
+      pathLength = constraints.pathLength
       // Decode pathLenConstraint; never compare fixed bytes. Intermediate i has i CAs below it, so pathLen >= i.
       requireCondition(
         role === 'leaf'
@@ -385,7 +420,9 @@ export async function verifyChain(
   expiresAt: number,
   floorNow: number,
   storedMinimumNotBefore: (anchorKey: string) => number,
-  floors: ClockFloors
+  floors: ClockFloors,
+  /** false only for chain-only conformance cases, which have no proof window (`created = expires = now`). */
+  checkProofWindow = true
 ): Promise<VerifiedChain> {
   const leaf = parseCertificate(leafDer, 'leaf')
   // As the edge and the issuance policy: a leaf lives at most 120 h, plus 5 min of backdating. Leaf only.
@@ -433,7 +470,7 @@ export async function verifyChain(
   requireCondition(anchor, 'invalid-certificate', 'chain')
   // A clock set back below the last verified issued-at cannot make an older proof current again.
   requireCondition(
-    issuedAt <= effectiveNow + CLOCK_TOLERANCE_SECONDS && expiresAt > effectiveNow,
+    !checkProofWindow || (issuedAt <= effectiveNow + CLOCK_TOLERANCE_SECONDS && expiresAt > effectiveNow),
     'expired-proof',
     'response-time'
   )

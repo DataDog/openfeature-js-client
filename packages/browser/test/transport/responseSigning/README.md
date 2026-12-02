@@ -32,6 +32,12 @@ signature with the chain credentials above. Its signatures are low-s.
 - `certificateFuzz.spec.ts` is a seeded fuzz test of `parseCertificate` and of
   `verifyResponse` with a malformed chain certificate. Every failure must be a
   `ResponseVerificationError`. Set `FUZZ_SEED` and `FUZZ_RUNS` for a longer run.
+- `ffeV1Chain.spec.ts` runs the 976 chain-only ffe-v1 cases of
+  `response-signing/rc-detached/ffe-v1/` in the `ffe-v1-chain-data` submodule
+  (DataDog/ffe-system-test-data#93). Each case goes through `proofCertificates`,
+  `verifyChain` without the proof window, and `verifyLeafSignature`. The verdict
+  must match. The browser reports the rule 8 certificate codes as `chain`. The
+  test pins the SHA-256 of each case file.
 - `rfc9421.spec.ts` has one group for each verifier step and rule of PROFILE.md.
   Each rejection asserts the shared reason code and the rule code.
 - `structuredFields.spec.ts` tests the strict RFC 8941 parser and serializer.
