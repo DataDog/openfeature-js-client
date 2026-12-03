@@ -145,13 +145,6 @@ test('the request has Accept-Signature and Content-Digest, and no transcript hea
     /^ffe=\("@status" .*;nonce="[0-9a-f]{32}";tag="datadog\.feature-flags\.precomputed-assignments\.v1";alg="ecdsa-p256-sha256"$/
   )
   expect(headers.get('content-digest')).toMatch(/^sha-256=:[A-Za-z0-9+/]{43}=:$/)
-  for (const name of [
-    'x-datadog-feature-flags-signature-version',
-    'x-datadog-feature-flags-request-nonce',
-    'x-datadog-feature-flags-signed-headers',
-  ])
-    expect(headers.get(name)).toBeNull()
-  expect(headers.get('x-dd-feature-flags-capabilities') ?? '').not.toContain('response-signing-v1')
 })
 
 test('required rejects a changed body', async () => {

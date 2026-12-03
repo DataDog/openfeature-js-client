@@ -484,8 +484,6 @@ describe('staging site gate', () => {
     expect(headers.get(SIGNING_HEADER)).toMatch(/^ffe=\(/)
     expect(nonceOf(headers)).toMatch(/^[0-9a-f]{32}$/)
     expect(headers.get('x-stream')).toBeNull()
-    // Accept-Signature is the opt-in: the SDK does not add the transcript capability.
-    expect(headers.get('x-dd-feature-flags-capabilities') ?? '').not.toContain('response-signing-v1')
     expect(init.redirect).toBe('error')
   })
   test('each opted-in request carries a fresh nonce', async () => {
@@ -1305,17 +1303,6 @@ test.each(['9007199254740993', '1e-999', '1e999'])(
     })
   }
 )
-test('signing persistence is isolated from the transcript prototype cache namespaces', async () => {
-  const signing = createResponseSigningController({ mode: 'observe', trustedRootCertificates: roots }, STAGING)!
-  const namespace = await signing.cacheNamespace()
-  expect(namespace).toMatch(/^response-signing-v1-[0-9a-f]{64}$/)
-  const prototypeScope = JSON.stringify({ version: 1, mode: 'observe', roots, scope: STAGING })
-  const prototypeHash = Buffer.from(await webcrypto.subtle.digest('SHA-256', Buffer.from(prototypeScope))).toString(
-    'hex'
-  )
-  expect(namespace).not.toBe(`response-signing-v3-${prototypeHash}`)
-  expect(namespace).not.toBe(`response-signing-v1-${prototypeHash}`)
-})
 test('observe preserves unverified persistence only for the same complete scope', async () => {
   global.fetch = jest.fn().mockResolvedValue(unsigned())
   await provider('observe').initialize(context)
@@ -2184,15 +2171,6 @@ describe('missing proof on an opted-in staging response (credential cutover)', (
   })
   const responses = {
     'no proof headers': () => unsigned(),
-    'only the removed signing-intermediate header': () =>
-      response(
-        JSON.stringify(payload()),
-        new Headers({
-          'x-datadog-feature-flags-signature-version': '1',
-          'x-datadog-feature-flags-signing-certificate': credential.leafBase64,
-          'x-datadog-feature-flags-signing-intermediate': credential.intermediatesBase64[0],
-        })
-      ),
   }
   // The bundled staging root is selected from the staging endpoint; no explicit roots are configured.
   const staging = (mode: 'observe' | 'required') =>

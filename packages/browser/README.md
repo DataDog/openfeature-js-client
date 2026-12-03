@@ -133,9 +133,8 @@ Response signing is opt-in and defaults to `off`. Use `observe` to attempt verif
 assignments, or `required` to admit only verified responses. Existing authentication,
 HTTP errors, JSON validation, and experimentation opt-out checks still apply.
 
-Response signing is staging only: it is available only on the Datadog staging site, `site: 'datad0g.com'`.
-Production is not supported yet. This SDK version bundles no production root and no production EKU.
-Production support comes in a later release. On every other site, including the default site:
+This SDK version bundles no production root and no production EKU. On every site other than `site: 'datad0g.com'`,
+including the default site:
 
 - `observe` has no effect. The SDK logs one warning, sends the ordinary request without signing headers,
   and does not verify flags.
@@ -158,7 +157,7 @@ const provider = new DatadogProvider({
 root certificates fixed at initialization. It is a draft option for dogfood and tests.
 The only bundled root is the public staging root, `CN=Datadog Customer Signing Root CA - staging`
 (SHA-256 of the DER `0e469f3cecc9cd51fd64373879636540512d56e99eecd70361c78b98c47ea934`).
-The SDK bundles **no production root**. Never obtain trust anchors from an assignment response. In required mode, `new DatadogProvider(...)` throws immediately
+Never obtain trust anchors from an assignment response. In required mode, `new DatadogProvider(...)` throws immediately
 if no trusted root is available, before any network request.
 On the staging site, when no trusted root is available for the endpoint, observe mode logs one `missing-anchor` warning, sends ordinary
 requests without signing headers, and does not load the verifier. Observe mode also accepts unsigned or invalidly signed responses without calling
@@ -207,17 +206,10 @@ no bundled root. `trustedRootCertificates` explicitly replaces the catalog roots
 (including when empty), for custom proxies and tests. Additional Datadog aliases
 and production site roots must be provisioned before they enter the catalog.
 
-A response carries its leaf certificate and one to three intermediate certificates
-in `x-datadog-feature-flags-signing-chain`. Rotating the leaf or any intermediate
-under the unchanged trusted root requires no SDK update or prior rotation history.
-The SDK pins only the root. It does not pin or cache a leaf or an intermediate.
-The leaf must carry the Feature Flags assignment-signing extended key usage
-(staging placeholder `1.3.6.1.4.1.99999.1.1`) and must not carry anyExtendedKeyUsage.
-Every certificate, including the root, must satisfy `notBefore <= now < notAfter`,
-and each certificate validity must lie inside the validity of its issuer. The
-SDK verifies the chain, exact request and response bytes, nonce, effective client
-token, the covered request and response headers, and the original proof lifetime (at most five minutes).
-Signed requests require HTTPS and reject redirects. A custom fetch implementation
+A response carries its leaf and one to three intermediate certificates. The SDK pins only the root, so a rotation of
+the leaf or an intermediate under the same root needs no SDK update. The chain rules (EKU, validity, path length,
+leaf lifetime) and the covered request and response values are in `PROFILE.md`. The staging EKU is the placeholder
+`1.3.6.1.4.1.99999.1.1`. Signed requests require HTTPS and reject redirects. A custom fetch implementation
 must preserve the generated URL, body and headers and the exact returned bytes.
 Proxies must support the signing request headers and expose the proof headers in CORS (see below).
 
@@ -225,18 +217,9 @@ Proxies must support the signing request headers and expose the proof headers in
 
 Response signing v1 is the FFE profile of RFC 9421 HTTP Message Signatures (ffe-system-test-data
 `response-signing/v1/PROFILE.md`). Its tag is `datadog.feature-flags.precomputed-assignments.v1`. Debug logs call it
-`v1`. It replaces the earlier custom transcript prototype, which the SDK no longer sends or accepts. This protocol
-number is independent of X.509 v3 certificate encoding.
+`v1`. `PROFILE.md` gives the request and response headers, the signature encoding (64-byte low-s `r || s`) and
+the verifier rules. The nonce comes from `crypto.getRandomValues`. The SDK never logs the signature base.
 
-- The request has `Accept-Signature` (label `ffe`, a new 16-byte nonce from `crypto.getRandomValues`, the `tag`
-  and `alg`) and `Content-Digest` (SHA-256 of the exact request body).
-- The response proof is `Signature-Input` and `Signature` (label `ffe`), with the leaf, chain and
-  `x-datadog-feature-flags-content-digest` headers. The signature is raw `r || s`, 64 bytes, and must be low-s
-  (`s <= n / 2`). A high-s signature fails with `invalid-proof` (rule `signature-high-s`).
-- The SDK builds the signature base from its own copy of the request and from the response. It never uses a base
-  that the server sends, and it never logs the base.
-- The SDK acts on `dd-flag-selection-ignored` and `x-datadog-feature-flags-minimum-leaf-not-before` only when the
-  signature covers them.
 - CORS: a cross-origin page needs `Accept-Signature` and `Content-Digest` in `Access-Control-Allow-Headers`. It
   also needs `Signature-Input`, `Signature`, `x-datadog-feature-flags-content-digest`,
   `x-datadog-feature-flags-signing-certificate`, `x-datadog-feature-flags-signing-chain`,
@@ -249,23 +232,17 @@ number is independent of X.509 v3 certificate encoding.
   `signing.skipped` debug event. In `observe` mode it also sends the value in SDK telemetry. A value that is not a
   short lowercase token is reported as `invalid-value`.
 
-Failures use the shared reason codes above. Debug logs (`signing.failed`) also report a fixed rule code in
-`rule`. These are the corpus `rejection_reason` values:
+Failures use the shared reason codes above. Debug logs (`signing.failed`) also report a rule code in `rule`: the
+corpus `rejection_reason` values of `PROFILE.md`. The browser differs in four places:
 
-| Reason code           | Rule codes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `unsupported-request` | `accept-signature`, `request-digest`, `duplicate-request-header`, `request-header-not-ascii`, `combined-semantic-header`, `request-shape` (browser only: not HTTPS, not POST, or too large)                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `missing-proof`       | `missing-proof`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| `invalid-proof`       | `response-status`, `signature-input-syntax`, `signature-syntax`, `duplicate-proof`, `component-not-allowed`, `component-duplicate`, `required-component-missing`, `request-header-not-covered`, `parameter-unknown`, `parameter-alg`, `parameter-tag`, `parameter-nonce`, `parameter-keyid`, `parameter-created`, `parameter-expires`, `certificate-base64`, `certificate-size`, `chain-count`, `chain-encoding`, `covered-component-absent`, `header-value-not-ascii`, `combined-response-header`, `minimum-leaf-not-before-syntax` (browser only), `response-digest-syntax`, `signature-length`, `signature-encoding`, `signature-high-s` |
-| `expired-proof`       | `response-time`, `certificate-time`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `invalid-certificate` | `chain` (browser only: one code for the chain rules)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `revoked-certificate` | `leaf-floor`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `invalid-signature`   | `response-digest`, `signature-mismatch`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `response-too-large`  | `response-too-large`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+- `chain` for every chain rule (rule 8), with reason `invalid-certificate`.
+- `combined-response-header` for a covered response header on two field lines, because fetch joins them.
+- `request-shape` (`unsupported-request`): the request is not HTTPS, not POST, or too large.
+- `minimum-leaf-not-before-syntax` (`invalid-proof`) and `leaf-floor` (`revoked-certificate`) for the leaf floor.
 
-Each allowed request header that the SDK sends must be covered with `;req`, including `DD-Assignment-Token` and
-`dd-service`. The SDK acts only on covered response headers. On a signed request, the provider reports
-`DD-Flag-Selection-Ignored` only from a verified response that covers it. When observe-mode verification fails, the
+The SDK acts on `dd-flag-selection-ignored` and `x-datadog-feature-flags-minimum-leaf-not-before` only when the
+signature covers them. On a signed request, the provider reports `DD-Flag-Selection-Ignored` only from a verified
+response that covers it. When observe-mode verification fails, the
 provider does not report it. A proxy that changes or removes a covered header breaks verification.
 
 The browser provider has no default initialization timeout. In `required` mode, initialization waits for a

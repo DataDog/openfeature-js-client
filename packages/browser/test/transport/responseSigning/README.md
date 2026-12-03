@@ -1,9 +1,6 @@
 # Response signing fixtures
 
-Response signing v1 is the FFE profile of RFC 9421 HTTP
-Message Signatures. The earlier custom transcript prototype is removed. The SDK
-does not send its request headers and does not accept its proof headers. X.509 v3
-certificate encoding is unchanged.
+Response signing v1 is the FFE profile of RFC 9421 HTTP Message Signatures.
 
 `../../ffe-response-signing-data/response-signing/chain/` holds test credentials issued by a local test CA (credential JSON `version` 1)
 and the public test roots `root-a.pem` and `root-b.pem`. The private keys are test-only.
@@ -23,9 +20,9 @@ It builds the request field lines, the signature base and a raw `r || s`
 signature with the chain credentials above. Its signatures are low-s.
 `flipS` gives the high-s encoding of the same signature.
 
-- `verification.spec.ts` covers the chain fixture table, the bundled root, the
-  leaf floor, the clock floors, and synthetic chains that change one
-  certificate-profile rule at a time.
+- `verification.spec.ts` covers what the shared cases do not: more than one
+  pinned root, the bundled root, the leaf floor, the clock floors, rotation in
+  one controller, and synthetic chains for DER encodings that no case has.
 - `verification.spec.ts` also has the ffe-v1 algorithm rules: every certificate
   signature is `ecdsa-with-SHA256` without parameters, and every certificate key
   is an uncompressed P-256 point. Each case changes one field of one role.
@@ -34,12 +31,14 @@ signature with the chain credentials above. Its signatures are low-s.
   `ResponseVerificationError`. Set `FUZZ_SEED` and `FUZZ_RUNS` for a longer run.
 - `ffeV1Chain.spec.ts` runs the 988 chain-only ffe-v1 cases of
   `response-signing/rc-detached/ffe-v1/` in the `ffe-v1-chain-data` submodule
-  (DataDog/ffe-system-test-data#93). Each case goes through `proofCertificates`,
+  (DataDog/ffe-system-test-data#95). Each case goes through `proofCertificates`,
   `verifyChain` without the proof window, and `verifyLeafSignature`. The verdict
   must match. The browser reports the rule 8 certificate codes as `chain`. The
   test pins the SHA-256 of each case file.
-- `rfc9421.spec.ts` has one group for each verifier step and rule of PROFILE.md.
-  Each rejection asserts the shared reason code and the rule code.
+- `rfc9421.spec.ts` covers the rules that the corpus does not assert: the
+  browser-only rule codes, the leaf floor and high-water mark, the `n / 2`
+  boundary, `signedRequest` and the act-on headers. The corpus covers every
+  other rule code.
 - `structuredFields.spec.ts` tests the strict RFC 8941 parser and serializer.
 - `provider.spec.ts` tests the provider states, including proof expiry and the
   `maxStaleAge` provider option in all signing modes.

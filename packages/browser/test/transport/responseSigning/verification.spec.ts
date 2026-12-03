@@ -97,15 +97,7 @@ test('fixture roots and the FFE EKU DER match the protocol constants', () => {
 describe('chain fixture table (test-CA-issued credentials)', () => {
   const pinned = { A: ROOT_A, B: ROOT_B }
   const table: Array<[CredentialName, Array<keyof typeof pinned>, boolean, string | undefined]> = [
-    ['two-intermediates', ['A'], true, undefined],
-    ['backup-root', ['B'], true, undefined],
     ['backup-root', ['A', 'B'], true, undefined],
-    ['backup-root', ['A'], false, 'invalid-certificate'],
-    ['rotated-lower-intermediate', ['A'], true, undefined],
-    ['other-product', ['A'], false, 'invalid-certificate'],
-    ['missing-upper-intermediate', ['A'], false, 'invalid-certificate'],
-    ['one-intermediate', ['A'], true, undefined],
-    ['codesigning-leaf', ['A'], false, 'invalid-certificate'],
     ['unrelated-root', ['A', 'B'], false, 'invalid-certificate'],
   ]
   test.each(table)('%s with pinned roots %j: accept=%s', async (name, roots, accept, reason) => {
@@ -123,70 +115,11 @@ describe('chain fixture table (test-CA-issued credentials)', () => {
 })
 
 describe('wire format', () => {
-  test('the intermediate order is bound by the signature and the path', async () => {
-    const request = signingRequest()
-    const credential = loadCredential('two-intermediates')
-    const reversed = { ...credential, intermediatesBase64: [...credential.intermediatesBase64].reverse() }
-    await expect(verifyResponse(request, signedResponse(request, reversed), [ROOT_A], FIXTURE_NOW)).rejects.toThrow(
-      'invalid-certificate'
-    )
-    // A valid proof whose chain header is reordered after signing fails too.
-    const response = signedResponse(request, credential)
-    response.headers.set('x-datadog-feature-flags-signing-chain', reversed.intermediatesBase64.join(','))
-    await expect(verifyResponse(request, response, [ROOT_A], FIXTURE_NOW)).rejects.toThrow()
-  })
-  test('a tampered body fails the signature', async () => {
+  test('an empty signing-chain header is missing-proof', async () => {
     const request = signingRequest()
     const response = signedResponse(request, loadCredential('two-intermediates'))
-    await expect(
-      verifyResponse(request, { ...response, body: new Uint8Array(Buffer.from('{}')) }, [ROOT_A], FIXTURE_NOW)
-    ).rejects.toThrow('invalid-signature')
-  })
-  test.each([
-    ['missing', null, 'missing-proof'],
-    ['empty', '', 'missing-proof'],
-    ['space after comma', (chain: string[]) => chain.join(', '), 'invalid-proof'],
-    ['trailing comma', (chain: string[]) => `${chain.join(',')},`, 'invalid-proof'],
-    ['four entries', (chain: string[]) => [...chain, ...chain].join(','), 'invalid-proof'],
-  ] as const)('the signing-chain header rejects %s', async (_label, value, reason) => {
-    const request = signingRequest()
-    const credential = loadCredential('two-intermediates')
-    const response = signedResponse(request, credential)
-    if (value === null) response.headers.delete('x-datadog-feature-flags-signing-chain')
-    else
-      response.headers.set(
-        'x-datadog-feature-flags-signing-chain',
-        typeof value === 'string' ? value : value(credential.intermediatesBase64)
-      )
-    await expect(verifyResponse(request, response, [ROOT_A], FIXTURE_NOW)).rejects.toThrow(reason)
-  })
-  test('an entry larger than 4096 bytes DER is rejected', async () => {
-    const request = signingRequest()
-    const credential = loadCredential('two-intermediates')
-    const response = signedResponse(request, credential)
-    const oversized = Buffer.alloc(4097, 1).toString('base64')
-    response.headers.set('x-datadog-feature-flags-signing-chain', `${credential.intermediatesBase64[0]},${oversized}`)
-    await expect(verifyResponse(request, response, [ROOT_A], FIXTURE_NOW)).rejects.toThrow('invalid-proof')
-  })
-  test('a response with only the removed signing-intermediate header is rejected', async () => {
-    const request = signingRequest()
-    const credential = loadCredential('one-intermediate')
-    const response = signedResponse(request, credential)
-    response.headers.delete('x-datadog-feature-flags-signing-chain')
-    response.headers.set('x-datadog-feature-flags-signing-intermediate', credential.intermediatesBase64[0])
+    response.headers.set('x-datadog-feature-flags-signing-chain', '')
     await expect(verifyResponse(request, response, [ROOT_A], FIXTURE_NOW)).rejects.toThrow('missing-proof')
-  })
-  test('the proof must cover now and stay within the leaf validity', async () => {
-    const request = signingRequest()
-    const credential = loadCredential('two-intermediates')
-    await expect(
-      verifyResponse(
-        request,
-        signedResponse(request, credential, FIXTURE_NOW + 72 * 3600),
-        [ROOT_A],
-        FIXTURE_NOW + 72 * 3600
-      )
-    ).rejects.toThrow('expired-proof')
   })
 })
 
@@ -293,15 +226,8 @@ describe('certificate profile (synthetic re-signed chains)', () => {
   const accepts = (shape: Shape) => expect(verify(shape)).resolves.toHaveProperty('expiresAt')
   const rejects = (shape: Shape) => expect(verify(shape)).rejects.toThrow('invalid-certificate')
 
-  test('the synthetic baseline (chain fixture shape) is accepted', () => accepts({}))
-
-  test('leaf EKU with FFE plus other OIDs is accepted', () => accepts({ leaf: [eku(CODE_SIGNING, FFE_EKU)] }))
   test('leaf EKU criticality is not checked', () =>
     accepts({ leaf: [ext('2.5.29.37', true, new ExtendedKeyUsage([FFE_EKU]))] }))
-  test('leaf EKU with anyExtendedKeyUsage is rejected', () => rejects({ leaf: [eku(FFE_EKU, ANY_EKU)] }))
-  test('leaf EKU of codeSigning only is rejected', () => rejects({ leaf: [eku(CODE_SIGNING)] }))
-  test('leaf EKU of another product only is rejected', () => rejects({ leaf: [eku('1.3.6.1.4.1.99999.1.2')] }))
-  test('leaf without EKU is rejected', () => rejects({ leaf: [], leafRemove: ['2.5.29.37'] }))
   // X.690 11.2.2: DER omits every trailing zero bit of a named-bit list. This replaces the former
   // single-intermediate key-usage-supplement.json regression with the same two encodings.
   const keyUsage = (hex: string) =>
@@ -314,8 +240,6 @@ describe('certificate profile (synthetic re-signed chains)', () => {
     new Extension({ extnID: '2.5.29.19', critical: true, extnValue: new OctetString(Buffer.from(hex, 'hex')) })
   test('leaf basicConstraints with an explicit default cA FALSE (30 03 01 01 00) is rejected', () =>
     rejects({ leaf: [eku(FFE_EKU), basicDer('3003010100')] }))
-  test('non-critical leaf basicConstraints is rejected', () =>
-    rejects({ leaf: [eku(FFE_EKU), ext('2.5.29.19', false, new BasicConstraints({ cA: false }))] }))
   test('nonminimal pinned root KeyUsage (03 03 01 06 00) is rejected', () =>
     rejects({
       root: [
@@ -327,48 +251,11 @@ describe('certificate profile (synthetic re-signed chains)', () => {
         }),
       ],
     }))
-
-  test('intermediate pathLen above its index is accepted', () =>
-    accepts({ intermediates: [[caBasic(5)], [caBasic(1)]] }))
-  test('intermediate[1] with pathLen 0 is rejected', () => rejects({ intermediates: [[caBasic(0)], [caBasic(0)]] }))
-  test('intermediate without pathLen is rejected', () => rejects({ intermediates: [[caBasic()], [caBasic(1)]] }))
-  test('intermediate with cA false is rejected', () =>
-    rejects({ intermediates: [[caBasic(0, true, false)], [caBasic(1)]] }))
-  test('non-critical intermediate basicConstraints is rejected', () =>
-    rejects({ intermediates: [[caBasic(0, false)], [caBasic(1)]] }))
-  test.each([
-    ['FFE', [FFE_EKU], true],
-    ['anyExtendedKeyUsage', [ANY_EKU], true],
-    ['FFE with others', [CODE_SIGNING, FFE_EKU], true],
-    ['codeSigning only', [CODE_SIGNING], false],
-  ] as const)('intermediate EKU %s %j accept=%s', async (_label, purposes, accept) => {
-    const shape = { intermediates: [[caBasic(0), eku(...purposes)], [caBasic(1)]] }
-    if (accept) await accepts(shape)
-    else await rejects(shape)
-  })
-
-  test('root pathLen below the intermediate count is rejected', () => rejects({ root: [caBasic(1)] }))
+  test('intermediate EKU with FFE and other OIDs is accepted', () =>
+    accepts({ intermediates: [[caBasic(0), eku(CODE_SIGNING, FFE_EKU)], [caBasic(1)]] }))
   test('root without pathLen is accepted', () => accepts({ root: [caBasic()] }))
-  test.each([
-    ['FFE', [FFE_EKU], true],
-    ['anyExtendedKeyUsage', [ANY_EKU], true],
-    ['FFE with others', [CODE_SIGNING, FFE_EKU], true],
-    ['codeSigning only', [CODE_SIGNING], false],
-    ['another product only', ['1.3.6.1.4.1.99999.1.2'], false],
-  ] as const)('pinned root EKU %s %j accept=%s', async (_label, purposes, accept) => {
-    const shape = { root: [caBasic(2), eku(...purposes)] }
-    if (accept) await accepts(shape)
-    else await rejects(shape)
-  })
-  test('a single intermediate under a root with pathLen 1 is accepted', () =>
-    accepts({ root: [caBasic(1)], intermediates: [[caBasic(0)]] }))
-  test('three intermediates are accepted', () =>
-    accepts({ root: [caBasic(3)], intermediates: [[caBasic(0)], [caBasic(1)], [caBasic(2)]] }))
-  test('four intermediates are rejected', async () => {
-    await expect(
-      verify({ root: [caBasic()], intermediates: [[caBasic(0)], [caBasic(1)], [caBasic(2)], [caBasic(3)]] })
-    ).rejects.toThrow('invalid-proof')
-  })
+  test('pinned root EKU of another product only is rejected', () =>
+    rejects({ root: [caBasic(2), eku('1.3.6.1.4.1.99999.1.2')] }))
   test('every link is checked: intermediate[0] not issued by intermediate[1] is rejected', async () => {
     await expect(
       verify({}, (nodes) => {
@@ -386,22 +273,6 @@ describe('certificate profile (synthetic re-signed chains)', () => {
  * leaf and chain, and the client pins only the root. No leaf or intermediate identity is pinned or cached.
  */
 describe('rotation under one pinned root', () => {
-  const rotation: CredentialName[] = ['two-intermediates', 'rotated-lower-intermediate', 'one-intermediate']
-  test('the rotation fixtures use different leaves and different lower intermediates', () => {
-    const credentials = rotation.map(loadCredential)
-    expect(new Set(credentials.map((c) => c.leafBase64)).size).toBe(rotation.length)
-    expect(new Set(credentials.map((c) => c.intermediatesBase64[0])).size).toBe(rotation.length)
-  })
-  test('verifyResponse accepts each rotated leaf, in any order', async () => {
-    for (const name of [...rotation, ...[...rotation].reverse()]) {
-      const request = signingRequest()
-      const response = signedResponse(request, loadCredential(name))
-      await expect(verifyResponse(request, response, [ROOT_A], FIXTURE_NOW)).resolves.toMatchObject({
-        expiresAt: response.expiresAt,
-        verifiedAt: FIXTURE_NOW,
-      })
-    }
-  })
   test('one controller accepts a new leaf after an earlier leaf, then the earlier leaf again', async () => {
     jest.spyOn(Date, 'now').mockReturnValue(FIXTURE_NOW * 1000)
     try {
@@ -824,31 +695,6 @@ describe('clock floor: build floor and high-water mark', () => {
   })
 })
 
-describe('leaf validity span', () => {
-  // forge() sets notBefore to FIXTURE_NOW - 3600 and notAfter to FIXTURE_NOW + lifetime.
-  const root = forge(templates.root, 'self', [caBasic(2)], [], 40 * 24 * 3600)
-  const upper = forge(templates.upper, root, [caBasic(1)], [], 30 * 24 * 3600)
-  const lower = forge(templates.lower, upper, [caBasic(0)], [], 20 * 24 * 3600)
-  async function verifyLeafSpan(span: number) {
-    const leaf = forge(templates.leaf, lower, [eku(FFE_EKU)], [], span - 3_600, FIXTURE_NOW - 3_600)
-    const request = signingRequest()
-    const signer = { privateKey: leaf.privateKey, leafBase64: b64(leaf), intermediatesBase64: [b64(lower), b64(upper)] }
-    return verifyResponse(request, signedResponse(request, signer), [b64(root)], FIXTURE_NOW)
-  }
-  test('a leaf valid for exactly 72 h + 5 min is accepted', async () => {
-    await expect(verifyLeafSpan(259_500)).resolves.toHaveProperty('leafNotBefore', FIXTURE_NOW - 3_600)
-  })
-  test('a leaf valid for 1 s longer is rejected with invalid-certificate', async () => {
-    await expect(verifyLeafSpan(259_501)).rejects.toThrow('(invalid-certificate)')
-  })
-  test('the span check applies to the leaf only: intermediates live longer', () => {
-    for (const node of [upper, lower]) {
-      const { validFrom, validTo } = new X509Certificate(Buffer.from(node.der))
-      expect((Date.parse(validTo) - Date.parse(validFrom)) / 1000).toBeGreaterThan(259_500)
-    }
-  })
-})
-
 /**
  * ffe-v1 algorithm rules: every certificate signature is ecdsa-with-SHA256 (no parameters) in both the TBS and the
  * outer algorithm, and every certificate key is id-ecPublicKey on prime256v1, uncompressed. Each case re-signs one
@@ -995,27 +841,6 @@ describe('ffe-v1 algorithm rules', () => {
       })
     }
   )
-  const octets = (...parts: Array<number | [number, number]>) =>
-    Uint8Array.from(parts.flatMap((part) => (Array.isArray(part) ? Array(part[1]).fill(part[0]) : [part])))
-  describe.each(Object.keys(roles) as Role[])('%s serial number (RFC 5280 4.1.2.2)', (role) => {
-    test.each([
-      ['01', octets(1)],
-      ['20 octets, 7f first', octets(0x7f, [0x11, 19])],
-      ['20 octets with a leading 00 for a high bit', octets(0, 0x80, [0x11, 18])],
-    ])('%s is accepted', (_name, serial) => {
-      expect(() => parseCertificate(vary(role, { serial }), role)).not.toThrow()
-    })
-    test.each([
-      ['zero (00)', octets(0)],
-      ['-1 (ff)', octets(0xff)],
-      ['negative, 20 octets', octets(0x80, [0, 19])],
-      ['21 octets', octets(1, [0x11, 20])],
-      ['21 octets with a leading 00', octets(0, 0x80, [0x11, 19])],
-      ['32 octets', octets(1, [0x11, 31])],
-    ])('%s is rejected', (_name, serial) => {
-      expect(() => parseCertificate(vary(role, { serial }), role)).toThrow('(invalid-certificate)')
-    })
-  })
   test('a chain with a P-384 leaf key fails verification with invalid-certificate', async () => {
     const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-384' })
     const leafDer = vary('leaf', { spki: spkiOf(publicKey) })
