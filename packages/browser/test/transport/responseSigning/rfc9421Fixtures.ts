@@ -63,12 +63,9 @@ export function signingRequest(options: RequestOptions = {}): SigningRequest {
     ['content-digest', digestOf(body)],
     ...(options.extra ?? []),
   ]
-  const headers = new Headers()
-  for (const [name, value] of lines) headers.append(name, value)
   return {
     url: options.url ?? 'https://preview.ff-cdn.datad0g.com/precompute-assignments',
     method: 'POST',
-    headers,
     body: new Uint8Array(Buffer.from(body)),
     fieldLines: lines,
   }

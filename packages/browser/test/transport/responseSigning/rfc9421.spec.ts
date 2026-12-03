@@ -600,3 +600,69 @@ describe('the two steps around the chain check', () => {
     expect(await verifySignature(checked.proof, publicKey)).toMatchObject({ ok: false, rule: 'response-digest' })
   })
 })
+
+describe('arms without a corpus case', () => {
+  test('a body of 2 MiB verifies, and one byte more is response-too-large', async () => {
+    const big = 'x'.repeat(2 * 1024 * 1024)
+    const fits = signed({ body: big })
+    await verified(fits.request, fits.response)
+    await rejectsResponse({ body: `${big}x` }, 'response-too-large', 'response-too-large')
+  })
+  test('no WebCrypto is unavailable-crypto, not a throw', async () => {
+    const { request, response } = signed()
+    const saved = Object.getOwnPropertyDescriptor(globalThis, 'crypto')!
+    Object.defineProperty(globalThis, 'crypto', { configurable: true, value: undefined })
+    try {
+      await expectRule(verify(request, response), 'unavailable-crypto', 'unavailable-crypto')
+    } finally {
+      Object.defineProperty(globalThis, 'crypto', saved)
+    }
+  })
+  test('credentials, another method, a large body or a bad URL is request-shape', async () => {
+    await rejectsRequest({ url: 'https://u@preview.ff-cdn.datad0g.com/precompute-assignments' }, 'request-shape')
+    await rejectsRequest({ url: 'https://:p@preview.ff-cdn.datad0g.com/precompute-assignments' }, 'request-shape')
+    await rejectsRequest({ url: 'not a url' }, 'request-shape')
+    await rejectsRequest({ body: 'x'.repeat(1024 * 1024 + 1) }, 'request-shape')
+    const response = signResponse(signingRequest(), credential)
+    await expectRule(verify({ ...signingRequest(), method: 'GET' }, response), 'request-shape', 'unsupported-request')
+  })
+  test('Accept-Signature with another alg is accept-signature', () =>
+    rejectsRequest(
+      {
+        lines: signingRequest().fieldLines.map(([name, value]) => [
+          name,
+          name === 'accept-signature' ? value.replace('ecdsa-p256-sha256', 'ed25519') : value,
+        ]),
+      },
+      'accept-signature'
+    ))
+  test('a minimum leaf not-before above 2^53 is a syntax error, and 0 is a value', async () => {
+    await rejectsResponse(
+      { extra: [['x-datadog-feature-flags-minimum-leaf-not-before', '9007199254740993']] },
+      'minimum-leaf-not-before-syntax'
+    )
+    const zero = signed({ extra: [['x-datadog-feature-flags-minimum-leaf-not-before', '0']] })
+    expect((await verified(zero.request, zero.response)).minimumNotBefore).toBe(0)
+  })
+  test.each([
+    'x-datadog-feature-flags-signing-certificate',
+    'x-datadog-feature-flags-signing-chain',
+    'x-datadog-feature-flags-content-digest',
+    'signature-input',
+    'signature',
+  ])('an empty %s is missing-proof', (name) =>
+    rejectsResponse({ after: replace(name, '') }, 'missing-proof', 'missing-proof')
+  )
+  test('a key that cannot verify ECDSA throws instead of returning a rule', async () => {
+    const { request, response } = signed()
+    const checked = await checkResponse(request, response, FIXTURE_NOW)
+    if (!checked.ok) throw new Error(checked.rule)
+    const hmac = await globalThis.crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, [
+      'sign',
+      'verify',
+    ])
+    await expect(verifySignature(checked.proof, hmac as CryptoKey)).rejects.toThrow()
+  })
+  test('rule 5: a no-break space at the edge of a request header is request-header-not-ascii', () =>
+    rejectsRequest({ extra: [['dd-service', ' svc']] }, 'request-header-not-ascii'))
+})

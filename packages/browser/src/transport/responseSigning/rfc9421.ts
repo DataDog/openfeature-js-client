@@ -173,9 +173,8 @@ export type FieldLine = readonly [string, string]
 export interface SigningRequest {
   url: string
   method: string
-  headers: Headers
   body: Uint8Array
-  /** The SDK's own field lines (lowercase names, in order), as it sends them. */
+  /** The SDK's own field lines (lowercase names, in order). The caller sends exactly these lines. */
   fieldLines: readonly FieldLine[]
 }
 export interface SigningResponse {
@@ -239,7 +238,9 @@ function hex(bytes: Uint8Array): string {
 }
 
 function requestValues(lines: readonly FieldLine[], name: string): string[] {
-  return lines.filter(([key]) => key.toLowerCase() === name).map(([, value]) => value.trim())
+  // RFC 9421 section 2.1 strips only SP and HTAB. String.prototype.trim also strips U+00A0, which would hide it from
+  // the printable ASCII check.
+  return lines.filter(([key]) => key.toLowerCase() === name).map(([, value]) => value.replace(/^[ \t]+|[ \t]+$/g, ''))
 }
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/
 
@@ -383,8 +384,11 @@ function derived(name: string, request: SigningRequest, url: URL): string {
     // RFC 9421 section 2.2.7: '?' alone when the query is empty or absent.
     case '@query':
       return url.search || '?'
-    default:
+    // The SDK verifies only responses with status 200.
+    case '@status':
       return '200'
+    default:
+      throw new Error(`no value for the derived component ${name}`)
   }
 }
 
@@ -403,7 +407,8 @@ function responseValue(headers: Headers, name: string): string {
 /** Step 3: one field, a valid dictionary, and exactly one `ffe` member. */
 function labelled(headers: Headers, name: string, syntaxRule: SignatureRule): Item | InnerList {
   const value = headers.get(name)
-  check(value !== null, 'missing-proof')
+  // RFC 8941 section 3.2: an empty dictionary is the same as an absent field, so it has no ffe member.
+  check(value !== null && value !== '', 'missing-proof')
   let dictionary: Dictionary
   try {
     dictionary = parseDictionary(value)
@@ -425,7 +430,7 @@ function signatureBase(lines: string[], list: InnerList): Uint8Array {
   return utf8([...lines, `"@signature-params": ${serializeInnerList(list)}`].join('\n'))
 }
 
-/** a < b, or a <= b when `orEqual`, for 32-byte big-endian integers. The bundle target has no BigInt. */
+/** a < b, or a <= b when `orEqual`, for 32-byte big-endian integers. ES2018 target: no bigint literals, and the SDK avoids BigInt for runtimes without it. */
 function below(a: Uint8Array, b: Uint8Array, orEqual: boolean): boolean {
   for (let index = 0; index < 32; index++) {
     if (a[index] !== b[index]) return a[index] < b[index]

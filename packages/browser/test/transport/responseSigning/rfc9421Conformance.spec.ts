@@ -36,8 +36,10 @@ const CHAIN_RULES = new Set([
   'leaf-eku',
   'leaf-key-usage',
   'leaf-lifetime',
+  'leaf-san',
   'leaf-site-host',
   'name-constraints',
+  'name-constraints-permitted',
   'root-eku',
   'root-path-length',
   'unsupported-constraint',
@@ -124,7 +126,6 @@ describe.each(corpus.cases.map((value) => [value.id, value] as const))('%s', (_,
     const request = {
       url: vector.request.url,
       method: vector.request.method,
-      headers: headersOf(vector.request.headers),
       body: new Uint8Array(Buffer.from(vector.request.body_base64, 'base64')),
       fieldLines: vector.request.headers.map(([name, value]) => [name.toLowerCase(), value] as const),
     }
