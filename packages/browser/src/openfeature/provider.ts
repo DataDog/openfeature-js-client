@@ -373,7 +373,7 @@ export class DatadogProvider extends DatadogProviderBase {
         )
       )
       .then(
-        ({ config, fromCache, source }) => {
+        ({ config, fromCache, source, rejection }) => {
           if (signal.aborted) {
             debug.event('configuration.discarded', () => ({
               reason: this.closed ? 'closed' : 'superseded',
@@ -424,6 +424,12 @@ export class DatadogProvider extends DatadogProviderBase {
             this.status = ProviderStatus.ERROR
             // The fetch failure that fell back to these flags is still a provider error.
             if (fromCache) this.lifecycleTelemetry?.providerError()
+            // A typed authorization rejection is reported as itself, not as the age of its same-subject fallback.
+            if (rejection) {
+              this.assignmentSubjectIsolationRequired = true
+              this.events.emit(ProviderEvents.Error, toProviderErrorEvent(rejection))
+              throw rejection
+            }
             const error = new GeneralError(STALE_AGE_MESSAGE)
             // One stale PROVIDER_ERROR per episode: the timer or an evaluation may have signaled it already.
             if (!signaled) this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
@@ -516,7 +522,7 @@ export class DatadogProvider extends DatadogProviderBase {
   private async retrieveFlagsConfiguration(
     context: EvaluationContext,
     { signal, assignmentToken }: { signal: AbortSignal; assignmentToken?: unknown }
-  ): Promise<{ config: FlagsConfiguration; fromCache: boolean; source: string }> {
+  ): Promise<{ config: FlagsConfiguration; fromCache: boolean; source: string; rejection?: unknown }> {
     if (!this.configuration) {
       throw new Error('Invalid configuration')
     }
@@ -562,7 +568,8 @@ export class DatadogProvider extends DatadogProviderBase {
       this.flagsCache?.set(config, context, optedOut, signal, ...(debug.enabled ? ([debug] as const) : ([] as const)))
       return { config, fromCache: false, source: 'network' }
     } catch (err) {
-      if (!signal.aborted && err instanceof GeneralError && err.message === ASSIGNMENT_AUTHORIZATION_FAILED) {
+      const rejected = err instanceof GeneralError && err.message === ASSIGNMENT_AUTHORIZATION_FAILED
+      if (!signal.aborted && rejected) {
         display.warn(`Assignment download failed: ${ASSIGNMENT_AUTHORIZATION_FAILED}`)
         allowSameSubject = true
       }
@@ -602,6 +609,7 @@ export class DatadogProvider extends DatadogProviderBase {
                 : config === retainedConfig
                   ? memorySource
                   : 'indexeddb',
+            ...(rejected && { rejection: err }),
           }
         }
       } catch (cacheError) {

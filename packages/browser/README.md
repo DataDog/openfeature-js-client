@@ -142,6 +142,8 @@ server. By default there is no limit.
 - While the tab or device sleeps, timers can run late, so event handlers can receive `PROVIDER_ERROR` late. Evaluations
   still return default values on time, because each evaluation checks the limit. Reaching the limit can produce more
   than one `PROVIDER_ERROR` event, for example when a context change then fails.
+- Once the limit passes, a failed refresh for the same context reports the `maxStaleAge` error, except an assignment
+  authorization rejection, which is reported as itself. A failure for another context reports its own error.
 - The provider does not install cached flags that are already older than the limit, or that have a stored fetch time
   that is not a finite number. It returns default values until it receives new flags.
 - The provider fetches flags only at initialization and when the evaluation context changes. It does not refresh on

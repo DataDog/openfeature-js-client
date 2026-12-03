@@ -4,6 +4,7 @@ import type { TimeStamp } from '@datadog/js-core/time'
 import { ErrorCode, OpenFeature, ProviderEvents, ProviderStatus, StandardResolutionReasons } from '@openfeature/web-sdk'
 import { IDBFactory } from 'fake-indexeddb'
 import { IndexedDBFlagsCache } from '../../src/cache/indexeddb-flags-cache'
+import { ASSIGNMENT_AUTHORIZATION_FAILED } from '../../src/domain/assignment-token'
 import type { FlaggingInitConfiguration } from '../../src/domain/configuration'
 import { DatadogProvider } from '../../src/openfeature/provider'
 import precomputedResponse from '../data/precomputed-v1.json'
@@ -149,6 +150,55 @@ describe('DatadogProvider maxStaleAge', () => {
 
     expect(provider.status).toBe(ProviderStatus.ERROR)
     expectDefault(provider)
+  })
+
+  describe('after the limit retires the flags, a failed refresh', () => {
+    const retire = async () => {
+      const provider = create({ maxStaleAge: LIMIT })
+      const onError = jest.fn()
+      provider.events.addHandler(ProviderEvents.Error, onError)
+      await provider.initialize(context)
+      jest.advanceTimersByTime(LIMIT)
+      expect(onError).toHaveBeenCalledTimes(1)
+      return { provider, onError }
+    }
+
+    it('keeps the max-stale-age error for the same context', async () => {
+      const { provider, onError } = await retire()
+      fail()
+
+      await expect(provider.onContextChange(context, context)).rejects.toThrow(STALE_AGE_MESSAGE)
+
+      expect(onError).toHaveBeenCalledTimes(1)
+      expectDefault(provider)
+    })
+
+    it('reports a typed authorization rejection as itself', async () => {
+      const { provider, onError } = await retire()
+      global.fetch = jest
+        .fn()
+        .mockResolvedValue(
+          new Response(JSON.stringify({ errors: [{ code: ASSIGNMENT_AUTHORIZATION_FAILED }] }), { status: 401 })
+        )
+
+      await expect(provider.onContextChange(context, context)).rejects.toThrow(ASSIGNMENT_AUTHORIZATION_FAILED)
+
+      expect(onError).toHaveBeenCalledTimes(2)
+      expect(onError).toHaveBeenLastCalledWith(expect.objectContaining({ message: ASSIGNMENT_AUTHORIZATION_FAILED }))
+      expect(provider.status).toBe(ProviderStatus.ERROR)
+      expectDefault(provider)
+    })
+
+    it('reports its own error for a different context', async () => {
+      const { provider, onError } = await retire()
+      fail()
+
+      await expect(provider.onContextChange(context, { targetingKey: 'user-2' })).rejects.toThrow('Network error')
+
+      expect(onError).toHaveBeenCalledTimes(2)
+      expect(onError).toHaveBeenLastCalledWith(expect.objectContaining({ message: 'Network error' }))
+      expect(provider.status).toBe(ProviderStatus.ERROR)
+    })
   })
 
   it('counts initial flags from their stored fetch time and waits only for the rest of the limit', async () => {
