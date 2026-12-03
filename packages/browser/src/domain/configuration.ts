@@ -13,10 +13,7 @@ import {
 import type { ExperimentationOptOutConfiguration } from '../openfeature/experimentation-opt-out'
 import type { DDRum } from '../openfeature/rumIntegration'
 import { createFlagsConfigurationFetcher } from '../transport/fetchConfiguration'
-import type {
-  ResponseSigningConfiguration,
-  ResponseSigningController,
-} from '../transport/responseSigning/controller'
+import type { ResponseSigningConfiguration, ResponseSigningController } from '../transport/responseSigning/controller'
 import { createResponseSigningController, isSigningSite } from '../transport/responseSigning/registry'
 
 export interface EvaluationTelemetryOptOutConfiguration {

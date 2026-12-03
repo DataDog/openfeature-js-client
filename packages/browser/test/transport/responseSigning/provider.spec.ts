@@ -1075,7 +1075,10 @@ describe('expiry timer at expires-at', () => {
       // The requested context differs from the proof context, so the timer cannot signal the expiry.
       jest.spyOn(Date, 'now').mockReturnValue((vector.now + 301) * 1000)
       await jest.advanceTimersByTimeAsync(300_000)
-      const schedules = jest.spyOn((subject as unknown as { proofExpiry: { schedule(): void } }).proofExpiry, 'schedule')
+      const schedules = jest.spyOn(
+        (subject as unknown as { proofExpiry: { schedule(): void } }).proofExpiry,
+        'schedule'
+      )
       await jest.advanceTimersByTimeAsync(1_000)
       expect(schedules.mock.calls.length).toBeLessThan(10)
       endFetch()

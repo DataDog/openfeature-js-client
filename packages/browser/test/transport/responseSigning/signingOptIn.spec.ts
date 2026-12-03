@@ -126,7 +126,9 @@ test('after the opt-in, the registered controller handles required mode', () => 
 function valueImports(file: string): string[] {
   const source = readFileSync(file, 'utf8')
   const specifiers: string[] = []
-  for (const match of source.matchAll(/^(?:import|export)\s+(?!type\b)[^'"]*?from\s+'(\.[^']+)'|^import\s+'(\.[^']+)'/gm))
+  for (const match of source.matchAll(
+    /^(?:import|export)\s+(?!type\b)[^'"]*?from\s+'(\.[^']+)'|^import\s+'(\.[^']+)'/gm
+  ))
     specifiers.push(match[1] ?? match[2])
   for (const match of source.matchAll(/\bimport\(\s*'(\.[^']+)'\s*\)/g)) specifiers.push(match[1])
   return specifiers.map((specifier) => {
@@ -156,6 +158,7 @@ test('the default entry point imports no signing module; the signing entry point
   const signingModules = ['controller', 'protocol', 'trustRoots', 'proofExpiry', 'exchange', 'rfc9421', 'verification']
   const named = (graph: Set<string>) =>
     signingModules.filter((name) => graph.has(join(src, 'transport/responseSigning', `${name}.ts`)))
-  for (const entry of ['index.ts', 'rules-based.ts']) expect([entry, named(moduleGraph(join(src, entry)))]).toEqual([entry, []])
+  for (const entry of ['index.ts', 'rules-based.ts'])
+    expect([entry, named(moduleGraph(join(src, entry)))]).toEqual([entry, []])
   expect(named(moduleGraph(join(src, 'signing.ts')))).toEqual(signingModules)
 })

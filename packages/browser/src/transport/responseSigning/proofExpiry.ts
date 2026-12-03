@@ -108,8 +108,7 @@ export function createProofExpiry(signing: ResponseSigningController, host: Proo
       }))
       if (!staleTimeOver) previousState = previous
       host.status = state
-      if (!usable)
-        host.emit(ProviderEvents.Error, toProviderErrorEvent(new GeneralError(signing.expiredProofMessage)))
+      if (!usable) host.emit(ProviderEvents.Error, toProviderErrorEvent(new GeneralError(signing.expiredProofMessage)))
       else if (previous !== ProviderStatus.STALE) host.emit(ProviderEvents.Stale)
       return true
     },
