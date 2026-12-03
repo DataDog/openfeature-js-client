@@ -23,7 +23,14 @@ export * from './protocol'
 const MAX_CERTIFICATE = 4096
 /** The longest leaf validity, notAfter - notBefore, in seconds: 72 h + 5 min. */
 const MAX_LEAF_LIFETIME_SECONDS = 259_500
-/** The leaf EKU is codeSigning only. An issuer EKU, if present, contains it (as webpki checks). */
+/**
+ * FFE assignment-signing extended key usage (DER 06 0a 2b 06 01 04 01 86 8d 1f 01 01).
+ * PLACEHOLDER: 1.3.6.1.4.1.99999 is not a Datadog-owned arc. Datadog must assign the
+ * production OID before merge. Keep this the only definition of the OID in the SDK.
+ */
+const FFE_ASSIGNMENT_SIGNING_EKU = '1.3.6.1.4.1.99999.1.1'
+const ANY_EXTENDED_KEY_USAGE = '2.5.29.37.0'
+/** The leaf and intermediate EKU contain codeSigning, as webpki `required_if_present(codeSigning)` checks it. */
 const CODE_SIGNING = '1.3.6.1.5.5.7.3.3'
 /** libdd-rc: an SKI and an AKI keyIdentifier have 16 to 64 bytes. */
 const MIN_KEY_IDENTIFIER = 16
@@ -374,7 +381,12 @@ export function parseCertificate(
       const purposes = parseDer(new Uint8Array(eku.extnValue.buffer), ExtendedKeyUsage)
       requireCondition(purposes.length > 0, 'invalid-certificate')
       requireCondition(
-        role === 'leaf' ? purposes.every((purpose) => purpose === CODE_SIGNING) : purposes.includes(CODE_SIGNING),
+        role === 'anchor'
+          ? // webpki does not check the EKU of a trust anchor. The anchor keeps the earlier rule.
+            purposes.some((purpose) =>
+              [CODE_SIGNING, FFE_ASSIGNMENT_SIGNING_EKU, ANY_EXTENDED_KEY_USAGE].includes(purpose)
+            )
+          : purposes.includes(CODE_SIGNING),
         'invalid-certificate'
       )
     }

@@ -282,12 +282,21 @@ describe('certificate profile (synthetic re-signed chains)', () => {
   )
   test.each([
     ['FFE', [FFE_EKU]],
+    ['anyExtendedKeyUsage', [ANY_EKU]],
+    ['serverAuth', ['1.3.6.1.5.5.7.3.1']],
+  ])('leaf EKU %s without codeSigning is rejected', (_name, purposes) => rejects({ leaf: [eku(...purposes)] }))
+  test.each([
     ['codeSigning and FFE', [CODE_SIGNING, FFE_EKU]],
+    ['codeSigning and serverAuth', [CODE_SIGNING, '1.3.6.1.5.5.7.3.1']],
     ['codeSigning and anyExtendedKeyUsage', [CODE_SIGNING, ANY_EKU]],
-  ])('leaf EKU %s is rejected: the leaf EKU is codeSigning only', (_name, purposes) =>
-    rejects({ leaf: [eku(...purposes)] })
+  ])('leaf EKU %s is accepted: the leaf EKU contains codeSigning', (_name, purposes) =>
+    accepts({ leaf: [eku(...purposes)] })
   )
-  test('pinned root EKU FFE without codeSigning is rejected', () => rejects({ root: [caBasic(2), eku(FFE_EKU)] }))
+  // webpki does not check the EKU of a trust anchor, so the anchor keeps the earlier rule.
+  test.each([
+    ['FFE', [FFE_EKU]],
+    ['anyExtendedKeyUsage', [ANY_EKU]],
+  ])('pinned root EKU %s is accepted', (_name, purposes) => accepts({ root: [caBasic(2), eku(...purposes)] }))
   test('root without pathLen is accepted', () => accepts({ root: [caBasic()] }))
   // webpki reads a pathLenConstraint as one octet.
   test('intermediate pathLen 255 is accepted', () => accepts({ intermediates: [[caBasic(255)], [caBasic(255)]] }))

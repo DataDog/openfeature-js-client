@@ -213,8 +213,8 @@ Datadog aliases and production site roots must be provisioned before they enter 
 A response carries its leaf and one to three intermediate certificates. The SDK pins only the root, so a rotation of
 the leaf or an intermediate under the same root needs no SDK update. The chain rules (the RC certificate profile:
 nameConstraints, the leaf SAN and host, EKU, key identifiers, validity, path length, leaf lifetime) and the covered
-request and response values are in `PROFILE.md`. They match libdd-rc and webpki: the leaf EKU is codeSigning only, an
-issuer EKU must contain codeSigning, each certificate has an SKI (and the leaf and intermediates an AKI) of 16 to 64
+request and response values are in `PROFILE.md`. They match libdd-rc and webpki: the leaf EKU contains codeSigning, an
+intermediate EKU must contain codeSigning, each certificate has an SKI (and the leaf and intermediates an AKI) of 16 to 64
 bytes, and a path length is at most 255. Signed requests require HTTPS and reject redirects. A custom fetch implementation
 must preserve the generated URL, body and headers and the exact returned bytes.
 Proxies must support the signing request headers and expose the proof headers in CORS (see below).
