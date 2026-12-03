@@ -1,7 +1,7 @@
 /** @jest-environment node */
 /**
- * The shared response signing corpus (`response-signing/v1/corpus.json` of ffe-system-test-data, copied into
- * `test/data/response-signing/v1`). Each response case runs through the RFC 9421 verifier with the browser's view of
+ * The shared response signing corpus (`response-signing/v1/corpus.json` of ffe-system-test-data, in the
+ * `ffe-response-signing-v1-data` submodule). Each response case runs through the RFC 9421 verifier with the browser's view of
  * the headers: repeated field lines arrive joined with ", ", as `fetch` gives them. The test skips `signing_cases`,
  * because they apply only to signers.
  *
@@ -13,9 +13,9 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { checkResponse, verifySignature } from '../../../src/transport/responseSigning/rfc9421'
 
-const directory = join(__dirname, '../../data/response-signing/v1')
+const directory = join(__dirname, '../../ffe-response-signing-v1-data/response-signing/v1')
 /**
- * ffe-system-test-data#95 at 60f8276e3501fc05b616291ba5a477ca9c5ff50f. Update with the corpus files, after a review of
+ * ffe-system-test-data#95 at 60f8276e3501fc05b616291ba5a477ca9c5ff50f. Update with the submodule pin, after a review of
  * the corpus changes.
  */
 const MANIFEST_SHA256 = '59f47e2fb79d6f4ce898719ff9ebe1919e8b250ef2531688c9e28cc7149b2e5b'
