@@ -1,4 +1,3 @@
-import { webcrypto } from 'node:crypto'
 import { TextDecoder, TextEncoder } from 'node:util'
 import { display } from '@datadog/browser-core'
 import { ErrorCode, ProviderEvents } from '@openfeature/web-sdk'
@@ -6,6 +5,7 @@ import { setBuildFloorForTests } from '../../../src/transport/responseSigning/ex
 import { forgetHighWaterMarks } from '../../../src/transport/responseSigning/minimumNotBefore'
 import { BUILD_FLOOR } from '../../../src/transport/responseSigning/protocol'
 import { ROOT_A } from './chainFixtures'
+import { cryptoBridge } from './webcrypto'
 
 // The fixture times are before the build floor, so these tests turn it off. Each test starts with no high-water mark.
 beforeAll(() => setBuildFloorForTests(0))
@@ -21,10 +21,13 @@ const STAGING = { site: 'datad0g.com', clientToken: 'pub0123456789abcdef01234567
 const HEADERS = { 'content-type': 'application/json', 'dd-client-token': STAGING.clientToken }
 const URL = 'https://preview.ff-cdn.datad0g.com/precompute-assignments'
 
+// jsdom realms: Node WebCrypto rejects jsdom buffers, so the bridge copies them into Node buffers, as provider.spec.ts.
+const previousCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto')!
 beforeAll(() => {
-  Object.defineProperty(globalThis, 'crypto', { value: webcrypto, configurable: true })
+  Object.defineProperty(globalThis, 'crypto', { value: cryptoBridge, configurable: true })
   Object.assign(globalThis, { TextEncoder, TextDecoder })
 })
+afterAll(() => Object.defineProperty(globalThis, 'crypto', previousCrypto))
 const EXCHANGE = '../../../src/transport/responseSigning/exchange'
 afterEach(() => {
   jest.restoreAllMocks()
