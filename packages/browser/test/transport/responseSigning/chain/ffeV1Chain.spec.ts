@@ -3,7 +3,7 @@
  * The ffe-v1 chain-only conformance cases. Each case runs through the chain verifier (`verifyChainWithTrust`) with the
  * case root, the host `ff-cdn.` + the case site, the case time and proof window. The verdict is normative. The browser reports one
  * rule code, `chain`, for the rule 8 certificate codes, so a `chain` result matches any of them. Other rule codes must
- * be equal.
+ * be equal. The SDK reason of every rejected case must equal the reason of its rule code.
  *
  * The 262 Wycheproof cases test the leaf payload signature (rule 11), which is not part of the chain verifier. For
  * them, the chain must verify; an accepted signature must verify with the leaf key, and a `signature-mismatch` must not.
@@ -58,6 +58,11 @@ const CHAIN_RULES = new Set([
   'leaf-site-host',
   'intermediate-san',
 ])
+/** The SDK reason of a chain rule code (the table in `response-signing/v1/README.md`). The reason is normative. */
+function sdkReason(ruleCode: string): string {
+  if (ruleCode === 'chain-count' || ruleCode === 'certificate-size') return 'invalid-proof'
+  return ruleCode === 'certificate-time' ? 'expired-proof' : 'invalid-certificate'
+}
 /** Rule 11 codes: the leaf payload signature, after a verified chain. */
 const SIGNATURE_RULES = new Set(['signature-length', 'signature-encoding', 'signature-high-s', 'signature-mismatch'])
 
@@ -105,6 +110,7 @@ describe.each(Object.keys(FILES))('%s', (name) => {
       return
     }
     expect(result.ok ? 'accept' : 'reject').toBe(expected.verdict)
+    if (!result.ok) expect(result.reason).toBe(sdkReason(expected.rule_code!))
     if (!result.ok && !(result.rule === 'chain' && CHAIN_RULES.has(expected.rule_code!)))
       expect(result.rule).toBe(expected.rule_code)
   })
