@@ -87,6 +87,8 @@ function waitWithAbort<T>(signal: AbortSignal, promise: PromiseLike<T> | T): Pro
   })
 }
 
+const STALE_AGE_MESSAGE = 'The flags are older than maxStaleAge'
+
 // We need to use a class here to properly implement the OpenFeature Provider interface
 // which requires class methods and properties. This is a valid exception to the no-classes rule.
 /* eslint-disable-next-line no-restricted-syntax */
@@ -106,6 +108,11 @@ export class DatadogProvider extends DatadogProviderBase {
   private initializationStarted = false
   private verificationError: ResponseVerificationError | undefined
   private proofExpirySignaled = false
+  /** Set when the flags in use are older than maxStaleAge. A new configuration clears it. */
+  private staleAgeExceeded = false
+  private staleAgeTimer: ReturnType<typeof setTimeout> | undefined
+  /** When each configuration was received: the response time, or the stored fetch time for cached flags. */
+  private readonly receivedAt = new WeakMap<FlagsConfiguration, number>()
 
   // TODO: Migrate this manual context plumbing to a provider `before` hook once
   // @openfeature/web-sdk supports returned EvaluationContext values for web hooks.
@@ -252,6 +259,8 @@ export class DatadogProvider extends DatadogProviderBase {
 
   async onClose(): Promise<void> {
     this.closed = true
+    clearTimeout(this.staleAgeTimer)
+    this.staleAgeTimer = undefined
     this.debug.event('shutdown.started', () => ({ state: this.status, contextRevision: this.contextRevision }))
     try {
       this.lifecycleTelemetry?.stop()
@@ -394,11 +403,31 @@ export class DatadogProvider extends DatadogProviderBase {
             this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
             throw error
           }
-          const recoveredFromExpiry = this.proofExpirySignaled
+          if (!fromCache) this.receivedAt.set(config, Date.now())
+          if (this.staleAgeLeft(config) === 0) {
+            debug.event('configuration.rejected', () => ({
+              reason: 'max_stale_age',
+              stage: 'installation',
+              action: 'retain_previous_configuration',
+            }))
+            debug.event('provider.state_changed', () => ({
+              previousState: this.status,
+              state: ProviderStatus.ERROR,
+              reason: 'max_stale_age',
+            }))
+            this.staleAgeExceeded = true
+            this.status = ProviderStatus.ERROR
+            const error = new GeneralError(STALE_AGE_MESSAGE)
+            this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
+            throw error
+          }
+          const recoveredFromExpiry = this.proofExpirySignaled || this.staleAgeExceeded
           this.proofExpirySignaled = false
+          this.staleAgeExceeded = false
           this.configurationRevision++
           this.configurationSource = source
           this.flagsConfiguration = config
+          this.scheduleStaleAge()
           if (this.configuration?.responseSigning?.isVerified(config, evaluationContext))
             this.verifiedConfiguration = config
           this.assignmentSubjectIsolationRequired = false
@@ -621,6 +650,54 @@ export class DatadogProvider extends DatadogProviderBase {
     }
   }
 
+  /** Milliseconds until a configuration is older than maxStaleAge. Infinity when there is no limit. */
+  private staleAgeLeft(config = this.flagsConfiguration): number {
+    const limit = this.configuration?.maxStaleAge
+    if (limit === undefined || !config) return Number.POSITIVE_INFINITY
+    const now = Date.now()
+    let receivedAt = this.receivedAt.get(config)
+    if (receivedAt === undefined) {
+      // Cached or initial flags count from their stored fetch time. A later fetch time (a clock step) cannot extend
+      // the limit, and flags without one count from their first use.
+      receivedAt = Math.min(config.precomputed?.fetchedAt ?? now, now)
+      this.receivedAt.set(config, receivedAt)
+    }
+    return Math.max(0, receivedAt + limit - now)
+  }
+
+  /** The age limit is detected by a timer and by the check on each evaluation; both use signalStaleAge. */
+  private scheduleStaleAge(): void {
+    clearTimeout(this.staleAgeTimer)
+    this.staleAgeTimer = undefined
+    const left = this.staleAgeLeft()
+    if (left === Number.POSITIVE_INFINITY || this.closed) return
+    const config = this.flagsConfiguration
+    this.staleAgeTimer = setTimeout(
+      () => {
+        this.staleAgeTimer = undefined
+        // A timer can fire a little early: re-arm until the limit.
+        if (this.flagsConfiguration === config && !this.signalStaleAge()) this.scheduleStaleAge()
+      },
+      Math.min(2 ** 31 - 1, left)
+    )
+  }
+
+  /** Returns whether the flags in use are older than maxStaleAge, and changes the state to ERROR once. */
+  private signalStaleAge(): boolean {
+    if (this.staleAgeLeft() > 0) return false
+    if (this.staleAgeExceeded) return true
+    this.staleAgeExceeded = true
+    if (this.status !== ProviderStatus.READY && this.status !== ProviderStatus.STALE) return true
+    this.debug.event('provider.state_changed', () => ({
+      previousState: this.status,
+      state: ProviderStatus.ERROR,
+      reason: 'max_stale_age',
+    }))
+    this.status = ProviderStatus.ERROR
+    this.events.emit(ProviderEvents.Error, toProviderErrorEvent(new GeneralError(STALE_AGE_MESSAGE)))
+    return true
+  }
+
   protected resolve<T extends FlagValueType>(
     type: T,
     flagKey: string,
@@ -645,6 +722,17 @@ export class DatadogProvider extends DatadogProviderBase {
         this.requestedEvaluationContext
       )
     }
+    if (this.signalStaleAge())
+      return bindEvaluationTelemetryResult(
+        {
+          value: defaultValue,
+          reason: StandardResolutionReasons.ERROR,
+          errorCode: ErrorCode.GENERAL,
+          errorMessage: STALE_AGE_MESSAGE,
+        },
+        this.telemetryPolicy,
+        this.requestedEvaluationContext
+      )
     const optOutEnabled = this.experimentationOptOutMode !== ExperimentationOptOutMode.Disabled
     const context = optOutEnabled ? this.requestedEvaluationContext : (this.evaluationContext ?? {})
     const signing = this.configuration?.responseSigning

@@ -120,6 +120,22 @@ backoff is added; responses that request a longer delay are not retried. It does
 network, CORS, and CSP failures as `TypeError`, so the wrapper cannot separate those causes. For timeout only, pass
 `withTimeout(globalThis.fetch, 5_000)` directly as `flagConfigurationFetch`.
 
+### Maximum flag age (experimental)
+
+`maxStaleAge` is the longest time, in milliseconds, that the provider serves flags without a fresh response from the
+server. By default there is no limit. The option is experimental: it can change or be removed in a minor release.
+
+- It limits how long a network that blocks or drops flag responses can keep old flags in use.
+- The age counts from when the flags were received. Flags from the persisted cache or `initialFlagsConfiguration` count
+  from their stored fetch time, so the provider waits only for the rest of the limit.
+- When the flags are older than the limit, the provider changes to `ERROR`, emits one `PROVIDER_ERROR` event, and
+  returns default values with reason `ERROR` and error code `GENERAL`. A new successful response restores `READY`.
+- The provider does not install cached flags that are already older than the limit. A negative value is treated as 0.
+
+```javascript
+new DatadogProvider({ ...options, maxStaleAge: 60 * 60 * 1000 }) // 1 hour
+```
+
 ### Flag selection
 
 Use `flagSelection` to load only the flags that match a set of tags or key patterns:

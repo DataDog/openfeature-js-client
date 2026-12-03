@@ -147,6 +147,15 @@ export interface FlaggingInitConfiguration
    * configuration is loaded. See the README for the limits.
    */
   flagSelection?: FlagSelection
+
+  /**
+   * Longest time in milliseconds that the provider serves flags without a fresh server response (default: no limit).
+   * The age counts from when the flags were received, also for flags from the persisted cache. After this time,
+   * evaluations return default values and the provider changes to ERROR until a new response arrives. A negative
+   * value is treated as 0.
+   * @experimental This option can change or be removed in a minor release.
+   */
+  maxStaleAge?: number
 }
 
 export interface FlaggingTrackingConfiguration extends Configuration {
@@ -162,6 +171,8 @@ export interface FlaggingTrackingConfiguration extends Configuration {
 
 export interface FlaggingConfiguration extends FlaggingTrackingConfiguration {
   responseSigning?: ResponseSigningController
+  /** Milliseconds, at least 0. undefined: no limit. */
+  maxStaleAge?: number
   fetchFlagsConfiguration: (
     context: EvaluationContext,
     options?: { signal?: AbortSignal; assignmentToken?: unknown }
@@ -265,7 +276,9 @@ export function validateAndBuildFlaggingConfiguration(
   const trackingConfiguration = validateAndBuildFlaggingTrackingConfiguration(initConfiguration, debug)
   if (!trackingConfiguration) return
   // Response signing has no public option yet, so the provider never builds a signing controller.
+  const { maxStaleAge } = initConfiguration
   return {
+    maxStaleAge: typeof maxStaleAge === 'number' && !Number.isNaN(maxStaleAge) ? Math.max(0, maxStaleAge) : undefined,
     fetchFlagsConfiguration: createFlagsConfigurationFetcher(initConfiguration, undefined, debug),
     ...trackingConfiguration,
   }
