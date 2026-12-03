@@ -96,10 +96,7 @@ test.each([
 
 test.each(['observe', 'required'] as const)('mode %s on staging loads the verifier chunk once', async (mode) => {
   const { controller, loads } = isolatedController()
-  const signing = controller.createResponseSigningController(
-    { mode, trustedRootCertificates: [ROOT_A] },
-    STAGING
-  )!
+  const signing = controller.createResponseSigningController({ mode, trustedRootCertificates: [ROOT_A] }, STAGING)!
   await expect(signing.prepare(URL, HEADERS, '{}')).resolves.toBeDefined()
   await expect(signing.prepare(URL, HEADERS, '{}')).resolves.toBeDefined()
   expect(loads()).toBe(1)
@@ -195,10 +192,7 @@ describe('a stalled verifier chunk', () => {
       const { controller } = isolatedController({ stallChunk: true })
       const core: typeof import('@datadog/browser-core') = require('@datadog/browser-core')
       jest.spyOn(core.display, 'warn').mockImplementation(() => undefined)
-      const signing = controller.createResponseSigningController(
-        { mode, trustedRootCertificates: [ROOT_A] },
-        STAGING
-      )!
+      const signing = controller.createResponseSigningController({ mode, trustedRootCertificates: [ROOT_A] }, STAGING)!
       let settled = false
       const result = signing.prepare(URL, HEADERS, '{}').then(
         (value) => ({ value }),
@@ -223,10 +217,7 @@ describe('a stalled verifier chunk', () => {
       const { controller } = isolatedController({ stallChunk: true })
       const core: typeof import('@datadog/browser-core') = require('@datadog/browser-core')
       const warn = jest.spyOn(core.display, 'warn').mockImplementation(() => undefined)
-      const signing = controller.createResponseSigningController(
-        { mode, trustedRootCertificates: [ROOT_A] },
-        STAGING
-      )!
+      const signing = controller.createResponseSigningController({ mode, trustedRootCertificates: [ROOT_A] }, STAGING)!
       const abort = new AbortController()
       const result = signing.prepare(URL, HEADERS, '{}', undefined, abort.signal).then(
         (value) => ({ value }),

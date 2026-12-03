@@ -104,31 +104,35 @@ test(`parseCertificate throws only ResponseVerificationError on ${RUNS} malforme
   expect(accepted).toBeLessThan(RUNS / 2)
 })
 
-test('verifyResponse rejects only with ResponseVerificationError when a chain certificate is malformed', async () => {
-  const next = random(SEED + 1)
-  const request = signingRequest()
-  const runs = Math.max(1, Math.floor(RUNS / 10))
-  for (let run = 0; run < runs; run++) {
-    const position = run % 3
-    const der = mutate(next)
-    const base64 = Buffer.from(der).toString('base64')
-    const signer = {
-      ...credential,
-      leafBase64: position === 0 ? base64 : credential.leafBase64,
-      intermediatesBase64: credential.intermediatesBase64.map((value, index) =>
-        index === position - 1 ? base64 : value
-      ),
+test(
+  'verifyResponse rejects only with ResponseVerificationError when a chain certificate is malformed',
+  async () => {
+    const next = random(SEED + 1)
+    const request = signingRequest()
+    const runs = Math.max(1, Math.floor(RUNS / 10))
+    for (let run = 0; run < runs; run++) {
+      const position = run % 3
+      const der = mutate(next)
+      const base64 = Buffer.from(der).toString('base64')
+      const signer = {
+        ...credential,
+        leafBase64: position === 0 ? base64 : credential.leafBase64,
+        intermediatesBase64: credential.intermediatesBase64.map((value, index) =>
+          index === position - 1 ? base64 : value
+        ),
+      }
+      let response: ReturnType<typeof signResponse>
+      try {
+        response = signResponse(request, signer)
+      } catch {
+        continue
+      }
+      try {
+        await verifyResponse(request, response, [ROOT_A], FIXTURE_NOW)
+      } catch (error) {
+        if (!(error instanceof ResponseVerificationError)) throw error
+      }
     }
-    let response: ReturnType<typeof signResponse>
-    try {
-      response = signResponse(request, signer)
-    } catch {
-      continue
-    }
-    try {
-      await verifyResponse(request, response, [ROOT_A], FIXTURE_NOW)
-    } catch (error) {
-      if (!(error instanceof ResponseVerificationError)) throw error
-    }
-  }
-}, 5_000 + RUNS * 5)
+  },
+  5_000 + RUNS * 5
+)

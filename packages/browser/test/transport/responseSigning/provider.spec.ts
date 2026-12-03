@@ -217,10 +217,7 @@ test('staging selects its root only when signing is enabled', () => {
   expect(createResponseSigningController({ mode: 'off' }, { site: 'datad0g.com' })).toBeUndefined()
   expect(createResponseSigningController({ mode: 'required' }, { site: 'datad0g.com' })).toBeDefined()
   expect(() =>
-    createResponseSigningController(
-      { mode: 'required', trustedRootCertificates: [] },
-      { site: 'datad0g.com' }
-    )
+    createResponseSigningController({ mode: 'required', trustedRootCertificates: [] }, { site: 'datad0g.com' })
   ).toThrow('Flag response signing failed (missing-anchor)')
 })
 test.each([
@@ -357,7 +354,7 @@ describe('staging site gate', () => {
       initialFlagsConfiguration: undefined,
       experimentalResponseSigning: {
         mode: 'required' as const,
-            trustedRootCertificates: roots,
+        trustedRootCertificates: roots,
       },
     }
     const attempts: Array<() => Promise<unknown>> = []
@@ -499,8 +496,7 @@ describe('staging site gate', () => {
     })
     global.fetch = jest.fn().mockResolvedValue(unsigned())
     for (let i = 0; i < 3; i++) await fetcher(context)
-    for (const [, init] of (global.fetch as jest.Mock).mock.calls)
-      nonces.add(nonceOf(new Headers(init.headers)))
+    for (const [, init] of (global.fetch as jest.Mock).mock.calls) nonces.add(nonceOf(new Headers(init.headers)))
     expect(nonces.size).toBe(3)
   })
 })
@@ -531,9 +527,7 @@ test.each(['observe', 'required'] as const)(
     expect(nonceOf(new Headers(init.headers))).toMatch(/^[0-9a-f]{32}$/)
     expect(new Headers(init.headers).get(SIGNING_HEADER)).toMatch(/^ffe=\(/)
     expect(new Headers(init.headers).get('x-stream')).toBeNull()
-    expect(new Headers(init.headers).get('x-dd-feature-flags-capabilities') ?? '').not.toContain(
-      'response-signing-v1'
-    )
+    expect(new Headers(init.headers).get('x-dd-feature-flags-capabilities') ?? '').not.toContain('response-signing-v1')
     expect(assignmentRequests()).toHaveLength(1)
     expect(DatadogProvider.responseSigningVersion).toBe(1)
     expect(init.redirect).toBe('error')
@@ -609,7 +603,7 @@ test.each(['required', 'observe'] as const)(
     const subject = provider(mode, {
       experimentalResponseSigning: {
         mode,
-            trustedRootCertificates: roots,
+        trustedRootCertificates: roots,
         expireVerifiedFlags: true,
       },
     })
@@ -901,11 +895,14 @@ describe('maxStaleAge', () => {
     const subject = stale({ maxStaleAge: 60_000 })
     await expect(subject.initialize(context)).rejects.toThrow('expired-proof')
   })
-  test.each([-1, Number.NaN, Number.POSITIVE_INFINITY, '1000'])('an invalid maxStaleAge %p fails at construction', (value) => {
-    expect(() =>
-      createResponseSigningController({ mode: 'required', maxStaleAge: value as number }, STAGING)
-    ).toThrow('Invalid response signing maxStaleAge')
-  })
+  test.each([-1, Number.NaN, Number.POSITIVE_INFINITY, '1000'])(
+    'an invalid maxStaleAge %p fails at construction',
+    (value) => {
+      expect(() =>
+        createResponseSigningController({ mode: 'required', maxStaleAge: value as number }, STAGING)
+      ).toThrow('Invalid response signing maxStaleAge')
+    }
+  )
   describe('timer', () => {
     beforeEach(() =>
       jest.useFakeTimers({ doNotFake: ['Date', 'performance', 'nextTick', 'queueMicrotask', 'setImmediate'] })
@@ -953,7 +950,7 @@ describe('expiry timer at expires-at', () => {
           : {
               experimentalResponseSigning: {
                 mode: 'required',
-                            trustedRootCertificates: roots,
+                trustedRootCertificates: roots,
               },
             }
       )
@@ -1266,10 +1263,7 @@ test('unverified observe refresh cannot replace the separate verified memory fal
 test.each(['9007199254740993', '1e-999', '1e999'])(
   'retains numeric token %s when observe mode continues without a signing request',
   async (token) => {
-    const signing = createResponseSigningController(
-      { mode: 'observe', trustedRootCertificates: roots },
-      STAGING
-    )!
+    const signing = createResponseSigningController({ mode: 'observe', trustedRootCertificates: roots }, STAGING)!
     const request = await signing.prepare(
       'https://example.test/assign',
       { 'dd-client-token': 'a', 'DD-Client-Token': 'b' },
@@ -1292,10 +1286,7 @@ test.each(['9007199254740993', '1e-999', '1e999'])(
   }
 )
 test('signing persistence is isolated from the transcript prototype cache namespaces', async () => {
-  const signing = createResponseSigningController(
-    { mode: 'observe', trustedRootCertificates: roots },
-    STAGING
-  )!
+  const signing = createResponseSigningController({ mode: 'observe', trustedRootCertificates: roots }, STAGING)!
   const namespace = await signing.cacheNamespace()
   expect(namespace).toMatch(/^response-signing-v1-[0-9a-f]{64}$/)
   const prototypeScope = JSON.stringify({ version: 1, mode: 'observe', roots, scope: STAGING })
@@ -1366,10 +1357,7 @@ test('direct fetch opt-in verifies and rejects unsupported HTTP requests locally
       experimentalResponseSigning: { mode: 'required', trustedRootCertificates: roots },
     })
   ).resolves.toHaveProperty('precomputed')
-  const signing = createResponseSigningController(
-    { mode: 'required', trustedRootCertificates: roots },
-    STAGING
-  )!
+  const signing = createResponseSigningController({ mode: 'required', trustedRootCertificates: roots }, STAGING)!
   await expect(signing.prepare('http://example.test/', { 'dd-client-token': 'test' }, '{}')).rejects.toThrow(
     'unsupported-request'
   )
@@ -1757,10 +1745,7 @@ test('invalid ordinary configuration cannot downgrade required mode or admit boo
 
 describe('required response stream reads', () => {
   async function setup() {
-    const signing = createResponseSigningController(
-      { mode: 'required', trustedRootCertificates: roots },
-      STAGING
-    )!
+    const signing = createResponseSigningController({ mode: 'required', trustedRootCertificates: roots }, STAGING)!
     const request = (await signing.prepare(
       'https://example.test/assign',
       { 'content-type': 'application/json', 'dd-client-token': 'test' },

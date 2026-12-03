@@ -593,7 +593,10 @@ describe('steps 10 and 11: body digest and signature (rules 11 and 12)', () => {
     // Replay to another client token or path.
     const response = signResponse(signingRequest(), credential)
     const otherToken = signingRequest({
-      lines: signingRequest().fieldLines.map(([name, value]) => [name, name === 'dd-client-token' ? 'pubother' : value]),
+      lines: signingRequest().fieldLines.map(([name, value]) => [
+        name,
+        name === 'dd-client-token' ? 'pubother' : value,
+      ]),
     })
     await expectRule(verify(otherToken, response), 'signature-mismatch', 'invalid-signature')
     await expectRule(

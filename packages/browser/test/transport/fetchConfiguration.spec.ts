@@ -1208,9 +1208,13 @@ describe('createFlagsConfigurationFetcher', () => {
           { mode: 'required', trustedRootCertificates: ['test-root'] },
           { site: 'datad0g.com' }
         )!
-        jest
-          .spyOn(signing, 'prepare')
-          .mockResolvedValue({ url: '', method: 'POST', headers: new Headers(), body: new Uint8Array(), fieldLines: [] })
+        jest.spyOn(signing, 'prepare').mockResolvedValue({
+          url: '',
+          method: 'POST',
+          headers: new Headers(),
+          body: new Uint8Array(),
+          fieldLines: [],
+        })
         return signing
       }
 
