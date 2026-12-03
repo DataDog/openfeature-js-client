@@ -213,6 +213,8 @@ const caBasic = (pathLenConstraint?: number, critical = true, cA = true) =>
     new BasicConstraints({ cA, ...(pathLenConstraint !== undefined && { pathLenConstraint }) })
   )
 const eku = (...purposes: string[]) => ext('2.5.29.37', false, new ExtendedKeyUsage(purposes))
+/** forge() starts a leaf 1 h before FIXTURE_NOW, so this lifetime gives a 72 h leaf, inside the 72 h + 5 min limit. */
+const LEAF_LIFETIME = 71 * 3600
 function forge(
   templateBase64: string,
   issuer: Node | 'self',
@@ -274,7 +276,7 @@ describe('certificate profile (synthetic re-signed chains)', () => {
       )
       intermediates.unshift(parent)
     }
-    const leaf = forge(templates.leaf, intermediates[0], shape.leaf ?? [eku(FFE_EKU)], shape.leafRemove, 3 * 24 * 3600)
+    const leaf = forge(templates.leaf, intermediates[0], shape.leaf ?? [eku(FFE_EKU)], shape.leafRemove, LEAF_LIFETIME)
     return { root, intermediates, leaf }
   }
   async function verify(shape: Shape, mutate?: (nodes: ReturnType<typeof chain>) => void) {
@@ -373,7 +375,7 @@ describe('certificate profile (synthetic re-signed chains)', () => {
         // Re-issue intermediate[0] from the root, keeping intermediate[1] in the header.
         const other = chain()
         nodes.intermediates[0] = other.intermediates[0]
-        nodes.leaf = forge(templates.leaf, other.intermediates[0], [eku(FFE_EKU)], [], 3 * 24 * 3600)
+        nodes.leaf = forge(templates.leaf, other.intermediates[0], [eku(FFE_EKU)], [], LEAF_LIFETIME)
       })
     ).rejects.toThrow('invalid-certificate')
   })
@@ -492,8 +494,8 @@ describe('minimum leaf not-before revocation (draft wire)', () => {
   const root = forge(templates.root, 'self', [caBasic(2)], [], 40 * 24 * 3600, intermediateStart - 5_000)
   const upper = forge(templates.upper, root, [caBasic(1)], [], 30 * 24 * 3600, intermediateStart)
   const lower = forge(templates.lower, upper, [caBasic(0)], [], 20 * 24 * 3600, intermediateStart + 5_000)
-  const oldLeaf = forge(templates.leaf, lower, [eku(FFE_EKU)], [], 3 * 24 * 3600, FIXTURE_NOW - 3_600)
-  const newLeaf = forge(templates.leaf, lower, [eku(FFE_EKU)], [], 3 * 24 * 3600, FIXTURE_NOW - 1_800)
+  const oldLeaf = forge(templates.leaf, lower, [eku(FFE_EKU)], [], LEAF_LIFETIME, FIXTURE_NOW - 3_600)
+  const newLeaf = forge(templates.leaf, lower, [eku(FFE_EKU)], [], LEAF_LIFETIME, FIXTURE_NOW - 1_800)
   const signer = (leaf: Node) => ({
     privateKey: leaf.privateKey,
     leafBase64: b64(leaf),
@@ -833,16 +835,16 @@ describe('leaf validity span', () => {
     const signer = { privateKey: leaf.privateKey, leafBase64: b64(leaf), intermediatesBase64: [b64(lower), b64(upper)] }
     return verifyResponse(request, signedResponse(request, signer), [b64(root)], FIXTURE_NOW)
   }
-  test('a leaf valid for exactly 120 h + 5 min is accepted', async () => {
-    await expect(verifyLeafSpan(432_300)).resolves.toHaveProperty('leafNotBefore', FIXTURE_NOW - 3_600)
+  test('a leaf valid for exactly 72 h + 5 min is accepted', async () => {
+    await expect(verifyLeafSpan(259_500)).resolves.toHaveProperty('leafNotBefore', FIXTURE_NOW - 3_600)
   })
   test('a leaf valid for 1 s longer is rejected with invalid-certificate', async () => {
-    await expect(verifyLeafSpan(432_301)).rejects.toThrow('(invalid-certificate)')
+    await expect(verifyLeafSpan(259_501)).rejects.toThrow('(invalid-certificate)')
   })
   test('the span check applies to the leaf only: intermediates live longer', () => {
     for (const node of [upper, lower]) {
       const { validFrom, validTo } = new X509Certificate(Buffer.from(node.der))
-      expect((Date.parse(validTo) - Date.parse(validFrom)) / 1000).toBeGreaterThan(432_300)
+      expect((Date.parse(validTo) - Date.parse(validFrom)) / 1000).toBeGreaterThan(259_500)
     }
   })
 })
@@ -856,7 +858,7 @@ describe('ffe-v1 algorithm rules', () => {
   const root = forge(templates.root, 'self', [caBasic(2)], [], 40 * 24 * 3600)
   const upper = forge(templates.upper, root, [caBasic(1)], [], 30 * 24 * 3600)
   const lower = forge(templates.lower, upper, [caBasic(0)], [], 20 * 24 * 3600)
-  const leaf = forge(templates.leaf, lower, [eku(FFE_EKU)], [], 3 * 24 * 3600)
+  const leaf = forge(templates.leaf, lower, [eku(FFE_EKU)], [], LEAF_LIFETIME)
   const roles = {
     leaf: { node: leaf, issuer: lower.privateKey },
     intermediate: { node: lower, issuer: upper.privateKey },
