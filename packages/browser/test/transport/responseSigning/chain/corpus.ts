@@ -1,0 +1,39 @@
+/**
+ * The ffe-v1 chain-only cases in `test/data/ffe-v1-chain/`: `response-signing/rc-detached/ffe-v1/` of
+ * DataDog/ffe-system-test-data#95 at 60f8276e3501fc05b616291ba5a477ca9c5ff50f, copied byte for byte.
+ * Update the files and the hashes in `ffeV1Chain.spec.ts` together, after a review of the changes.
+ */
+import { webcrypto } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+export const CORPUS_DIRECTORY = join(__dirname, '../../../data/ffe-v1-chain')
+
+export interface Case {
+  name: string
+  leaf_b64: string
+  intermediates_b64: string[]
+  root_b64: string
+  now: number
+  site: string
+  created: number
+  expires: number
+  leaf_signature?: { message_b64: string; signature_b64: string }
+  expected: { 'ffe-v1': { verdict: 'accept' | 'reject'; rule_code: string | null } }
+}
+
+export function loadCases(name: string): Case[] {
+  return (JSON.parse(readFileSync(join(CORPUS_DIRECTORY, name), 'utf8')) as { cases: Case[] }).cases
+}
+
+export const bytes = (base64: string) => new Uint8Array(Buffer.from(base64, 'base64'))
+
+/** Install Node WebCrypto for the test file, and restore the previous crypto after it. */
+export function useNodeWebCrypto(): void {
+  const previousCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto')
+  beforeAll(() => Object.defineProperty(globalThis, 'crypto', { configurable: true, value: webcrypto }))
+  afterAll(() => {
+    if (previousCrypto) Object.defineProperty(globalThis, 'crypto', previousCrypto)
+    else delete (globalThis as { crypto?: Crypto }).crypto
+  })
+}
