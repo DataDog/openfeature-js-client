@@ -18,3 +18,4 @@ packages/core/src/configuration/generated
 
 # Shared response-signing fixtures retain their independently pinned bytes.
 packages/browser/test/ffe-response-signing-data
+packages/browser/test/ffe-v1-chain-data

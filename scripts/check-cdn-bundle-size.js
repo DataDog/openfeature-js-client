@@ -21,10 +21,7 @@ const BASE_GZIP_BYTES = 49979
 // interface of the `@datadog/openfeature-browser/signing` entry point. npm apps that do not opt in carry neither.
 const GZIP_BUDGET_BYTES = BASE_GZIP_BYTES + 5900
 // Fingerprints of the verifier code. They detect the usual leaks into the main file, not every leak.
-const VERIFIER_MARKERS = [
-  'datadog.feature-flags.precomputed-assignments.v1',
-  'asn1js',
-]
+const VERIFIER_MARKERS = ['datadog.feature-flags.precomputed-assignments.v1', 'asn1js']
 
 function gzipSize(content) {
   return zlib.gzipSync(content, { level: 9 }).length

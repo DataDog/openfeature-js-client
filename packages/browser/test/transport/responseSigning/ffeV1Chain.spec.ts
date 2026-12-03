@@ -22,7 +22,10 @@ const FILES: Record<string, { sha256: string; cases: number }> = {
   'v1-validity.json': { sha256: '7076ea4835dbe42cb3095500962fa3f1f18fc60efd7dd58ead6d73c61e9929fa', cases: 32 },
   'v1-cert-ecdsa.json': { sha256: '0ca69ac1437522e02481838e5c57b530e67e8339fddff62f0a02c70c880ec5d3', cases: 11 },
   'v1-alg-mixed.json': { sha256: '12167664830e9a6a24a27872d7f6c3069b8f3a144dcc388f40e91ac261e72755', cases: 81 },
-  'v1-wycheproof-p1363.json': { sha256: 'b44aeaff3a937080e42e6b1a7e0e60cadcaf74fa94887195e648fbd7d6005f74', cases: 262 },
+  'v1-wycheproof-p1363.json': {
+    sha256: 'b44aeaff3a937080e42e6b1a7e0e60cadcaf74fa94887195e648fbd7d6005f74',
+    cases: 262,
+  },
   'v1-limbo.json': { sha256: 'caee00285834e14e83b5008f98abfbe330350b8a74c1b5d2b7ee8154dd3c8c1b', cases: 297 },
   'v1-fuzz-regressions.json': { sha256: '41bb31b8a55ed6bd2b4f32395311a3731a64dd86e276b6f2106281f32353d4b2', cases: 83 },
 }
@@ -103,7 +106,11 @@ async function run(vector: Case): Promise<{ verdict: 'accept' | 'reject'; rule: 
 }
 
 test('the case files match the pinned hashes and counts', () => {
-  expect(readdirSync(directory).filter((name) => name.endsWith('.json')).sort()).toEqual(Object.keys(FILES).sort())
+  expect(
+    readdirSync(directory)
+      .filter((name) => name.endsWith('.json'))
+      .sort()
+  ).toEqual(Object.keys(FILES).sort())
   for (const [name, { sha256, cases }] of Object.entries(FILES)) {
     const raw = readFileSync(join(directory, name))
     expect([name, createHash('sha256').update(raw).digest('hex')]).toEqual([name, sha256])

@@ -68,7 +68,9 @@ function signedResponse(
 ) {
   const nonce = /nonce="([0-9a-f]{32})"/.exec(request.headers.get('accept-signature') ?? '')?.[1]
   const extra: Array<[string, string]> =
-    minimumNotBefore === undefined ? [] : [['x-datadog-feature-flags-minimum-leaf-not-before', String(minimumNotBefore)]]
+    minimumNotBefore === undefined
+      ? []
+      : [['x-datadog-feature-flags-minimum-leaf-not-before', String(minimumNotBefore)]]
   const signed = signResponse(request, signer, {
     now,
     nonce,
@@ -515,10 +517,7 @@ describe('minimum leaf not-before revocation (draft wire)', () => {
   const outcome = (events: Array<{ name: string; fields: any }>) =>
     events.find((event) => event.name === 'signing.minimum_not_before')?.fields.outcome
   function controller(mode: Mode, anchor = root) {
-    return createResponseSigningController(
-      { mode, trustedRootCertificates: [b64(anchor)] },
-      { site: 'datad0g.com' }
-    )!
+    return createResponseSigningController({ mode, trustedRootCertificates: [b64(anchor)] }, { site: 'datad0g.com' })!
   }
   async function read(
     signing: ReturnType<typeof controller>,
@@ -690,10 +689,7 @@ describe('clock floor: build floor and high-water mark', () => {
   const anchorKey = createHash('sha256').update(Buffer.from(ROOT_A, 'base64')).digest('hex')
   const HOUR = 3_600
   const controller = () =>
-    createResponseSigningController(
-      { mode: 'required', trustedRootCertificates: [ROOT_A] },
-      { site: 'datad0g.com' }
-    )!
+    createResponseSigningController({ mode: 'required', trustedRootCertificates: [ROOT_A] }, { site: 'datad0g.com' })!
   /** The device clock is at `now`; the edge signs the response at `issuedAt`. */
   async function read(signing: ReturnType<typeof controller>, now: number, issuedAt = now) {
     jest.spyOn(Date, 'now').mockReturnValue(now * 1000)
@@ -896,7 +892,9 @@ describe('ffe-v1 algorithm rules', () => {
     return new Uint8Array(AsnConvert.serialize(forged))
   }
   function compressedP256(): Uint8Array {
-    const point = new Uint8Array(generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ format: 'der', type: 'spki' })).slice(-65)
+    const point = new Uint8Array(
+      generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ format: 'der', type: 'spki' })
+    ).slice(-65)
     const compressed = new Uint8Array(33)
     compressed[0] = point[64] % 2 === 0 ? 2 : 3
     compressed.set(point.subarray(1, 33), 1)
@@ -917,7 +915,10 @@ describe('ffe-v1 algorithm rules', () => {
   const signatureCases: Array<[string, Change]> = [
     ['ecdsa-with-SHA384', { tbsAlgorithm: algorithm('1.2.840.10045.4.3.3'), hash: 'sha384' }],
     ['ecdsa-with-SHA512', { tbsAlgorithm: algorithm('1.2.840.10045.4.3.4'), hash: 'sha512' }],
-    ['ecdsa-with-SHA256 with NULL parameters', { tbsAlgorithm: algorithm(ECDSA_SHA256, new Uint8Array([5, 0]).buffer) }],
+    [
+      'ecdsa-with-SHA256 with NULL parameters',
+      { tbsAlgorithm: algorithm(ECDSA_SHA256, new Uint8Array([5, 0]).buffer) },
+    ],
     ['sha256WithRSAEncryption', { tbsAlgorithm: algorithm('1.2.840.113549.1.1.11', new Uint8Array([5, 0]).buffer) }],
     ['Ed25519', { tbsAlgorithm: algorithm('1.3.101.112') }],
     [
@@ -942,7 +943,10 @@ describe('ffe-v1 algorithm rules', () => {
       [
         'id-ecPublicKey without the curve parameter',
         () => {
-          const info = AsnConvert.parse(Buffer.from(spkiOf(generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey)), SubjectPublicKeyInfo)
+          const info = AsnConvert.parse(
+            Buffer.from(spkiOf(generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey)),
+            SubjectPublicKeyInfo
+          )
           info.algorithm = algorithm('1.2.840.10045.2.1')
           return new Uint8Array(AsnConvert.serialize(info))
         },
@@ -959,22 +963,36 @@ describe('ffe-v1 algorithm rules', () => {
     return spki
   }
   test.each([
-    ['leaf', (): [string, string[]] => [Buffer.from(vary('leaf', { spki: offCurveSpki() })).toString('base64'), [b64(lower), b64(upper)]]],
+    [
+      'leaf',
+      (): [string, string[]] => [
+        Buffer.from(vary('leaf', { spki: offCurveSpki() })).toString('base64'),
+        [b64(lower), b64(upper)],
+      ],
+    ],
     [
       'intermediate',
-      (): [string, string[]] => [b64(leaf), [Buffer.from(vary('intermediate', { spki: offCurveSpki() })).toString('base64'), b64(upper)]],
+      (): [string, string[]] => [
+        b64(leaf),
+        [Buffer.from(vary('intermediate', { spki: offCurveSpki() })).toString('base64'), b64(upper)],
+      ],
     ],
-  ])('a validly signed %s with an off-curve P-256 point is invalid-certificate, not a WebCrypto error', async (_role, parts) => {
-    const [leafBase64, intermediatesBase64] = parts()
-    expect(() => parseCertificate(Buffer.from(leafBase64, 'base64'), 'leaf')).not.toThrow()
-    const request = signingRequest()
-    const signer = { privateKey: leaf.privateKey, leafBase64, intermediatesBase64 }
-    await expect(verifyResponse(request, signedResponse(request, signer), [b64(root)], FIXTURE_NOW)).rejects.toMatchObject({
-      name: 'ResponseVerificationError',
-      reason: 'invalid-certificate',
-      rule: 'chain',
-    })
-  })
+  ])(
+    'a validly signed %s with an off-curve P-256 point is invalid-certificate, not a WebCrypto error',
+    async (_role, parts) => {
+      const [leafBase64, intermediatesBase64] = parts()
+      expect(() => parseCertificate(Buffer.from(leafBase64, 'base64'), 'leaf')).not.toThrow()
+      const request = signingRequest()
+      const signer = { privateKey: leaf.privateKey, leafBase64, intermediatesBase64 }
+      await expect(
+        verifyResponse(request, signedResponse(request, signer), [b64(root)], FIXTURE_NOW)
+      ).rejects.toMatchObject({
+        name: 'ResponseVerificationError',
+        reason: 'invalid-certificate',
+        rule: 'chain',
+      })
+    }
+  )
   const octets = (...parts: Array<number | [number, number]>) =>
     Uint8Array.from(parts.flatMap((part) => (Array.isArray(part) ? Array(part[1]).fill(part[0]) : [part])))
   describe.each(Object.keys(roles) as Role[])('%s serial number (RFC 5280 4.1.2.2)', (role) => {
@@ -1005,7 +1023,9 @@ describe('ffe-v1 algorithm rules', () => {
       leafBase64: Buffer.from(leafDer).toString('base64'),
       intermediatesBase64: [b64(lower), b64(upper)],
     }
-    await expect(verifyResponse(request, signedResponse(request, signer), [b64(root)], FIXTURE_NOW)).rejects.toMatchObject({
+    await expect(
+      verifyResponse(request, signedResponse(request, signer), [b64(root)], FIXTURE_NOW)
+    ).rejects.toMatchObject({
       reason: 'invalid-certificate',
       rule: 'chain',
     })
