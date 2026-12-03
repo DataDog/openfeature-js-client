@@ -6,12 +6,13 @@
  * (`verifyLeafSignature`). The verdict is normative. The browser reports one rule code, `chain`, for the rule 8
  * certificate codes, so a `chain` result matches any of them. Other rule codes must be equal.
  */
-import { createHash, webcrypto } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NO_CLOCK_FLOORS, ResponseVerificationError } from '../../../src/transport/responseSigning/protocol'
 import { proofCertificates, verifyLeafSignature } from '../../../src/transport/responseSigning/rfc9421'
 import { verifyChain } from '../../../src/transport/responseSigning/verification'
+import { useNodeWebCrypto } from './webcrypto'
 
 const directory = join(__dirname, '../../ffe-v1-chain-data/response-signing/rc-detached/ffe-v1')
 /** SHA-256 of each case file at the pinned commit. Update with the submodule, after a review of the changes. */
@@ -64,9 +65,7 @@ interface Case {
   expected: { 'ffe-v1': { verdict: 'accept' | 'reject'; rule_code: string | null } }
 }
 
-const previousCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto')!
-beforeAll(() => Object.defineProperty(globalThis, 'crypto', { configurable: true, value: webcrypto }))
-afterAll(() => Object.defineProperty(globalThis, 'crypto', previousCrypto))
+useNodeWebCrypto()
 
 const bytes = (base64: string) => new Uint8Array(Buffer.from(base64, 'base64'))
 

@@ -1,4 +1,3 @@
-import { webcrypto } from 'node:crypto'
 import { ReadableStream } from 'node:stream/web'
 import { TextDecoder, TextEncoder } from 'node:util'
 import { display } from '@datadog/browser-core'
@@ -23,6 +22,7 @@ import { isSigningSite } from '../../../src/transport/responseSigning/trustRoots
 import { MAX_SIGNED_RESPONSE, signingFailureMessage } from '../../../src/transport/responseSigning/verification'
 import { FIXTURE_NOW, loadCredential, ROOT_A } from './chainFixtures'
 import { signResponse } from './rfc9421Fixtures'
+import { cryptoBridge } from './webcrypto'
 
 // The fixture times are before the build floor, so these tests turn it off. Each test starts with no high-water mark.
 beforeAll(() => setBuildFloorForTests(0))
@@ -66,30 +66,6 @@ const defaultOptions: FlaggingInitConfiguration = {
 const previousCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto')!
 const previousFetch = global.fetch
 const providers: DatadogProvider[] = []
-function bytes(value: ArrayBuffer | ArrayBufferView): Buffer<ArrayBuffer> {
-  return ArrayBuffer.isView(value)
-    ? Buffer.from(new Uint8Array(value.buffer, value.byteOffset, value.byteLength))
-    : Buffer.from(new Uint8Array(value))
-}
-// Adapt only jsdom's foreign-realm buffers; all digest/key/signature operations use native WebCrypto.
-const cryptoBridge = {
-  getRandomValues: (array: Uint8Array) => {
-    array.set(webcrypto.getRandomValues(Buffer.alloc(array.length)))
-    return array
-  },
-  subtle: {
-    digest: (algorithm: AlgorithmIdentifier, data: ArrayBuffer) => webcrypto.subtle.digest(algorithm, bytes(data)),
-    importKey: (
-      format: 'raw',
-      data: ArrayBuffer,
-      algorithm: EcKeyImportParams,
-      extractable: boolean,
-      usages: KeyUsage[]
-    ) => webcrypto.subtle.importKey(format, bytes(data), algorithm, extractable, usages),
-    verify: (algorithm: EcdsaParams, key: CryptoKey, signature: ArrayBuffer, data: ArrayBuffer) =>
-      webcrypto.subtle.verify(algorithm, key, bytes(signature), bytes(data)),
-  },
-}
 beforeEach(() => {
   Object.assign(globalThis, { TextEncoder, TextDecoder })
   Object.defineProperty(globalThis, 'crypto', { configurable: true, value: cryptoBridge })

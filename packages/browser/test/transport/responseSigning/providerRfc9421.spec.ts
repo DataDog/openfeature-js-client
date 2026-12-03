@@ -2,7 +2,6 @@
  * Response signing (the RFC 9421 profile, public name v1) through the provider and the fetcher: the request headers,
  * debug logs and the edge's signing-skipped header. `provider.spec.ts` covers the provider states.
  */
-import { webcrypto } from 'node:crypto'
 import { TextDecoder, TextEncoder } from 'node:util'
 import * as browserCore from '@datadog/browser-core'
 import { display } from '@datadog/browser-core'
@@ -15,6 +14,7 @@ import { forgetHighWaterMarks } from '../../../src/transport/responseSigning/min
 import { BUILD_FLOOR, type SigningRequest } from '../../../src/transport/responseSigning/protocol'
 import { FIXTURE_NOW, loadCredential, ROOT_A } from './chainFixtures'
 import { type SignOptions, signResponse } from './rfc9421Fixtures'
+import { cryptoBridge } from './webcrypto'
 
 beforeAll(() => setBuildFloorForTests(0))
 afterAll(() => setBuildFloorForTests(BUILD_FLOOR))
@@ -51,30 +51,6 @@ const logger = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest
 const previousCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto')!
 const previousFetch = global.fetch
 const providers: DatadogProvider[] = []
-function bytes(value: ArrayBuffer | ArrayBufferView): Buffer<ArrayBuffer> {
-  return ArrayBuffer.isView(value)
-    ? Buffer.from(new Uint8Array(value.buffer, value.byteOffset, value.byteLength))
-    : Buffer.from(new Uint8Array(value))
-}
-// jsdom realms: copy the bytes into Node buffers before WebCrypto reads them.
-const cryptoBridge = {
-  getRandomValues: (array: Uint8Array) => {
-    array.set(webcrypto.getRandomValues(Buffer.alloc(array.length)))
-    return array
-  },
-  subtle: {
-    digest: (algorithm: AlgorithmIdentifier, data: ArrayBuffer) => webcrypto.subtle.digest(algorithm, bytes(data)),
-    importKey: (
-      format: 'raw',
-      data: ArrayBuffer,
-      algorithm: EcKeyImportParams,
-      extractable: boolean,
-      usages: KeyUsage[]
-    ) => webcrypto.subtle.importKey(format, bytes(data), algorithm, extractable, usages),
-    verify: (algorithm: EcdsaParams, key: CryptoKey, signature: ArrayBuffer, data: ArrayBuffer) =>
-      webcrypto.subtle.verify(algorithm, key, bytes(signature), bytes(data)),
-  },
-}
 beforeEach(() => {
   forgetHighWaterMarks()
   Object.assign(globalThis, { TextEncoder, TextDecoder })

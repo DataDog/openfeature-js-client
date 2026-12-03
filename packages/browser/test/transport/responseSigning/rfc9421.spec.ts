@@ -3,8 +3,7 @@
  * Response signing (the FFE profile of RFC 9421, public name v1): one test group for each verifier step and rule of PROFILE.md.
  * The responses come from the independent test signer in `rfc9421Fixtures.ts`.
  */
-import { createHash, webcrypto } from 'node:crypto'
-import { TextDecoder, TextEncoder } from 'node:util'
+import { createHash } from 'node:crypto'
 import { setBuildFloorForTests } from '../../../src/transport/responseSigning/exchange'
 import { forgetHighWaterMarks } from '../../../src/transport/responseSigning/minimumNotBefore'
 import {
@@ -35,16 +34,12 @@ import {
   signResponse,
   TAG,
 } from './rfc9421Fixtures'
+import { useNodeWebCrypto } from './webcrypto'
 
 beforeAll(() => setBuildFloorForTests(0))
 afterAll(() => setBuildFloorForTests(BUILD_FLOOR))
 beforeEach(() => forgetHighWaterMarks())
-const previousCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto')!
-beforeAll(() => {
-  Object.defineProperty(globalThis, 'crypto', { configurable: true, value: webcrypto })
-  Object.assign(globalThis, { TextEncoder, TextDecoder })
-})
-afterAll(() => Object.defineProperty(globalThis, 'crypto', previousCrypto))
+useNodeWebCrypto()
 
 const credential = loadCredential('two-intermediates')
 const roots = [ROOT_A]

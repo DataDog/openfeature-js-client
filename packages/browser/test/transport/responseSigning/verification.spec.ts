@@ -6,10 +6,9 @@
  * submodule, and synthetic chains that change one certificate-profile rule at a time. The responses come from the
  * independent test signer in `rfc9421Fixtures.ts`.
  */
-import { createHash, generateKeyPairSync, type KeyObject, sign, webcrypto, X509Certificate } from 'node:crypto'
+import { createHash, generateKeyPairSync, type KeyObject, sign, X509Certificate } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { TextDecoder, TextEncoder } from 'node:util'
 import { AsnConvert, OctetString } from '@peculiar/asn1-schema'
 import {
   AlgorithmIdentifier,
@@ -42,18 +41,14 @@ import {
 } from '../../../src/transport/responseSigning/verification'
 import { type CredentialName, FIXTURE_NOW, loadCredential, ROOT_A, ROOT_B } from './chainFixtures'
 import { signingRequest as fixtureRequest, type Signer, signResponse } from './rfc9421Fixtures'
+import { useNodeWebCrypto } from './webcrypto'
 
 // The fixture times are before the build floor, so these tests turn it off. Each test starts with no high-water mark.
 beforeAll(() => setBuildFloorForTests(0))
 afterAll(() => setBuildFloorForTests(BUILD_FLOOR))
 beforeEach(() => forgetHighWaterMarks())
 
-const previousCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto')!
-beforeAll(() => {
-  Object.defineProperty(globalThis, 'crypto', { configurable: true, value: webcrypto })
-  Object.assign(globalThis, { TextEncoder, TextDecoder })
-})
-afterAll(() => Object.defineProperty(globalThis, 'crypto', previousCrypto))
+useNodeWebCrypto()
 
 function signingRequest(url = 'https://assignments.example.test/precompute-assignments?dd_env=fixture-env') {
   return fixtureRequest({ url })
