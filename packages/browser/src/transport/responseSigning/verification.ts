@@ -51,6 +51,9 @@ export function decodeBase64(value: string, maxBytes: number): Uint8Array {
   requireCondition(raw.length <= maxBytes && btoa(raw) === value)
   return Uint8Array.from(raw, (char) => char.charCodeAt(0))
 }
+/** RFC 5280 section 4.2.1.6 preferred name syntax: labels of 1 to 63 letters, digits and hyphens, no hyphen at either end. */
+const DNS_LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+const DNS_NAME = new RegExp(`^${DNS_LABEL}(?:\\.${DNS_LABEL})*$`)
 /** The [start, end) content bounds of the DER value at `offset`. checkDer has validated the encoding. */
 function content(der: Uint8Array, offset: number): [number, number] {
   let length = der[offset + 1]
@@ -83,7 +86,8 @@ function dnsNames(der: Uint8Array, subtrees: boolean): string[] {
     }
     requireCondition(der[offset] === 130)
     const name = String.fromCharCode(...der.slice(start, next)).toLowerCase()
-    requireCondition(subtrees ? /^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(name) : /^[!-~]+$/.test(name))
+    // At most 253 octets. No wildcard and no `_`, in the SAN and in a subtree: stricter than webpki (`_`).
+    requireCondition(name.length <= 253 && DNS_NAME.test(name))
     names.push(name)
     offset = next
   }
@@ -158,7 +162,8 @@ function checkDer(bytes: Uint8Array): void {
         `${full.slice(0, 4)}-${full.slice(4, 6)}-${full.slice(6, 8)}T${full.slice(8, 10)}:${full.slice(10, 12)}:${full.slice(12, 14)}Z`
       )
       requireCondition(
-        Number.isFinite(date.getTime()) && date.toISOString().replace(/[-:T]/g, '').slice(0, 14) === full.slice(0, 14),
+        // Not before 1970, as webpki.
+        date.getTime() >= 0 && date.toISOString().replace(/[-:T]/g, '').slice(0, 14) === full.slice(0, 14),
         'invalid-certificate'
       )
     }
@@ -343,6 +348,8 @@ export function parseCertificate(
     const permitted = constraints && dnsNames(new Uint8Array(constraints.extnValue.buffer), true)
     requireCondition(role !== 'leaf' || san, 'invalid-certificate')
     const names = role === 'leaf' ? dnsNames(new Uint8Array(san!.extnValue.buffer), false) : undefined
+    // An intermediate has no SAN, critical or not (`intermediate-san`). The SAN of the pinned root is not checked.
+    requireCondition(role !== 'intermediate' || !san, 'invalid-certificate')
     let pathLength: number | undefined
     if (role === 'anchor') {
       // The anchor pathLenConstraint is read for the chain-length check. Present values must be canonical DER.
@@ -517,9 +524,15 @@ export async function verifyChain(
   let effectiveNow = floorNow
   /** A configured root links to the chain, but the proof or the clock is outside its validity. */
   let anchorOutsideValidity = false
+  /** A configured root is larger than 4096 bytes. */
+  let anchorTooLarge = false
   for (const root of trustedRoots) {
     try {
-      const candidateDer = decodeBase64(root, MAX_CERTIFICATE)
+      const candidateDer = decodeBase64(root, Number.MAX_SAFE_INTEGER)
+      if (candidateDer.length > MAX_CERTIFICATE) {
+        anchorTooLarge = true
+        continue
+      }
       const candidate = parseCertificate(candidateDer, 'anchor')
       requireCondition(
         (candidate.pathLength === undefined ||
@@ -547,6 +560,7 @@ export async function verifyChain(
     }
   }
   requireCondition(anchor || !anchorOutsideValidity, 'expired-proof', 'certificate-time')
+  requireCondition(anchor || !anchorTooLarge, 'invalid-proof', 'certificate-size')
   requireCondition(anchor, 'invalid-certificate', 'chain')
   // A clock set back below the last verified issued-at cannot make an older proof current again.
   requireCondition(
