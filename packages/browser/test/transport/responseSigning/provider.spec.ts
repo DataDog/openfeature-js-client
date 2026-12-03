@@ -666,11 +666,16 @@ test('strict expiry: OpenFeature clients receive expiry errors and recovery even
         reason: StandardResolutionReasons.ERROR,
         errorCode: ErrorCode.GENERAL,
         errorMessage: signingFailureMessage('expired-proof'),
+        flagMetadata: { responseSigningFailureReason: 'expired-proof' },
       })
     }
     await flush()
     expect(client.providerStatus).toBe(ProviderStatus.ERROR)
     expect(errors).toHaveBeenCalledTimes(1)
+    expect(errors.mock.calls[0][0]).toMatchObject({
+      message: signingFailureMessage('expired-proof'),
+      metadata: { responseSigningFailureReason: 'expired-proof' },
+    })
     ready.mockClear()
     global.fetch = jest.fn((url, init) => signed(url, init, true, vector.now + 300))
     await OpenFeature.setContext(domain, { ...context, refreshed: true })
@@ -1960,6 +1965,7 @@ test.each(['missing-proof', 'invalid-signature', 'response-too-large'] as const)
       reason: StandardResolutionReasons.ERROR,
       errorCode: ErrorCode.GENERAL,
       errorMessage: signingFailureMessage(reason),
+      flagMetadata: { responseSigningFailureReason: reason },
     })
     global.fetch = jest.fn(signed)
     await subject.onContextChange(context, context)
@@ -1967,6 +1973,7 @@ test.each(['missing-proof', 'invalid-signature', 'response-too-large'] as const)
     expect(recovered).toMatchObject({ value: true, reason: StandardResolutionReasons.TARGETING_MATCH })
     expect(recovered.errorCode).toBeUndefined()
     expect(recovered.errorMessage).toBeUndefined()
+    expect(recovered.flagMetadata?.responseSigningFailureReason).toBeUndefined()
   }
 )
 

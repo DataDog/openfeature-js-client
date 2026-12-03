@@ -720,10 +720,10 @@ export class DatadogProvider extends DatadogProviderBase {
     this.proofExpiryPreviousState = previous
     this.status = state
     if (!usable)
-      this.events.emit(
-        ProviderEvents.Error,
-        toProviderErrorEvent(new GeneralError(signingFailureMessage('expired-proof')))
-      )
+      this.events.emit(ProviderEvents.Error, {
+        ...toProviderErrorEvent(new GeneralError(signingFailureMessage('expired-proof'))),
+        metadata: { responseSigningFailureReason: 'expired-proof' },
+      })
     else if (previous !== ProviderStatus.STALE) this.events.emit(ProviderEvents.Stale)
     return true
   }
@@ -840,19 +840,22 @@ export class DatadogProvider extends DatadogProviderBase {
       signing?.mode === 'required' && !signing.isUsable(this.flagsConfiguration, this.requestedEvaluationContext)
     // Expired and not usable: expireVerifiedFlags.
     const strictExpiry = this.signalProofExpiry() && unverified
-    const verificationMessage = this.signalStaleAge()
+    const staleAge = this.signalStaleAge()
+    const verificationMessage = staleAge
       ? STALE_AGE_MESSAGE
       : strictExpiry
         ? signingFailureMessage('expired-proof')
         : unverified
           ? this.verificationError?.message
           : undefined
+    const failure = strictExpiry ? 'expired-proof' : this.verificationError?.reason
     const result: ResolutionDetails<FlagTypeToValue<T>> = verificationMessage
       ? {
           value: defaultValue,
           reason: StandardResolutionReasons.ERROR,
           errorCode: ErrorCode.GENERAL,
           errorMessage: verificationMessage,
+          ...(!staleAge && failure && { flagMetadata: { responseSigningFailureReason: failure } }),
         }
       : evaluatePrecomputedConfiguration(
           unverified ? undefined : this.flagsConfiguration,

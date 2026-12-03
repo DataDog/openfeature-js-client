@@ -20,3 +20,5 @@ export type { DatadogTrackingHook, DatadogTrackingHooks, DatadogTrackingHooksOpt
 export { composeDatadogTrackingHooks } from './openfeature/tracking'
 
 export type { ResponseSigningConfiguration, ResponseSigningMode } from './transport/responseSigning/controller'
+/** The shared reason code in `flagMetadata.responseSigningFailureReason` and in `PROVIDER_ERROR` `metadata`. */
+export type { VerificationFailure as ResponseSigningFailureReason } from './transport/responseSigning/protocol'

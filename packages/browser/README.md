@@ -185,11 +185,13 @@ iOS, Android and the browser use the same reason codes:
 
 `revoked-certificate` (draft) keeps the message `Response signing: revoked-certificate`.
 When no usable verified configuration remains, evaluation details return the default value,
-reason `ERROR`, error code `GENERAL`, and the verification failure message.
+reason `ERROR`, error code `GENERAL`, the verification failure message, and the code in
+`flagMetadata.responseSigningFailureReason`. The type `ResponseSigningFailureReason` lists the codes. Read the code
+from this field, not from the message: the message text can change.
 In `required` mode, one verification failure emits one `PROVIDER_ERROR` event. The OpenFeature SDK emits it when
 `initialize` or `onContextChange` rejects. The event has the failure message but no `errorCode`, because the SDK
 copies only the message. With `expireVerifiedFlags: true`, proof expiry outside these calls emits `PROVIDER_ERROR`
-with error code `GENERAL`. By default, it moves the provider to `STALE` and emits `PROVIDER_STALE`. When the flags
+with error code `GENERAL` and `metadata.responseSigningFailureReason: 'expired-proof'`. By default, it moves the provider to `STALE` and emits `PROVIDER_STALE`. When the flags
 are older than the provider option `maxStaleAge`, the provider changes to `ERROR` and emits `PROVIDER_ERROR`.
 Observe-mode verification failures do not emit provider errors or change successful evaluation reasons.
 On the staging site, observe mode logs one warning for each reason code, in the format
