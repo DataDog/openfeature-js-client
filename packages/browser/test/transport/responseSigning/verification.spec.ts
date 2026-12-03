@@ -59,7 +59,9 @@ function signedResponse(
 ) {
   const nonce = /nonce="([0-9a-f]{32})"/.exec(request.headers.get('accept-signature') ?? '')?.[1]
   const extra: Array<[string, string]> =
-    minimumNotBefore === undefined ? [] : [['x-datadog-feature-flags-minimum-leaf-not-before', String(minimumNotBefore)]]
+    minimumNotBefore === undefined
+      ? []
+      : [['x-datadog-feature-flags-minimum-leaf-not-before', String(minimumNotBefore)]]
   const signed = signResponse(request, signer, {
     now,
     nonce,
@@ -506,10 +508,7 @@ describe('minimum leaf not-before revocation (draft wire)', () => {
   const outcome = (events: Array<{ name: string; fields: any }>) =>
     events.find((event) => event.name === 'signing.minimum_not_before')?.fields.outcome
   function controller(mode: Mode, anchor = root) {
-    return createResponseSigningController(
-      { mode, trustedRootCertificates: [b64(anchor)] },
-      { site: 'datad0g.com' }
-    )!
+    return createResponseSigningController({ mode, trustedRootCertificates: [b64(anchor)] }, { site: 'datad0g.com' })!
   }
   async function read(
     signing: ReturnType<typeof controller>,
@@ -681,10 +680,7 @@ describe('clock floor: build floor and high-water mark', () => {
   const anchorKey = createHash('sha256').update(Buffer.from(ROOT_A, 'base64')).digest('hex')
   const HOUR = 3_600
   const controller = () =>
-    createResponseSigningController(
-      { mode: 'required', trustedRootCertificates: [ROOT_A] },
-      { site: 'datad0g.com' }
-    )!
+    createResponseSigningController({ mode: 'required', trustedRootCertificates: [ROOT_A] }, { site: 'datad0g.com' })!
   /** The device clock is at `now`; the edge signs the response at `issuedAt`. */
   async function read(signing: ReturnType<typeof controller>, now: number, issuedAt = now) {
     jest.spyOn(Date, 'now').mockReturnValue(now * 1000)
