@@ -12,11 +12,14 @@ import { join } from 'node:path'
 import { AsnConvert, OctetString } from '@peculiar/asn1-schema'
 import {
   AlgorithmIdentifier,
+  AuthorityKeyIdentifier,
   BasicConstraints,
   Certificate,
   ExtendedKeyUsage,
   Extension,
   Extensions,
+  KeyIdentifier,
+  SubjectKeyIdentifier,
   SubjectPublicKeyInfo,
   Validity,
 } from '@peculiar/asn1-x509'
@@ -79,7 +82,7 @@ const FFE_EKU = '1.3.6.1.4.1.99999.1.1'
 const ANY_EKU = '2.5.29.37.0'
 const CODE_SIGNING = '1.3.6.1.5.5.7.3.3'
 
-test('fixture roots and the FFE EKU DER match the protocol constants', () => {
+test('fixture roots differ, and the test EKU OIDs have the expected DER', () => {
   expect(Buffer.from(AsnConvert.serialize(new ExtendedKeyUsage([FFE_EKU]))).toString('hex')).toBe(
     '300c060a2b0601040186' + '8d1f0101'
   )
@@ -126,6 +129,8 @@ interface Node {
   certificate: Certificate
   der: Uint8Array
   privateKey: KeyObject
+  /** The SHA-1 of the public key point: the SKI that forge() gives the certificate. */
+  ski: Uint8Array
 }
 const template = loadCredential('two-intermediates')
 const templates = {
@@ -144,6 +149,9 @@ const caBasic = (pathLenConstraint?: number, critical = true, cA = true) =>
     new BasicConstraints({ cA, ...(pathLenConstraint !== undefined && { pathLenConstraint }) })
   )
 const eku = (...purposes: string[]) => ext('2.5.29.37', false, new ExtendedKeyUsage(purposes))
+const skiExtension = (value: Uint8Array) => ext('2.5.29.14', false, new SubjectKeyIdentifier(value))
+const akiExtension = (value: Uint8Array) =>
+  ext('2.5.29.35', false, new AuthorityKeyIdentifier({ keyIdentifier: new KeyIdentifier(value) }))
 /** forge() starts a leaf 1 h before FIXTURE_NOW, so this lifetime gives a 72 h leaf, inside the 72 h + 5 min limit. */
 const LEAF_LIFETIME = 71 * 3600
 function forge(
@@ -164,10 +172,17 @@ function forge(
     notBefore: new Date((notBefore ?? FIXTURE_NOW - 3600 - (issuer === 'self' ? 1000 : 0)) * 1000),
     notAfter: new Date((FIXTURE_NOW + lifetime) * 1000),
   })
-  // Drop key identifiers: they are optional per link and would otherwise name the template keys.
-  const dropped = new Set(['2.5.29.14', '2.5.29.35', ...remove, ...replace.map((e) => e.extnID)])
-  const extensions = (tbs.extensions || []).filter((e) => !dropped.has(e.extnID))
-  tbs.extensions = new Extensions([...extensions, ...replace])
+  // New key identifiers for the fresh key: an SKI, and an AKI that names the issuer SKI (a root has no AKI).
+  // `replace` and `remove` can change or drop them.
+  const ski = new Uint8Array(
+    createHash('sha1')
+      .update(spki.subarray(spki.length - 65))
+      .digest()
+  )
+  const identifiers = [skiExtension(ski), ...(issuer === 'self' ? [] : [akiExtension(issuer.ski)])]
+  const dropped = new Set([...remove, ...replace.map((e) => e.extnID)])
+  const extensions = (tbs.extensions || []).filter((e) => !['2.5.29.14', '2.5.29.35'].includes(e.extnID))
+  tbs.extensions = new Extensions([...extensions, ...identifiers].filter((e) => !dropped.has(e.extnID)).concat(replace))
   const tbsDer = Buffer.from(AsnConvert.serialize(tbs))
   const signer = issuer === 'self' ? privateKey : issuer.privateKey
   const forged = new Certificate({
@@ -176,7 +191,7 @@ function forge(
     signatureValue: new Uint8Array(sign('sha256', tbsDer, signer)).buffer,
   })
   const der = new Uint8Array(AsnConvert.serialize(forged))
-  return { certificate: AsnConvert.parse(der, Certificate), der, privateKey }
+  return { certificate: AsnConvert.parse(der, Certificate), der, privateKey, ski }
 }
 const b64 = (node: Node) => Buffer.from(node.der).toString('base64')
 
@@ -187,6 +202,7 @@ const b64 = (node: Node) => Buffer.from(node.der).toString('base64')
 describe('certificate profile (synthetic re-signed chains)', () => {
   interface Shape {
     root?: Extension[]
+    rootRemove?: string[]
     intermediates?: Extension[][]
     leaf?: Extension[]
     leafRemove?: string[]
@@ -194,7 +210,7 @@ describe('certificate profile (synthetic re-signed chains)', () => {
   }
   /** Root -> intermediate[n-1] -> ... -> intermediate[0] -> leaf. Defaults mirror the chain fixtures. */
   function chain(shape: Shape = {}) {
-    const root = forge(templates.root, 'self', shape.root ?? [caBasic(2)])
+    const root = forge(templates.root, 'self', shape.root ?? [caBasic(2)], shape.rootRemove)
     const intermediateShapes = shape.intermediates ?? [[caBasic(0)], [caBasic(1)]]
     const intermediates: Node[] = []
     let parent = root
@@ -207,7 +223,13 @@ describe('certificate profile (synthetic re-signed chains)', () => {
       )
       intermediates.unshift(parent)
     }
-    const leaf = forge(templates.leaf, intermediates[0], shape.leaf ?? [eku(FFE_EKU)], shape.leafRemove, LEAF_LIFETIME)
+    const leaf = forge(
+      templates.leaf,
+      intermediates[0],
+      shape.leaf ?? [eku(CODE_SIGNING)],
+      shape.leafRemove,
+      LEAF_LIFETIME
+    )
     return { root, intermediates, leaf }
   }
   async function verify(shape: Shape, mutate?: (nodes: ReturnType<typeof chain>) => void) {
@@ -225,19 +247,19 @@ describe('certificate profile (synthetic re-signed chains)', () => {
   const rejects = (shape: Shape) => expect(verify(shape)).rejects.toThrow('invalid-certificate')
 
   test('leaf EKU criticality is not checked', () =>
-    accepts({ leaf: [ext('2.5.29.37', true, new ExtendedKeyUsage([FFE_EKU]))] }))
+    accepts({ leaf: [ext('2.5.29.37', true, new ExtendedKeyUsage([CODE_SIGNING]))] }))
   // X.690 11.2.2: DER omits every trailing zero bit of a named-bit list. This replaces the former
   // single-intermediate key-usage-supplement.json regression with the same two encodings.
   const keyUsage = (hex: string) =>
     new Extension({ extnID: '2.5.29.15', critical: true, extnValue: new OctetString(Buffer.from(hex, 'hex')) })
   test('canonical leaf KeyUsage digitalSignature (03 02 07 80) is accepted', () =>
-    accepts({ leaf: [eku(FFE_EKU), keyUsage('03020780')] }))
+    accepts({ leaf: [eku(CODE_SIGNING), keyUsage('03020780')] }))
   test('nonminimal leaf KeyUsage digitalSignature (03 03 00 80 00) is rejected', () =>
-    rejects({ leaf: [eku(FFE_EKU), keyUsage('0303008000')] }))
+    rejects({ leaf: [eku(CODE_SIGNING), keyUsage('0303008000')] }))
   const basicDer = (hex: string) =>
     new Extension({ extnID: '2.5.29.19', critical: true, extnValue: new OctetString(Buffer.from(hex, 'hex')) })
   test('leaf basicConstraints with an explicit default cA FALSE (30 03 01 01 00) is rejected', () =>
-    rejects({ leaf: [eku(FFE_EKU), basicDer('3003010100')] }))
+    rejects({ leaf: [eku(CODE_SIGNING), basicDer('3003010100')] }))
   test('nonminimal pinned root KeyUsage (03 03 01 06 00) is rejected', () =>
     rejects({
       root: [
@@ -249,9 +271,71 @@ describe('certificate profile (synthetic re-signed chains)', () => {
         }),
       ],
     }))
-  test('intermediate EKU with FFE and other OIDs is accepted', () =>
+  test('intermediate EKU with codeSigning and FFE is accepted', () =>
     accepts({ intermediates: [[caBasic(0), eku(CODE_SIGNING, FFE_EKU)], [caBasic(1)]] }))
+  // webpki checks the EKU of each certificate that has one, and anyExtendedKeyUsage is not a wildcard.
+  test.each([
+    ['FFE', [FFE_EKU]],
+    ['anyExtendedKeyUsage', [ANY_EKU]],
+  ])('intermediate EKU %s without codeSigning is rejected', (_name, purposes) =>
+    rejects({ intermediates: [[caBasic(0), eku(...purposes)], [caBasic(1)]] })
+  )
+  test.each([
+    ['FFE', [FFE_EKU]],
+    ['codeSigning and FFE', [CODE_SIGNING, FFE_EKU]],
+    ['codeSigning and anyExtendedKeyUsage', [CODE_SIGNING, ANY_EKU]],
+  ])('leaf EKU %s is rejected: the leaf EKU is codeSigning only', (_name, purposes) =>
+    rejects({ leaf: [eku(...purposes)] })
+  )
+  test('pinned root EKU FFE without codeSigning is rejected', () => rejects({ root: [caBasic(2), eku(FFE_EKU)] }))
   test('root without pathLen is accepted', () => accepts({ root: [caBasic()] }))
+  // webpki reads a pathLenConstraint as one octet.
+  test('intermediate pathLen 255 is accepted', () => accepts({ intermediates: [[caBasic(255)], [caBasic(255)]] }))
+  test('intermediate pathLen 256 is rejected', () => rejects({ intermediates: [[caBasic(0)], [caBasic(256)]] }))
+  test('root pathLen 256 is rejected', () => rejects({ root: [caBasic(256)] }))
+  // libdd-rc: the leaf and each intermediate have an SKI and an AKI of 16 to 64 bytes; the root has an SKI.
+  test('pinned root without AKI is accepted', () => accepts({}))
+  test('pinned root without SKI is rejected', () => rejects({ rootRemove: ['2.5.29.14'] }))
+  test.each([
+    ['leaf SKI', { leafRemove: ['2.5.29.14'] }],
+    ['leaf AKI', { leafRemove: ['2.5.29.35'] }],
+    ['intermediate SKI', { intermediateRemove: [['2.5.29.14'], []] }],
+    ['intermediate AKI', { intermediateRemove: [[], ['2.5.29.35']] }],
+  ] as Array<[string, Shape]>)('missing %s is rejected', (_name, shape) => rejects(shape))
+  test.each([15, 65])('a leaf SKI of %i bytes is rejected', (size) =>
+    rejects({ leaf: [eku(CODE_SIGNING), skiExtension(new Uint8Array(size).fill(0x42))] })
+  )
+  test.each([16, 64])('a leaf SKI of %i bytes is accepted', (size) =>
+    accepts({ leaf: [eku(CODE_SIGNING), skiExtension(new Uint8Array(size).fill(0x42))] })
+  )
+  test('a leaf AKI that is not the intermediate SKI is rejected', () =>
+    rejects({ leaf: [eku(CODE_SIGNING), akiExtension(new Uint8Array(20).fill(0x42))] }))
+  test('a leaf SKI that is the intermediate SKI is rejected', async () => {
+    await expect(
+      verify({}, (nodes) => {
+        nodes.leaf = forge(
+          templates.leaf,
+          nodes.intermediates[0],
+          [eku(CODE_SIGNING), skiExtension(nodes.intermediates[0].ski)],
+          [],
+          LEAF_LIFETIME
+        )
+      })
+    ).rejects.toThrow('invalid-certificate')
+  })
+  test('a leaf SKI that is the pinned root SKI is rejected', async () => {
+    await expect(
+      verify({}, (nodes) => {
+        nodes.leaf = forge(
+          templates.leaf,
+          nodes.intermediates[0],
+          [eku(CODE_SIGNING), skiExtension(nodes.root.ski)],
+          [],
+          LEAF_LIFETIME
+        )
+      })
+    ).rejects.toThrow('invalid-certificate')
+  })
   test('pinned root EKU of another product only is rejected', () =>
     rejects({ root: [caBasic(2), eku('1.3.6.1.4.1.99999.1.2')] }))
   test('every link is checked: intermediate[0] not issued by intermediate[1] is rejected', async () => {
@@ -260,7 +344,7 @@ describe('certificate profile (synthetic re-signed chains)', () => {
         // Re-issue intermediate[0] from the root, keeping intermediate[1] in the header.
         const other = chain()
         nodes.intermediates[0] = other.intermediates[0]
-        nodes.leaf = forge(templates.leaf, other.intermediates[0], [eku(FFE_EKU)], [], LEAF_LIFETIME)
+        nodes.leaf = forge(templates.leaf, other.intermediates[0], [eku(CODE_SIGNING)], [], LEAF_LIFETIME)
       })
     ).rejects.toThrow('invalid-certificate')
   })
@@ -363,8 +447,8 @@ describe('minimum leaf not-before revocation (draft wire)', () => {
   const root = forge(templates.root, 'self', [caBasic(2)], [], 40 * 24 * 3600, intermediateStart - 5_000)
   const upper = forge(templates.upper, root, [caBasic(1)], [], 30 * 24 * 3600, intermediateStart)
   const lower = forge(templates.lower, upper, [caBasic(0)], [], 20 * 24 * 3600, intermediateStart + 5_000)
-  const oldLeaf = forge(templates.leaf, lower, [eku(FFE_EKU)], [], LEAF_LIFETIME, FIXTURE_NOW - 3_600)
-  const newLeaf = forge(templates.leaf, lower, [eku(FFE_EKU)], [], LEAF_LIFETIME, FIXTURE_NOW - 1_800)
+  const oldLeaf = forge(templates.leaf, lower, [eku(CODE_SIGNING)], [], LEAF_LIFETIME, FIXTURE_NOW - 3_600)
+  const newLeaf = forge(templates.leaf, lower, [eku(CODE_SIGNING)], [], LEAF_LIFETIME, FIXTURE_NOW - 1_800)
   const signer = (leaf: Node) => ({
     privateKey: leaf.privateKey,
     leafBase64: b64(leaf),
@@ -710,7 +794,7 @@ describe('ffe-v1 algorithm rules', () => {
   const root = forge(templates.root, 'self', [caBasic(2)], [], 40 * 24 * 3600)
   const upper = forge(templates.upper, root, [caBasic(1)], [], 30 * 24 * 3600)
   const lower = forge(templates.lower, upper, [caBasic(0)], [], 20 * 24 * 3600)
-  const leaf = forge(templates.leaf, lower, [eku(FFE_EKU)], [], LEAF_LIFETIME)
+  const leaf = forge(templates.leaf, lower, [eku(CODE_SIGNING)], [], LEAF_LIFETIME)
   const roles = {
     leaf: { node: leaf, issuer: lower.privateKey },
     intermediate: { node: lower, issuer: upper.privateKey },

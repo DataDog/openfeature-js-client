@@ -23,14 +23,13 @@ export * from './protocol'
 const MAX_CERTIFICATE = 4096
 /** The longest leaf validity, notAfter - notBefore, in seconds: 72 h + 5 min. */
 const MAX_LEAF_LIFETIME_SECONDS = 259_500
-/**
- * FFE assignment-signing extended key usage (DER 06 0a 2b 06 01 04 01 86 8d 1f 01 01).
- * PLACEHOLDER: 1.3.6.1.4.1.99999 is not a Datadog-owned arc. Datadog must assign the
- * production OID before merge. Keep this the only definition of the OID in the SDK.
- */
-const FFE_ASSIGNMENT_SIGNING_EKU = '1.3.6.1.4.1.99999.1.1'
-const ANY_EXTENDED_KEY_USAGE = '2.5.29.37.0'
+/** The leaf EKU is codeSigning only. An issuer EKU, if present, contains it (as webpki checks). */
 const CODE_SIGNING = '1.3.6.1.5.5.7.3.3'
+/** libdd-rc: an SKI and an AKI keyIdentifier have 16 to 64 bytes. */
+const MIN_KEY_IDENTIFIER = 16
+const MAX_KEY_IDENTIFIER = 64
+/** webpki reads a pathLenConstraint as one octet. */
+const MAX_PATH_LENGTH = 255
 const ECDSA_SHA256 = '1.2.840.10045.4.3.2'
 const P256_PARAMETERS = new Uint8Array([6, 8, 42, 134, 72, 206, 61, 3, 1, 7])
 function equal(a: ArrayBuffer | Uint8Array, b: ArrayBuffer | Uint8Array): boolean {
@@ -207,7 +206,7 @@ function minimalNamedBits(der: Uint8Array): boolean {
  * basicConstraints: SEQUENCE { cA BOOLEAN DEFAULT FALSE, pathLenConstraint INTEGER OPTIONAL }, strict DER. The ASN.1
  * library gives a 4-byte or longer INTEGER as a string, and encodes 2^63 and more as an empty INTEGER, so its round
  * trip rejects valid large values. A non-negative pathLenConstraint above Number.MAX_SAFE_INTEGER becomes
- * Number.MAX_SAFE_INTEGER: the rules compare it only with the intermediate count (at most 3). A negative value is -1.
+ * Number.MAX_SAFE_INTEGER: the rules compare it only with the intermediate count and 255. A negative value is -1.
  */
 function parseBasicConstraints(der: Uint8Array): { cA: boolean; pathLength?: number } {
   checkDer(der)
@@ -243,7 +242,8 @@ export interface ParsedCertificate {
   certificate: Certificate
   notBefore: number
   notAfter: number
-  ski?: Uint8Array
+  ski: Uint8Array
+  /** Required on the leaf and each intermediate, optional on the anchor. */
   aki?: Uint8Array
   /** Decoded basicConstraints pathLenConstraint, when present. */
   pathLength?: number
@@ -357,7 +357,7 @@ export function parseCertificate(
       requireCondition(
         role === 'leaf'
           ? !decoded.cA && pathLength === undefined
-          : decoded.cA && pathLength !== undefined && Number.isSafeInteger(pathLength) && pathLength >= index,
+          : decoded.cA && pathLength !== undefined && pathLength >= index && pathLength <= MAX_PATH_LENGTH,
         'invalid-certificate'
       )
       const keyUsageDer = new Uint8Array(usage.extnValue.buffer)
@@ -373,13 +373,8 @@ export function parseCertificate(
     if (eku) {
       const purposes = parseDer(new Uint8Array(eku.extnValue.buffer), ExtendedKeyUsage)
       requireCondition(purposes.length > 0, 'invalid-certificate')
-      // The leaf EKU holds only codeSigning or the FFE OID. An issuer EKU allows one of them or anyExtendedKeyUsage.
       requireCondition(
-        role === 'leaf'
-          ? purposes.every((purpose) => purpose === CODE_SIGNING || purpose === FFE_ASSIGNMENT_SIGNING_EKU)
-          : purposes.some((purpose) =>
-              [CODE_SIGNING, FFE_ASSIGNMENT_SIGNING_EKU, ANY_EXTENDED_KEY_USAGE].includes(purpose)
-            ),
+        role === 'leaf' ? purposes.every((purpose) => purpose === CODE_SIGNING) : purposes.includes(CODE_SIGNING),
         'invalid-certificate'
       )
     }
@@ -388,7 +383,9 @@ export function parseCertificate(
     const ski = skiExtension
       ? new Uint8Array(parseDer(new Uint8Array(skiExtension.extnValue.buffer), SubjectKeyIdentifier).buffer)
       : undefined
-    requireCondition(!skiExtension || (ski !== undefined && ski.length > 0), 'invalid-certificate')
+    const keyIdentifier = (value?: Uint8Array) =>
+      value !== undefined && value.length >= MIN_KEY_IDENTIFIER && value.length <= MAX_KEY_IDENTIFIER
+    requireCondition(keyIdentifier(ski), 'invalid-certificate')
     let aki: Uint8Array | undefined
     if (akiExtension) {
       const identifier = parseDer(new Uint8Array(akiExtension.extnValue.buffer), AuthorityKeyIdentifier)
@@ -397,9 +394,11 @@ export function parseCertificate(
         'invalid-certificate'
       )
       aki = identifier.keyIdentifier ? new Uint8Array(identifier.keyIdentifier.buffer) : undefined
-      requireCondition(aki !== undefined && aki.length > 0, 'invalid-certificate')
+      requireCondition(keyIdentifier(aki), 'invalid-certificate')
     }
-    return { certificate, notBefore, notAfter, ski, aki, pathLength, names, permitted }
+    // libdd-rc: the leaf and each intermediate have an SKI and an AKI. The anchor needs only an SKI.
+    requireCondition(role === 'anchor' || aki, 'invalid-certificate')
+    return { certificate, notBefore, notAfter, ski: ski!, aki, pathLength, names, permitted }
   } catch {
     throw new ResponseVerificationError('invalid-certificate')
   }
@@ -439,7 +438,7 @@ export async function verifyChild(child: ParsedCertificate, parent: ParsedCertif
     ),
     'invalid-certificate'
   )
-  requireCondition(!child.aki || !parent.ski || equal(child.aki, parent.ski), 'invalid-certificate')
+  requireCondition(equal(child.aki!, parent.ski), 'invalid-certificate')
   requireCondition(child.notBefore >= parent.notBefore && child.notAfter <= parent.notAfter, 'invalid-certificate')
   const tbs = child.certificate.tbsCertificateRaw
   requireCondition(tbs, 'invalid-certificate')
@@ -482,6 +481,11 @@ export async function verifyChain(
   // As the edge and the issuance policy: a leaf lives at most 120 h, plus 5 min of backdating. Leaf only.
   requireCondition(leaf.notAfter - leaf.notBefore <= MAX_LEAF_LIFETIME_SECONDS, 'invalid-certificate')
   const intermediates = intermediateDers.map((der, index) => parseCertificate(der, 'intermediate', index))
+  // libdd-rc selects the leaf by its SKI, so no other certificate in the chain can have it.
+  requireCondition(
+    intermediates.every(({ ski }) => !equal(ski, leaf.ski)),
+    'invalid-certificate'
+  )
   // Each SAN name is inside one permitted subtree of each name-constrained intermediate, and one name is the host.
   requireCondition(
     intermediates.every(
@@ -506,7 +510,9 @@ export async function verifyChain(
       const candidateDer = decodeBase64(root, MAX_CERTIFICATE)
       const candidate = parseCertificate(candidateDer, 'anchor')
       requireCondition(
-        candidate.pathLength === undefined || candidate.pathLength >= intermediates.length,
+        (candidate.pathLength === undefined ||
+          (candidate.pathLength >= intermediates.length && candidate.pathLength <= MAX_PATH_LENGTH)) &&
+          !equal(candidate.ski, leaf.ski),
         'invalid-certificate'
       )
       await verifyChild(last, candidate)

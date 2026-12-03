@@ -133,7 +133,7 @@ Response signing is opt-in and defaults to `off`. Use `observe` to attempt verif
 assignments, or `required` to admit only verified responses. Existing authentication,
 HTTP errors, JSON validation, and experimentation opt-out checks still apply.
 
-This SDK version bundles no production root and no production EKU. On every site other than `site: 'datad0g.com'`,
+This SDK version bundles no production root. On every site other than `site: 'datad0g.com'`,
 including the default site:
 
 - `observe` has no effect. The SDK logs one warning, sends the ordinary request without signing headers,
@@ -212,9 +212,10 @@ Datadog aliases and production site roots must be provisioned before they enter 
 
 A response carries its leaf and one to three intermediate certificates. The SDK pins only the root, so a rotation of
 the leaf or an intermediate under the same root needs no SDK update. The chain rules (the RC certificate profile:
-nameConstraints, the leaf SAN and host, EKU, validity, path length, leaf lifetime) and the covered request and
-response values are in `PROFILE.md`. The staging EKU is the placeholder
-`1.3.6.1.4.1.99999.1.1`. Signed requests require HTTPS and reject redirects. A custom fetch implementation
+nameConstraints, the leaf SAN and host, EKU, key identifiers, validity, path length, leaf lifetime) and the covered
+request and response values are in `PROFILE.md`. They match libdd-rc and webpki: the leaf EKU is codeSigning only, an
+issuer EKU must contain codeSigning, each certificate has an SKI (and the leaf and intermediates an AKI) of 16 to 64
+bytes, and a path length is at most 255. Signed requests require HTTPS and reject redirects. A custom fetch implementation
 must preserve the generated URL, body and headers and the exact returned bytes.
 Proxies must support the signing request headers and expose the proof headers in CORS (see below).
 
