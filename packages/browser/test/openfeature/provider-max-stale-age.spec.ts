@@ -383,6 +383,32 @@ describe('DatadogProvider maxStaleAge', () => {
     expect(provider.status).toBe(ProviderStatus.ERROR)
   })
 
+  it('does not let a device clock set back during the session extend the limit', async () => {
+    const provider = create({ maxStaleAge: LIMIT })
+    const onError = jest.fn()
+    provider.events.addHandler(ProviderEvents.Error, onError)
+    await provider.initialize(context)
+
+    jest.setSystemTime(START - 10 * LIMIT)
+    expect(evaluate(provider).value).toBe('red')
+    jest.advanceTimersByTime(LIMIT)
+
+    expect(provider.status).toBe(ProviderStatus.ERROR)
+    expect(onError).toHaveBeenCalledTimes(1)
+    expectDefault(provider)
+  })
+
+  it('tolerates a device clock set back before cached flags are installed', async () => {
+    jest.setSystemTime(START - LIMIT / 2)
+    fail()
+    const provider = create({ maxStaleAge: LIMIT, initialFlagsConfiguration: cached(LIMIT) })
+
+    await provider.initialize(context)
+
+    expect(provider.status).toBe(ProviderStatus.STALE)
+    expect(evaluate(provider).value).toBe('red')
+  })
+
   describe('through the OpenFeature SDK', () => {
     afterEach(async () => {
       await OpenFeature.clearProviders()

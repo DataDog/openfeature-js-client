@@ -676,28 +676,42 @@ export class DatadogProvider extends DatadogProviderBase {
     return Math.max(0, receivedAt + limit - now)
   }
 
-  /** The age limit is detected by a timer and by the check on each evaluation; both use signalStaleAge. */
-  private scheduleStaleAge(): void {
+  /**
+   * The age limit is detected by a timer and by the check on each evaluation; both use signalStaleAge. At install, the
+   * timer turns the wall-clock time left into a monotonic deadline, so setting the device clock back during the session
+   * cannot extend it. Evaluations only read the wall clock.
+   */
+  private scheduleStaleAge(deadline?: number): void {
     clearTimeout(this.staleAgeTimer)
     this.staleAgeTimer = undefined
-    const left = this.staleAgeLeft()
-    if (left === Number.POSITIVE_INFINITY || this.closed) return
+    if (deadline === undefined) {
+      const left = this.staleAgeLeft()
+      if (left === Number.POSITIVE_INFINITY) return
+      deadline = performance.now() + left
+    }
+    if (this.closed) return
     const config = this.flagsConfiguration
+    const monotonicDeadline = deadline
     this.staleAgeTimer = setTimeout(
       () => {
         this.staleAgeTimer = undefined
-        // A timer can fire a little early: re-arm until the limit.
-        if (this.flagsConfiguration === config && !this.signalStaleAge()) this.scheduleStaleAge()
+        if (this.flagsConfiguration !== config) return
+        // A timer can fire early, or before a delay longer than setTimeout allows: re-arm until the deadline.
+        if (performance.now() < monotonicDeadline) this.scheduleStaleAge(monotonicDeadline)
+        else this.signalStaleAge(true)
       },
-      Math.min(2 ** 31 - 1, left)
+      Math.min(2 ** 31 - 1, Math.max(0, deadline - performance.now()))
     )
   }
 
-  /** Returns whether the flags in use are older than maxStaleAge, and changes the state to ERROR once. */
-  private signalStaleAge(): boolean {
+  /**
+   * Returns whether the flags in use are older than maxStaleAge, and changes the state to ERROR once. The timer passes
+   * `expired` when its monotonic deadline has passed, whatever the wall clock says.
+   */
+  private signalStaleAge(expired = false): boolean {
     // A rejected configuration keeps the episode: do not serve the previous flags.
     if (this.staleAgeExceeded) return true
-    if (this.staleAgeLeft() > 0) return false
+    if (!expired && this.staleAgeLeft() > 0) return false
     this.staleAgeExceeded = true
     // A refresh in flight (RECONCILING) does not stop the transition: a stalled response is the freeze attack.
     if (this.status === ProviderStatus.NOT_READY || this.status === ProviderStatus.ERROR) return true

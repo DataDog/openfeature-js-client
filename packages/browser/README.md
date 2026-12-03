@@ -131,6 +131,9 @@ server. By default there is no limit.
 - The age counts from when the request for the flags was sent, the stored fetch time. This also applies to flags from
   the persisted cache or `initialFlagsConfiguration`, so after a reload the provider waits only for the rest of the
   limit. Flags without a stored fetch time count from when the provider first uses them.
+- After the provider installs flags, it detects the limit with a monotonic clock, so setting the device clock back
+  during the session does not extend it. The age of flags at installation, for example flags from the persisted cache
+  after a reload, comes from the device clock: a device clock that is set back before then can extend it.
 - When the flags are older than the limit, the provider changes to `ERROR`, emits `PROVIDER_ERROR`, and returns
   default values with reason `ERROR` and error code `GENERAL`. This also happens while a refresh is still in flight. A
   new successful response restores `READY`.
