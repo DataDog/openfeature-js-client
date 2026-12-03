@@ -85,6 +85,9 @@ function content(der: Uint8Array, offset: number): [number, number] {
   }
   return [start, start + length]
 }
+const DNS_LABEL = '[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?'
+const DNS_NAME = new RegExp(`^${DNS_LABEL}(?:\\.${DNS_LABEL})*$`)
+const SAN_DNS_NAME = new RegExp(`^(?:\\*\\.)?${DNS_LABEL}(?:\\.${DNS_LABEL})*$`)
 /**
  * The [2]-tagged dNSName strings of the SEQUENCE in `der`, lowercase. With `subtrees`, each item is a GeneralSubtree
  * with a base only, inside the [0] permitted subtrees of nameConstraints (critical, permitted only).
@@ -106,7 +109,9 @@ function dnsNames(der: Uint8Array, subtrees: boolean): string[] {
     }
     requireCondition(der[offset] === 130)
     const name = String.fromCharCode(...der.slice(start, next)).toLowerCase()
-    requireCondition(subtrees ? /^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(name) : /^[!-~]+$/.test(name))
+    // libdd-rc (webpki) DNS grammar: labels of 1 to 63 of [a-z0-9_-], no hyphen at either end, at most 253 octets.
+    // A SAN name may also have a wildcard first label.
+    requireCondition(name.length <= 253 && (subtrees ? DNS_NAME : SAN_DNS_NAME).test(name))
     names.push(name)
     offset = next
   }
@@ -343,6 +348,8 @@ export function parseCertificate(
     const permitted = constraints && dnsNames(new Uint8Array(constraints.extnValue.buffer), true)
     requireCondition(role !== 'leaf' || san)
     const names = role === 'leaf' ? dnsNames(new Uint8Array(san!.extnValue.buffer), false) : undefined
+    // A CA SAN is checked and not used: libdd-rc (webpki) rejects a malformed SAN on any certificate.
+    if (san && role !== 'leaf') dnsNames(new Uint8Array(san.extnValue.buffer), false)
     let pathLength: number | undefined
     if (role === 'anchor') {
       // The anchor pathLenConstraint is read for the chain-length check. Present values must be canonical DER.

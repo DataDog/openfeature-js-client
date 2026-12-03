@@ -16,5 +16,7 @@ const ENDPOINTS = new Map<string, ChainTrust>([
 
 /** The trust of an endpoint, or undefined for any other endpoint, a custom or proxy one included (fail closed). */
 export function chainTrustForEndpoint(endpoint: URL): ChainTrust | undefined {
-  return endpoint.username || endpoint.password ? undefined : ENDPOINTS.get(endpoint.origin)
+  return endpoint.protocol !== 'https:' || endpoint.username || endpoint.password
+    ? undefined
+    : ENDPOINTS.get(endpoint.origin)
 }

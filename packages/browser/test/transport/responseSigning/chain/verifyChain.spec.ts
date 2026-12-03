@@ -3,10 +3,15 @@
  * The chain verifier with synthetic chains: each test re-signs the certificates of the ffe-v1 `rc_valid` case with
  * fresh keys and changes one certificate-profile rule. The verifier still parses every certificate from DER.
  */
+
 import { createHash, generateKeyPairSync, type KeyObject, sign, X509Certificate } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { AsnConvert, OctetString } from '@peculiar/asn1-schema'
 import {
   AlgorithmIdentifier,
+  AttributeTypeAndValue,
+  AttributeValue,
   AuthorityKeyIdentifier,
   BasicConstraints,
   Certificate,
@@ -14,11 +19,18 @@ import {
   Extension,
   Extensions,
   KeyIdentifier,
+  Name,
+  RelativeDistinguishedName,
   SubjectKeyIdentifier,
   SubjectPublicKeyInfo,
   Validity,
 } from '@peculiar/asn1-x509'
-import { ChainError, decodeBase64, parseCertificate } from '../../../../src/transport/responseSigning/chain/certificate'
+import {
+  ChainError,
+  decodeBase64,
+  parseCertificate,
+  verifyChild,
+} from '../../../../src/transport/responseSigning/chain/certificate'
 import { chainTrustForEndpoint } from '../../../../src/transport/responseSigning/chain/endpoints'
 import stagingRoot from '../../../../src/transport/responseSigning/chain/staging-root.json'
 import { verifyChain, verifyChainWithTrust } from '../../../../src/transport/responseSigning/chain/verifyChain'
@@ -245,13 +257,6 @@ describe('time', () => {
     expect(
       await verifyChainWithTrust(nodes.leaf.der, intermediates, trust, NOW, { created: NOW - 3600, expires: NOW + 300 })
     ).toMatchObject({ ok: true })
-  })
-  test('a child that outlives its issuer is rejected', async () => {
-    expect(
-      await verify({}, (nodes) => {
-        nodes.leaf = forge(templates.leaf, nodes.intermediates[0], [eku(CODE_SIGNING)], [], 11 * 24 * 3600)
-      })
-    ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'chain' })
   })
 })
 
@@ -579,5 +584,238 @@ describe('endpoint table', () => {
     } finally {
       Object.defineProperty(globalThis, 'crypto', descriptor)
     }
+  })
+})
+
+const CHAIN_REJECT = { ok: false, reason: 'invalid-certificate', rule: 'chain' }
+/** Re-sign `node` with `issuer` after `edit` changes its TBS. */
+function resign(node: Node, issuer: KeyObject, edit: (tbs: Certificate['tbsCertificate']) => void): Node {
+  const certificate = AsnConvert.parse(Buffer.from(node.der), Certificate)
+  edit(certificate.tbsCertificate)
+  const tbsDer = Buffer.from(AsnConvert.serialize(certificate.tbsCertificate))
+  const der = new Uint8Array(
+    AsnConvert.serialize(
+      new Certificate({
+        tbsCertificate: certificate.tbsCertificate,
+        signatureAlgorithm: certificate.signatureAlgorithm,
+        signatureValue: new Uint8Array(sign('sha256', tbsDer, issuer)).buffer,
+      })
+    )
+  )
+  return { ...node, certificate: AsnConvert.parse(der, Certificate), der }
+}
+
+describe('errors that are not chain rule failures', () => {
+  afterEach(() => jest.restoreAllMocks())
+  test('a WebCrypto bug in a chain link propagates', async () => {
+    const nodes = chain()
+    jest.spyOn(crypto.subtle, 'verify').mockRejectedValueOnce(new TypeError('bug'))
+    await expect(verifyNodes(nodes)).rejects.toThrow(TypeError)
+  })
+  test('a WebCrypto bug in the root loop propagates', async () => {
+    const nodes = chain()
+    jest.spyOn(crypto.subtle, 'digest').mockRejectedValueOnce(new TypeError('bug'))
+    await expect(verifyNodes(nodes)).rejects.toThrow(TypeError)
+  })
+})
+
+describe('boundaries', () => {
+  test('a leaf that outlives its issuer is rejected: a 72 h leaf under a 24 h intermediate[0]; a 22 h leaf is accepted', async () => {
+    const build = (leafLifetime: number) =>
+      verify({}, (nodes) => {
+        nodes.intermediates[0] = forge(templates.lower, nodes.intermediates[1], [caBasic(0)], [], 24 * 3600)
+        nodes.leaf = forge(templates.leaf, nodes.intermediates[0], [eku(CODE_SIGNING)], [], leafLifetime)
+      })
+    expect(await build(LEAF_LIFETIME)).toEqual(CHAIN_REJECT)
+    expect(await build(22 * 3600)).toMatchObject({ ok: true })
+  })
+  test('a proof window that expires exactly at the leaf notAfter is accepted', async () => {
+    const nodes = chain()
+    expect(
+      await verifyChainWithTrust(
+        nodes.leaf.der,
+        nodes.intermediates.map(({ der }) => der),
+        { roots: [b64(nodes.root)], host: HOST },
+        NOW,
+        { created: NOW, expires: NOW + LEAF_LIFETIME }
+      )
+    ).toMatchObject({ ok: true })
+  })
+  test.each(['leaf', 'intermediate'])('a %s of exactly 4096 bytes passes the size limit', async (role) => {
+    const nodes = chain()
+    const large = new Uint8Array(4096)
+    const leaf = role === 'leaf' ? large : nodes.leaf.der
+    const intermediates = role === 'leaf' ? nodes.intermediates.map(({ der }) => der) : [large]
+    expect(await verifyChainWithTrust(leaf, intermediates, { roots: [b64(nodes.root)], host: HOST }, NOW)).toEqual(
+      CHAIN_REJECT
+    )
+  })
+})
+
+describe('encoding', () => {
+  test('an intermediate basicConstraints with an explicit cA FALSE (30 06 01 01 00 02 01 00) is rejected', () =>
+    rejects({ intermediates: [[rawExtension('2.5.29.19', '3006010100020100')], [caBasic(1)]] }))
+  test.each([0, 1])('a leaf with X.509 version index %i is rejected', async (version) => {
+    const resigned = await verify({}, (nodes) => {
+      nodes.leaf = resign(nodes.leaf, nodes.intermediates[0].privateKey, () => {})
+    })
+    expect(resigned).toMatchObject({ ok: true })
+    expect(
+      await verify({}, (nodes) => {
+        nodes.leaf = resign(nodes.leaf, nodes.intermediates[0].privateKey, (tbs) => {
+          tbs.version = version
+        })
+      })
+    ).toEqual(CHAIN_REJECT)
+  })
+  test('a leaf with an issuerUniqueID is rejected', async () => {
+    expect(
+      await verify({}, (nodes) => {
+        nodes.leaf = resign(nodes.leaf, nodes.intermediates[0].privateKey, (tbs) => {
+          tbs.issuerUniqueID = new Uint8Array([0, 1]).buffer
+        })
+      })
+    ).toEqual(CHAIN_REJECT)
+  })
+})
+
+describe('endpoint table: schemes, credentials and host forms', () => {
+  test.each([
+    'blob:https://preview.ff-cdn.datad0g.com/0b7e0a9c-0000-0000-0000-000000000000',
+    'https://user@preview.ff-cdn.datad0g.com/precompute-assignments',
+    'https://:password@preview.ff-cdn.datad0g.com/precompute-assignments',
+    'https://preview.ff-cdn.datad0g.com./precompute-assignments',
+  ])('%s has no trust', (url) => expect(chainTrustForEndpoint(new URL(url))).toBeUndefined())
+  test.each(['https://preview.ff-cdn.datad0g.com:443/x', 'https://PREVIEW.FF-CDN.DATAD0G.COM/'])(
+    '%s is the staging endpoint',
+    (url) => expect(chainTrustForEndpoint(new URL(url))?.host).toBe('ff-cdn.datad0g.com')
+  )
+})
+
+describe('CA SAN', () => {
+  // libdd-rc rejects a malformed SAN on a CA certificate too.
+  test('a critical NULL SAN on intermediate[0] is rejected', () =>
+    rejects({ intermediates: [[caBasic(0), rawExtension('2.5.29.17', '0500')], [caBasic(1)]] }))
+  test('a critical NULL SAN on the root is rejected', () =>
+    rejects({ root: [caBasic(2), rawExtension('2.5.29.17', '0500')] }))
+})
+
+describe('leaf SAN names', () => {
+  const san = (...names: string[]) => {
+    const tlv = (tag: number, body: Buffer) =>
+      Buffer.concat([
+        Buffer.from([tag, ...(body.length < 128 ? [] : [0x82, body.length >> 8]), body.length & 255]),
+        body,
+      ])
+    return new Extension({
+      extnID: '2.5.29.17',
+      critical: false,
+      extnValue: new OctetString(tlv(0x30, Buffer.concat(names.map((name) => tlv(0x82, Buffer.from(name)))))),
+    })
+  }
+  // Each verdict is libdd-rc's (rc_x509_trust::TrustStore::verify) on the same SAN under a name constraint.
+  const label60 = 'a'.repeat(60)
+  test.each([
+    `.${HOST}`,
+    `a..${HOST}`,
+    `a.${HOST}.`,
+    `-x.${HOST}`,
+    `x-.${HOST}`,
+    `${'a'.repeat(64)}.${HOST}`,
+    `${[label60, label60, label60, label60].join('.')}.${HOST}`,
+  ])('a SAN entry %s is rejected', (name) => rejects({ leaf: [eku(CODE_SIGNING), san(HOST, name)] }))
+  test.each([`1.${HOST}`, `a_b.${HOST}`, `*.${HOST}`, `${'a'.repeat(63)}.${HOST}`])(
+    'a SAN entry %s is accepted',
+    (name) => accepts({ leaf: [eku(CODE_SIGNING), san(HOST, name)] })
+  )
+  test('a SAN with the host and a second valid name is accepted', () =>
+    accepts({ leaf: [eku(CODE_SIGNING), san(HOST, `api.${HOST}`)] }))
+})
+
+test('the real us1.staging DC intermediate links to the staging root', async () => {
+  const pem = readFileSync(join(__dirname, 'staging-us1-dc-intermediate.pem'), 'utf8')
+  const dc = parseCertificate(
+    new Uint8Array(Buffer.from(pem.replace(/-----(BEGIN|END) CERTIFICATE-----|\s+/g, ''), 'base64')),
+    'intermediate',
+    1
+  )
+  const root = parseCertificate(decodeBase64(stagingRoot.certificateDerBase64, 4096), 'anchor')
+  expect(dc.pathLength).toBe(1)
+  await expect(verifyChild(dc, root)).resolves.toBeUndefined()
+  await expect(verifyChild(dc, parseCertificate(bytes(base.root_b64), 'anchor'))).rejects.toThrow(ChainError)
+})
+
+/** Re-sign the leaf after replacing one hex sequence of its TBS DER (same length, so no TLV length changes). */
+function patchLeaf(nodes: Nodes, from: string, to: string): void {
+  const certificate = AsnConvert.parse(Buffer.from(nodes.leaf.der), Certificate)
+  const tbsHex = Buffer.from(certificate.tbsCertificateRaw!).toString('hex')
+  expect(tbsHex.split(from).length - 1).toBe(1)
+  const tbsDer = Buffer.from(tbsHex.replace(from, to), 'hex')
+  const signature = sign('sha256', tbsDer, nodes.intermediates[0].privateKey)
+  const outer = (tag: number, body: Buffer) => {
+    const n = body.length
+    const length = n < 128 ? [n] : n < 256 ? [0x81, n] : [0x82, n >> 8, n & 255]
+    return Buffer.concat([Buffer.from([tag, ...length]), body])
+  }
+  const algorithm = Buffer.from(AsnConvert.serialize(certificate.signatureAlgorithm))
+  const bitString = outer(3, Buffer.concat([Buffer.from([0]), signature]))
+  nodes.leaf = { ...nodes.leaf, der: new Uint8Array(outer(0x30, Buffer.concat([tbsDer, algorithm, bitString]))) }
+}
+
+describe('strict DER', () => {
+  test('the unpatched control re-encoding verifies', async () => {
+    expect(await verify({}, (nodes) => patchLeaf(nodes, '0603551d0f', '0603551d0f'))).toMatchObject({ ok: true })
+  })
+  // Each patch is valid BER. The strict DER reader rejects it, and so does the schema round trip.
+  test.each([
+    // keyUsage critical TRUE encoded as 01 instead of ff
+    ['a BOOLEAN that is not 00 or ff', '0603551d0f0101ff', '0603551d0f010101'],
+    // keyUsage digitalSignature with a set padding bit (07 81 instead of 07 80)
+    ['a BIT STRING with non-zero padding', '0403020780', '0403020781'],
+    // the keyUsage extnValue as a constructed OCTET STRING (24 instead of 04)
+    ['a constructed universal type', '0101ff040403020780', '0101ff240403020780'],
+  ])('%s is rejected', async (_, from, to) => {
+    expect(await verify({}, (nodes) => patchLeaf(nodes, from, to))).toEqual(CHAIN_REJECT)
+  })
+})
+
+describe('each layer on its own', () => {
+  // A SET keeps its order through the schema round trip, so only the strict DER reader rejects an unsorted one.
+  const subject = (...names: [string, string][]) =>
+    new Name([
+      new RelativeDistinguishedName(
+        names.map(
+          ([type, value]) => new AttributeTypeAndValue({ type, value: new AttributeValue({ utf8String: value }) })
+        )
+      ),
+    ])
+  const COMMON_NAME = '2.5.4.3'
+  const ORGANIZATION = '2.5.4.10'
+  test.each([
+    ['in DER order is accepted', [ORGANIZATION, 'x'], [COMMON_NAME, 'response signing leaf'], { ok: true }],
+    [
+      'out of DER order is rejected (strict DER only)',
+      [COMMON_NAME, 'response signing leaf'],
+      [ORGANIZATION, 'x'],
+      CHAIN_REJECT,
+    ],
+  ] as const)('a leaf subject RDN SET %s', async (_name, first, second, expected) => {
+    expect(
+      await verify({}, (nodes) => {
+        nodes.leaf = resign(nodes.leaf, nodes.intermediates[0].privateKey, (tbs) => {
+          tbs.subject = subject([...first], [...second])
+        })
+      })
+    ).toMatchObject(expected)
+  })
+  // The DER reader accepts an explicit DEFAULT value; only the schema round trip rejects it.
+  test('an explicit default critical FALSE on the leaf SKI extension is rejected (round trip only)', async () => {
+    expect(
+      await verify({}, (nodes) => {
+        const ski = Buffer.from(nodes.leaf.ski).toString('hex')
+        // 04 16 04 14 <20-byte SKI> becomes 01 01 00 04 13 04 11 <17-byte SKI>: same length, valid DER, not canonical.
+        patchLeaf(nodes, `0603551d0e04160414${ski}`, `0603551d0e01010004130411${ski.slice(0, 34)}`)
+      })
+    ).toEqual(CHAIN_REJECT)
   })
 })
