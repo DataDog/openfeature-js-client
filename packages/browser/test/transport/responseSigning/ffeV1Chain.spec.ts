@@ -16,14 +16,14 @@ import { verifyChain } from '../../../src/transport/responseSigning/verification
 const directory = join(__dirname, '../../ffe-v1-chain-data/response-signing/rc-detached/ffe-v1')
 /** SHA-256 of each case file at the pinned commit. Update with the submodule, after a review of the changes. */
 const FILES: Record<string, { sha256: string; cases: number }> = {
-  'v1-rules.json': { sha256: 'd26cda012f832a42b9f821165a0293f28c935686516dd8af9432ff2cdfa2d281', cases: 67 },
-  'v1-der.json': { sha256: '1b8aa53db6a08a30b031057ff769b8a95e220140f67e3657045967dfe2d92d65', cases: 97 },
-  'v1-integers.json': { sha256: '45f4ea629e04f9b70c4f6a508221a209bc51a47f2d964241cf99277454038626', cases: 58 },
-  'v1-validity.json': { sha256: '7076ea4835dbe42cb3095500962fa3f1f18fc60efd7dd58ead6d73c61e9929fa', cases: 32 },
-  'v1-cert-ecdsa.json': { sha256: '0ca69ac1437522e02481838e5c57b530e67e8339fddff62f0a02c70c880ec5d3', cases: 11 },
-  'v1-alg-mixed.json': { sha256: '12167664830e9a6a24a27872d7f6c3069b8f3a144dcc388f40e91ac261e72755', cases: 81 },
+  'v1-rules.json': { sha256: 'd099723c9af9bdaf715f67ede9a7579027274917398d914b770b5b7ef5abe12b', cases: 67 },
+  'v1-der.json': { sha256: '829948e9535b8af72823d77d518e408d2dc2ad910d75f4a56880dcc4ff1385fe', cases: 97 },
+  'v1-integers.json': { sha256: '00096ff98f4405e417517f6846240e315f009836dd7b8180c5970b0f39965777', cases: 58 },
+  'v1-validity.json': { sha256: 'fbc188778e1a1a0932e9ee29514ece1adcf539434cedc43b7fde19b236b24129', cases: 32 },
+  'v1-cert-ecdsa.json': { sha256: '45179fb6f825ad18aabd5aae1f2165d39b08a77a004755a0e92e9859fae5d539', cases: 11 },
+  'v1-alg-mixed.json': { sha256: '9b6399783b762c82900f5760f0b1f73e090f6ffd563168e6a9fb876243b953e4', cases: 81 },
   'v1-wycheproof-p1363.json': {
-    sha256: 'b44aeaff3a937080e42e6b1a7e0e60cadcaf74fa94887195e648fbd7d6005f74',
+    sha256: '56522147c182ae5ec1208674ebdc421784f5904abb80053b0fcaef6670c2d5b4',
     cases: 262,
   },
   'v1-limbo.json': { sha256: 'caee00285834e14e83b5008f98abfbe330350b8a74c1b5d2b7ee8154dd3c8c1b', cases: 297 },
