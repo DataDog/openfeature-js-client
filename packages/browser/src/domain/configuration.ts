@@ -153,7 +153,6 @@ export interface FlaggingInitConfiguration
    * The age counts from when the flags were received, also for flags from the persisted cache. After this time,
    * evaluations return default values and the provider changes to ERROR until a new response arrives. A negative
    * value is treated as 0.
-   * @experimental This option can change or be removed in a minor release.
    */
   maxStaleAge?: number
 }

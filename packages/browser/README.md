@@ -120,10 +120,10 @@ backoff is added; responses that request a longer delay are not retried. It does
 network, CORS, and CSP failures as `TypeError`, so the wrapper cannot separate those causes. For timeout only, pass
 `withTimeout(globalThis.fetch, 5_000)` directly as `flagConfigurationFetch`.
 
-### Maximum flag age (experimental)
+### Maximum flag age
 
 `maxStaleAge` is the longest time, in milliseconds, that the provider serves flags without a fresh response from the
-server. By default there is no limit. The option is experimental: it can change or be removed in a minor release.
+server. By default there is no limit.
 
 - It limits how long a network that blocks or drops flag responses can keep old flags in use.
 - The age counts from when the flags were received. Flags from the persisted cache or `initialFlagsConfiguration` count
