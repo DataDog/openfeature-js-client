@@ -546,32 +546,57 @@ describe('steps 10 and 11: body digest and signature (rules 11 and 12)', () => {
 })
 
 describe('the two steps around the chain check', () => {
-  test('checkResponse returns the signature base and the raw signature, and checks the encoding before the chain', async () => {
+  test('checkResponse returns the signature base and the raw signature', async () => {
     const { request, response } = signed()
     const checked = await checkResponse(request, response, FIXTURE_NOW)
     if (!checked.ok) throw new Error(checked.rule)
     expect(new TextDecoder().decode(checked.proof.signatureBase)).toBe(response.base)
     expect(checked.proof.signature).toHaveLength(64)
-    const highS = signed({ signature: flipS })
-    await expectRule(checkResponse(highS.request, highS.response, FIXTURE_NOW), 'signature-high-s', 'invalid-proof')
   })
-  test('checkResponse does not verify the signature, and verifySignature does', async () => {
-    const { request, response } = signed({
-      signature: (raw) => Buffer.concat([raw.subarray(0, 63), Buffer.from([raw[63] ^ 1])]),
-    })
-    const checked = await checkResponse(request, response, FIXTURE_NOW)
+  // Steps 10 and 11 come after the chain (step 9), so checkResponse accepts these responses and verifySignature
+  // rejects them.
+  test.each([
+    [
+      'a changed body',
+      { after: (lines: Lines) => lines },
+      { body: new Uint8Array(Buffer.from('{"data":{}}')) },
+      'response-digest',
+      'invalid-signature',
+    ],
+    [
+      'a digest of another algorithm',
+      {
+        after: replace('x-datadog-feature-flags-content-digest', `sha-512=:${Buffer.alloc(64).toString('base64')}:`),
+      },
+      {},
+      'response-digest-syntax',
+      'invalid-proof',
+    ],
+    [
+      'a signature of 63 bytes',
+      { signature: (raw: Buffer) => raw.subarray(0, 63) },
+      {},
+      'signature-length',
+      'invalid-proof',
+    ],
+    ['a high-s signature', { signature: flipS }, {}, 'signature-high-s', 'invalid-proof'],
+    [
+      'a changed signature',
+      { signature: (raw: Buffer) => Buffer.concat([raw.subarray(0, 63), Buffer.from([raw[63] ^ 1])]) },
+      {},
+      'signature-mismatch',
+      'invalid-signature',
+    ],
+  ] as const)('%s passes checkResponse and fails verifySignature', async (_, options, change, rule, reason) => {
+    const { request, response } = signed(options as SignOptions)
+    const checked = await checkResponse(request, { ...response, ...change }, FIXTURE_NOW)
     if (!checked.ok) throw new Error(checked.rule)
-    expect(await verifySignature(checked.proof, publicKey)).toEqual({
-      ok: false,
-      reason: 'invalid-signature',
-      rule: 'signature-mismatch',
-    })
+    expect(await verifySignature(checked.proof, publicKey)).toEqual({ ok: false, reason, rule })
   })
-  test('verifySignature checks the encoding of a proof that it did not get from checkResponse', async () => {
-    const { request, response } = signed()
-    const checked = await checkResponse(request, response, FIXTURE_NOW)
+  test('verifySignature checks the digest before the signature', async () => {
+    const { request, response } = signed({ signature: flipS })
+    const checked = await checkResponse(request, { ...response, body: new Uint8Array(1) }, FIXTURE_NOW)
     if (!checked.ok) throw new Error(checked.rule)
-    const proof = { ...checked.proof, signature: checked.proof.signature.slice(0, 63) }
-    expect(await verifySignature(proof, publicKey)).toMatchObject({ ok: false, rule: 'signature-length' })
+    expect(await verifySignature(checked.proof, publicKey)).toMatchObject({ ok: false, rule: 'response-digest' })
   })
 })

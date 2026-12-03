@@ -203,8 +203,12 @@ export interface ParsedProof {
   verifiedResponseHeaders: Record<string, string>
   /** The RFC 9421 signature base. Never log it: it holds the client token and authorization in clear text. */
   signatureBase: Uint8Array
-  /** The raw r || s signature, 64 bytes, low-s. */
+  /** The raw signature bytes of the `ffe` member. verifySignature checks their length and encoding. */
   signature: Uint8Array
+  /** The response digest header value. verifySignature checks it against `body`. */
+  responseDigest: string
+  /** The response body bytes, after content decoding. */
+  body: Uint8Array
 }
 export type RuleResult = { ok: false; reason: ResponseFailureReason; rule: SignatureRule }
 export type CheckResult = { ok: true; proof: ParsedProof } | RuleResult
@@ -541,12 +545,7 @@ async function parseProof(request: SigningRequest, response: SigningResponse, no
     'response-time'
   )
 
-  // The response digest, over the application bytes after content decoding.
-  const responseDigest = digestValue(proofHeader(response.headers, RESPONSE_DIGEST_HEADER), 'response-digest-syntax')
-  check(equalBytes(responseDigest, await sha256(response.body)), 'response-digest')
-
-  // Rule 11, the encoding part. The signature itself is verified after the chain, with the leaf key.
-  checkSignatureEncoding(signatureItem.value)
+  // Step 9 (the chain) is the caller's. Steps 10 and 11 are in verifySignature.
   return {
     issuedAt: created,
     expiresAt: expires,
@@ -556,25 +555,32 @@ async function parseProof(request: SigningRequest, response: SigningResponse, no
     verifiedResponseHeaders: actOn,
     signatureBase: signatureBase(baseLines, input),
     signature: signatureItem.value,
+    responseDigest: proofHeader(response.headers, RESPONSE_DIGEST_HEADER),
+    body: response.body,
   }
 }
 
 /**
- * The RFC 9421 checks of a flags response that come before the chain (PROFILE.md rule 8): the request, the signature
- * headers, the covered components and parameters, the certificate header encodings, the proof window at `now` (unix
- * seconds), the response digest and the signature encoding. The caller then checks `leafDer` and `intermediateDers`
- * with the chain verifier, and calls verifySignature with the public key of that leaf.
+ * Steps 1 to 8, the RFC 9421 checks of a flags response that come before the chain (PROFILE.md rule 8): the request,
+ * the signature headers, the covered components and parameters, the certificate header encodings, and the proof window
+ * at `now` (unix seconds). The caller then checks `leafDer` and `intermediateDers` with the chain verifier, and calls
+ * verifySignature with the public key of that leaf.
  */
 export function checkResponse(request: SigningRequest, response: SigningResponse, now: number): Promise<CheckResult> {
   return ruleResult(async () => ({ ok: true as const, proof: await parseProof(request, response, now) }))
 }
 
 /**
- * Rule 11: ECDSA P-256 SHA-256 over the signature base with the leaf key. `leafPublicKey` must be the key of
- * `proof.leafDer`, as the chain verifier parsed it. A key that cannot verify ECDSA makes WebCrypto throw.
+ * Steps 10 and 11, after the chain: the response digest over the body, then the signature encoding, then ECDSA P-256
+ * SHA-256 over the signature base with the leaf key. `leafPublicKey` must be the key of `proof.leafDer`, as the chain
+ * verifier parsed it. A key that cannot verify ECDSA makes WebCrypto throw.
  */
 export function verifySignature(proof: ParsedProof, leafPublicKey: CryptoKey): Promise<SignatureResult> {
   return ruleResult(async () => {
+    // Step 10: the response digest, over the application bytes after content decoding.
+    const digest = digestValue(proof.responseDigest, 'response-digest-syntax')
+    check(equalBytes(digest, await sha256(proof.body)), 'response-digest')
+    // Step 11.
     checkSignatureEncoding(proof.signature)
     check(
       await cryptoProvider().subtle.verify(
