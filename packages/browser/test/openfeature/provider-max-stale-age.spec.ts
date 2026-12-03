@@ -1,7 +1,7 @@
 import { INTAKE_SITE_STAGING } from '@datadog/browser-core'
 import type { FlagsConfiguration } from '@datadog/flagging-core'
 import type { TimeStamp } from '@datadog/js-core/time'
-import { ErrorCode, ProviderEvents, ProviderStatus, StandardResolutionReasons } from '@openfeature/web-sdk'
+import { ErrorCode, OpenFeature, ProviderEvents, ProviderStatus, StandardResolutionReasons } from '@openfeature/web-sdk'
 import { IDBFactory } from 'fake-indexeddb'
 import { IndexedDBFlagsCache } from '../../src/cache/indexeddb-flags-cache'
 import type { FlaggingInitConfiguration } from '../../src/domain/configuration'
@@ -215,16 +215,199 @@ describe('DatadogProvider maxStaleAge', () => {
     expect(evaluate(provider).value).toBe('default')
   })
 
-  it('stops the timer on close', async () => {
-    const provider = create({ maxStaleAge: LIMIT })
-    const onError = jest.fn()
-    provider.events.addHandler(ProviderEvents.Error, onError)
+  it('treats a value that is not a finite number as no limit', async () => {
+    const provider = create({ maxStaleAge: '60000' as unknown as number })
     await provider.initialize(context)
 
+    jest.advanceTimersByTime(10 * LIMIT)
+
+    expect(provider.status).toBe(ProviderStatus.READY)
+    expect(evaluate(provider).value).toBe('red')
+  })
+
+  it('does not act on the timer after close', async () => {
+    const provider = create({ maxStaleAge: LIMIT })
+    await provider.initialize(context)
     await provider.onClose()
     jest.advanceTimersByTime(LIMIT)
+    const onReady = jest.fn()
+    provider.events.addHandler(ProviderEvents.Ready, onReady)
 
-    expect(onError).not.toHaveBeenCalled()
-    expect(provider.status).toBe(ProviderStatus.NOT_READY)
+    await provider.initialize(context)
+
+    expect(onReady).not.toHaveBeenCalled()
+    expect(provider.status).toBe(ProviderStatus.READY)
+  })
+
+  it('counts network flags from when the request was sent', async () => {
+    const provider = create({ maxStaleAge: LIMIT })
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    global.fetch = jest.fn().mockImplementation(async () => {
+      await gate
+      return {
+        ok: true,
+        headers: new Headers({ 'content-type': 'application/vnd.api+json' }),
+        text: async () => JSON.stringify(precomputedResponse),
+      }
+    })
+    const initialized = provider.initialize(context)
+    await jest.advanceTimersByTimeAsync(10_000)
+    release()
+    await initialized
+    expect(provider.status).toBe(ProviderStatus.READY)
+
+    jest.advanceTimersByTime(LIMIT - 10_000)
+
+    expect(provider.status).toBe(ProviderStatus.ERROR)
+  })
+
+  it('keeps the original fetch time on memory fallback', async () => {
+    const provider = create({ maxStaleAge: LIMIT })
+    await provider.initialize(context)
+    jest.advanceTimersByTime(LIMIT / 2)
+    fail()
+    await provider.onContextChange(context, context)
+    expect(provider.status).toBe(ProviderStatus.STALE)
+
+    jest.advanceTimersByTime(LIMIT / 2)
+
+    expect(provider.status).toBe(ProviderStatus.ERROR)
+    expectDefault(provider)
+  })
+
+  it('changes to ERROR when the limit passes while a refresh is in flight', async () => {
+    const provider = create({ maxStaleAge: LIMIT })
+    await provider.initialize(context)
+    const onError = jest.fn()
+    const onReady = jest.fn()
+    provider.events.addHandler(ProviderEvents.Error, onError)
+    provider.events.addHandler(ProviderEvents.Ready, onReady)
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    global.fetch = jest.fn().mockImplementation(async () => {
+      await gate
+      return {
+        ok: true,
+        headers: new Headers({ 'content-type': 'application/vnd.api+json' }),
+        text: async () => JSON.stringify(precomputedResponse),
+      }
+    })
+    jest.advanceTimersByTime(LIMIT / 2)
+    const refreshed = provider.onContextChange(context, { ...context, plan: 'pro' })
+    expect(provider.status).toBe(ProviderStatus.RECONCILING)
+
+    // The previous flags pass the limit; the new request, sent later, is still within it.
+    await jest.advanceTimersByTimeAsync(LIMIT / 2)
+
+    expect(provider.status).toBe(ProviderStatus.ERROR)
+    expect(onError).toHaveBeenCalledTimes(1)
+    expectDefault(provider)
+
+    release()
+    await refreshed
+    expect(provider.status).toBe(ProviderStatus.READY)
+    expect(onReady).toHaveBeenCalledTimes(1)
+    expect(evaluate(provider).value).toBe('red')
+  })
+
+  it('emits one stale error when a refresh in flight past the limit falls back to the same flags', async () => {
+    const provider = create({ maxStaleAge: LIMIT })
+    await provider.initialize(context)
+    const onError = jest.fn()
+    provider.events.addHandler(ProviderEvents.Error, onError)
+    let release: () => void = () => undefined
+    const gate = new Promise<void>((resolve) => (release = resolve))
+    global.fetch = jest.fn().mockImplementation(async () => {
+      await gate
+      throw new Error('Network error')
+    })
+    const refreshed = provider.onContextChange(context, context)
+
+    await jest.advanceTimersByTimeAsync(LIMIT)
+    expect(onError).toHaveBeenCalledTimes(1)
+    release()
+
+    await expect(refreshed).rejects.toThrow(STALE_AGE_MESSAGE)
+    expect(onError).toHaveBeenCalledTimes(1)
+    expect(provider.status).toBe(ProviderStatus.ERROR)
+  })
+
+  it('returns defaults, not the previous user flags, when a new user cache is too old', async () => {
+    const otherUser = { targetingKey: 'user-2' }
+    jest.useRealTimers()
+    new IndexedDBFlagsCache(options.clientToken).set(
+      {
+        precomputed: {
+          response: precomputedResponse as any,
+          context: otherUser,
+          fetchedAt: (START - 2 * LIMIT) as TimeStamp,
+        },
+      },
+      otherUser
+    )
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    jest.useFakeTimers({ now: START })
+    const provider = create({ maxStaleAge: LIMIT })
+    await provider.initialize(context)
+    fail()
+
+    await expect(provider.onContextChange(context, otherUser)).rejects.toThrow(STALE_AGE_MESSAGE)
+
+    expect(provider.status).toBe(ProviderStatus.ERROR)
+    expectDefault(provider)
+  })
+
+  it('does not install flags with a stored fetch time that is not a finite number', async () => {
+    fail()
+    const initialFlagsConfiguration = cached(0)
+    initialFlagsConfiguration.precomputed!.fetchedAt = Number.NaN as TimeStamp
+    const provider = create({ maxStaleAge: LIMIT, initialFlagsConfiguration })
+
+    await expect(provider.initialize(context)).rejects.toThrow(STALE_AGE_MESSAGE)
+
+    expect(provider.status).toBe(ProviderStatus.ERROR)
+    expectDefault(provider)
+  })
+
+  it('re-arms the timer past the longest setTimeout delay', async () => {
+    const maxDelay = 2 ** 31 - 1
+    const provider = create({ maxStaleAge: maxDelay + LIMIT })
+    await provider.initialize(context)
+
+    jest.advanceTimersByTime(maxDelay)
+    expect(provider.status).toBe(ProviderStatus.READY)
+    expect(jest.getTimerCount()).toBe(1)
+
+    jest.advanceTimersByTime(LIMIT)
+    expect(provider.status).toBe(ProviderStatus.ERROR)
+  })
+
+  describe('through the OpenFeature SDK', () => {
+    afterEach(async () => {
+      await OpenFeature.clearProviders()
+    })
+
+    it('reports ERROR with defaults past the limit, then READY after a new response', async () => {
+      const provider = create({ maxStaleAge: LIMIT })
+      await OpenFeature.setContext(context)
+      await OpenFeature.setProviderAndWait(provider)
+      const client = OpenFeature.getClient()
+      const onError = jest.fn()
+      client.addHandler(ProviderEvents.Error, onError)
+
+      await jest.advanceTimersByTimeAsync(LIMIT)
+
+      expect(client.providerStatus).toBe(ProviderStatus.ERROR)
+      expect(onError).toHaveBeenCalledTimes(1)
+      expect(client.getStringDetails('string-flag', 'default')).toEqual(
+        expect.objectContaining({ value: 'default', reason: 'ERROR', errorCode: ErrorCode.GENERAL })
+      )
+
+      await OpenFeature.setContext({ ...context, plan: 'pro' })
+
+      expect(client.providerStatus).toBe(ProviderStatus.READY)
+      expect(client.getStringValue('string-flag', 'default')).toBe('red')
+    })
   })
 })

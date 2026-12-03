@@ -125,12 +125,20 @@ network, CORS, and CSP failures as `TypeError`, so the wrapper cannot separate t
 `maxStaleAge` is the longest time, in milliseconds, that the provider serves flags without a fresh response from the
 server. By default there is no limit.
 
-- It limits how long a network that blocks or drops flag responses can keep old flags in use.
-- The age counts from when the flags were received. Flags from the persisted cache or `initialFlagsConfiguration` count
-  from their stored fetch time, so the provider waits only for the rest of the limit.
-- When the flags are older than the limit, the provider changes to `ERROR`, emits one `PROVIDER_ERROR` event, and
-  returns default values with reason `ERROR` and error code `GENERAL`. A new successful response restores `READY`.
-- The provider does not install cached flags that are already older than the limit. A negative value is treated as 0.
+- It limits how long a network that blocks, drops or stalls flag responses can keep old flags in use.
+- The value is in milliseconds: `60` means 60 ms, not 60 seconds. A negative value is treated as 0. A value that is
+  not a finite number, such as a string, means no limit.
+- The age counts from when the request for the flags was sent, the stored fetch time. This also applies to flags from
+  the persisted cache or `initialFlagsConfiguration`, so after a reload the provider waits only for the rest of the
+  limit. Flags without a stored fetch time count from when the provider first uses them.
+- When the flags are older than the limit, the provider changes to `ERROR`, emits `PROVIDER_ERROR`, and returns
+  default values with reason `ERROR` and error code `GENERAL`. This also happens while a refresh is still in flight. A
+  new successful response restores `READY`.
+- The provider does not install cached flags that are already older than the limit, or that have a stored fetch time
+  that is not a finite number. It returns default values until it installs new flags.
+- The provider fetches flags only at initialization and when the evaluation context changes. It does not refresh on
+  its own. Call `OpenFeature.setContext(...)` more often than `maxStaleAge`, or every flag returns its default value
+  once the limit passes.
 
 ```javascript
 new DatadogProvider({ ...options, maxStaleAge: 60 * 60 * 1000 }) // 1 hour

@@ -150,9 +150,10 @@ export interface FlaggingInitConfiguration
 
   /**
    * Longest time in milliseconds that the provider serves flags without a fresh server response (default: no limit).
-   * The age counts from when the flags were received, also for flags from the persisted cache. After this time,
-   * evaluations return default values and the provider changes to ERROR until a new response arrives. A negative
-   * value is treated as 0.
+   * The age counts from when the request for the flags was sent, also for flags from the persisted cache. After this
+   * time, evaluations return default values and the provider changes to ERROR until a new response arrives. The
+   * provider fetches only at initialization and on context changes, so change the context more often than this limit.
+   * A negative value is treated as 0, and a value that is not a finite number means no limit.
    */
   maxStaleAge?: number
 }
@@ -199,7 +200,9 @@ export function resolveTrackExposures(
 
 export function validateAndBuildFlaggingTrackingConfiguration(
   initConfiguration: FlaggingTrackingInitConfiguration,
-  debug = createDebugLogger(initConfiguration.debugMode, 'tracking')
+  debug = createDebugLogger(initConfiguration.debugMode, 'tracking'),
+  /** Effective provider-only options, already read, for the init.effective_configuration diagnostic. */
+  providerEffectiveConfiguration?: Record<string, unknown>
 ): FlaggingTrackingConfiguration | undefined {
   debug.event('init.configuration', () => ({ options: debugOptions(initConfiguration) }))
   let baseConfiguration: Configuration | undefined
@@ -259,6 +262,7 @@ export function validateAndBuildFlaggingTrackingConfiguration(
       service: configuration.service,
       applicationId: configuration.applicationId,
       evaluationIntervalMs: configuration.flagEvaluationTrackingInterval,
+      ...providerEffectiveConfiguration,
       defaults: { site: defaultUsed('site'), evaluationInterval: defaultUsed('flagEvaluationTrackingInterval') },
       trackingRoutes: { exposure: route('/api/v2/exposures'), evaluation: route('/api/v2/flagevaluation') },
       openFeatureVersion: 'not_exposed_by_runtime_api',
@@ -272,12 +276,16 @@ export function validateAndBuildFlaggingConfiguration(
   initConfiguration: FlaggingInitConfiguration,
   debug = createDebugLogger(initConfiguration.debugMode)
 ): FlaggingConfiguration | undefined {
-  const trackingConfiguration = validateAndBuildFlaggingTrackingConfiguration(initConfiguration, debug)
+  const rawMaxStaleAge = initConfiguration.maxStaleAge
+  const maxStaleAge =
+    typeof rawMaxStaleAge === 'number' && Number.isFinite(rawMaxStaleAge) ? Math.max(0, rawMaxStaleAge) : undefined
+  const trackingConfiguration = validateAndBuildFlaggingTrackingConfiguration(initConfiguration, debug, {
+    maxStaleAgeMs: maxStaleAge,
+  })
   if (!trackingConfiguration) return
   // Response signing has no public option yet, so the provider never builds a signing controller.
-  const { maxStaleAge } = initConfiguration
   return {
-    maxStaleAge: typeof maxStaleAge === 'number' && !Number.isNaN(maxStaleAge) ? Math.max(0, maxStaleAge) : undefined,
+    maxStaleAge,
     fetchFlagsConfiguration: createFlagsConfigurationFetcher(initConfiguration, undefined, debug),
     ...trackingConfiguration,
   }

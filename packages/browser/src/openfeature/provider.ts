@@ -111,7 +111,7 @@ export class DatadogProvider extends DatadogProviderBase {
   /** Set when the flags in use are older than maxStaleAge. A new configuration clears it. */
   private staleAgeExceeded = false
   private staleAgeTimer: ReturnType<typeof setTimeout> | undefined
-  /** When each configuration was received: the response time, or the stored fetch time for cached flags. */
+  /** The time each configuration counts its age from: its stored fetch time, or its first use without one. */
   private readonly receivedAt = new WeakMap<FlagsConfiguration, number>()
 
   // TODO: Migrate this manual context plumbing to a provider `before` hook once
@@ -219,7 +219,12 @@ export class DatadogProvider extends DatadogProviderBase {
     return {
       ...configurationSummaryFields(this.flagsConfiguration),
       expirationPolicy:
-        this.configuration?.responseSigning?.mode === 'required' ? 'verified_proof_expiry' : 'no_sdk_ttl',
+        this.configuration?.responseSigning?.mode === 'required'
+          ? 'verified_proof_expiry'
+          : this.configuration?.maxStaleAge !== undefined
+            ? 'max_stale_age'
+            : 'no_sdk_ttl',
+      maxStaleAgeMs: this.configuration?.maxStaleAge,
       signingMode: this.configuration?.responseSigning?.mode ?? 'off',
       contextRevision: this.contextRevision,
       configurationRevision: this.configurationRevision,
@@ -403,8 +408,7 @@ export class DatadogProvider extends DatadogProviderBase {
             this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
             throw error
           }
-          if (!fromCache) this.receivedAt.set(config, Date.now())
-          if (this.staleAgeLeft(config) === 0) {
+          if (!(this.staleAgeLeft(config) > 0)) {
             debug.event('configuration.rejected', () => ({
               reason: 'max_stale_age',
               stage: 'installation',
@@ -415,10 +419,14 @@ export class DatadogProvider extends DatadogProviderBase {
               state: ProviderStatus.ERROR,
               reason: 'max_stale_age',
             }))
+            const signaled = this.staleAgeExceeded
             this.staleAgeExceeded = true
             this.status = ProviderStatus.ERROR
+            // The fetch failure that fell back to these flags is still a provider error.
+            if (fromCache) this.lifecycleTelemetry?.providerError()
             const error = new GeneralError(STALE_AGE_MESSAGE)
-            this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
+            // One stale PROVIDER_ERROR per episode: the timer or an evaluation may have signaled it already.
+            if (!signaled) this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
             throw error
           }
           const recoveredFromExpiry = this.proofExpirySignaled || this.staleAgeExceeded
@@ -657,9 +665,12 @@ export class DatadogProvider extends DatadogProviderBase {
     const now = Date.now()
     let receivedAt = this.receivedAt.get(config)
     if (receivedAt === undefined) {
-      // Cached or initial flags count from their stored fetch time. A later fetch time (a clock step) cannot extend
-      // the limit, and flags without one count from their first use.
-      receivedAt = Math.min(config.precomputed?.fetchedAt ?? now, now)
+      // Flags count from their stored fetch time, the time the request was sent. A later fetch time (a clock step)
+      // cannot extend the limit, a fetch time that is not a finite number fails closed, and flags without one count
+      // from their first use.
+      const fetchedAt = config.precomputed?.fetchedAt
+      receivedAt =
+        fetchedAt === undefined ? now : Number.isFinite(fetchedAt) ? Math.min(fetchedAt, now) : Number.NEGATIVE_INFINITY
       this.receivedAt.set(config, receivedAt)
     }
     return Math.max(0, receivedAt + limit - now)
@@ -684,10 +695,12 @@ export class DatadogProvider extends DatadogProviderBase {
 
   /** Returns whether the flags in use are older than maxStaleAge, and changes the state to ERROR once. */
   private signalStaleAge(): boolean {
-    if (this.staleAgeLeft() > 0) return false
+    // A rejected configuration keeps the episode: do not serve the previous flags.
     if (this.staleAgeExceeded) return true
+    if (this.staleAgeLeft() > 0) return false
     this.staleAgeExceeded = true
-    if (this.status !== ProviderStatus.READY && this.status !== ProviderStatus.STALE) return true
+    // A refresh in flight (RECONCILING) does not stop the transition: a stalled response is the freeze attack.
+    if (this.status === ProviderStatus.NOT_READY || this.status === ProviderStatus.ERROR) return true
     this.debug.event('provider.state_changed', () => ({
       previousState: this.status,
       state: ProviderStatus.ERROR,
