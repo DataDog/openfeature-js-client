@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "generator": "response-signing/generate-v1.py",
+  "files": {
+    "corpus.json": {
+      "sha256": "32faadf29d87c379ca6db8a5cdf02e5e4b27e4e66badbc2774e589f050ebd2bb",
+      "response_cases": 264,
+      "accepted": 59,
+      "spec_reading_cases": 0,
+      "signing_cases": 67,
+      "signing_accepted": 17,
+      "groups": {
+        "certificates": {
+          "accepted": 19,
+          "rejected": 43
+        },
+        "components": {
+          "accepted": 5,
+          "rejected": 25
+        },
+        "digests": {
+          "accepted": 0,
+          "rejected": 13
+        },
+        "labels": {
+          "accepted": 3,
+          "rejected": 9
+        },
+        "parameters": {
+          "accepted": 1,
+          "rejected": 17
+        },
+        "ported": {
+          "accepted": 27,
+          "rejected": 56
+        },
+        "signature-bytes": {
+          "accepted": 0,
+          "rejected": 16
+        },
+        "structured-fields": {
+          "accepted": 2,
+          "rejected": 14
+        },
+        "values": {
+          "accepted": 2,
+          "rejected": 12
+        }
+      }
+    }
+  },
+  "chain_manifest_sha256": "56c0b15972fd9af7c7b038b3f050757c792b67f490bb98041d78a5dcca027795"
+}
