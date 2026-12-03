@@ -156,6 +156,62 @@ describe('dependent flag exposures', () => {
     expect(events).toEqual(['dependency:leaf', 'root-hook'])
   })
 
+  it('delivers dependency evaluations directly before root hooks without a telemetry sidecar', async () => {
+    const exposureChannel = channel<ExposureEvent>()
+    const events: string[] = []
+    const provider = new DatadogNodeServerProvider({
+      exposureChannel,
+      onDependencyEvaluation: (evaluation) => events.push(`dependency:${evaluation.flagKey}`),
+    })
+    provider.setConfiguration(
+      configuration({
+        root: dependentFlag('root', ['first', 'second']),
+        first: booleanFlag('first'),
+        second: booleanFlag('second'),
+      })
+    )
+    const client = await clientFor(provider)
+
+    await client.getBooleanDetails(
+      'root',
+      false,
+      { targetingKey: 'subject' },
+      {
+        hooks: [
+          {
+            after: () => {
+              events.push('root-hook')
+            },
+          },
+        ],
+      }
+    )
+
+    expect(events).toEqual(['dependency:first', 'dependency:second', 'root-hook'])
+  })
+
+  it('does not let a direct dependency-evaluation consumer affect evaluation', async () => {
+    const exposureChannel = channel<ExposureEvent>()
+    const onDependencyEvaluation = jest.fn(() => {
+      throw new Error('metrics unavailable')
+    })
+    const provider = new DatadogNodeServerProvider({ exposureChannel, onDependencyEvaluation })
+    provider.setConfiguration(
+      configuration({
+        root: dependentFlag('root', ['first', 'second']),
+        first: booleanFlag('first'),
+        second: booleanFlag('second'),
+      })
+    )
+    const client = await clientFor(provider)
+
+    await expect(client.getBooleanDetails('root', false, { targetingKey: 'subject' })).resolves.toMatchObject({
+      value: true,
+      variant: 'on',
+    })
+    expect(onDependencyEvaluation).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps publishing a returned dependency batch when a subscriber throws', async () => {
     const exposureChannel = channel<ExposureEvent>()
     const dependencyEvaluationChannel = channel<DependencyEvaluationEvent>()

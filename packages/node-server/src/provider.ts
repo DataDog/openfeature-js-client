@@ -53,6 +53,12 @@ export interface DatadogNodeServerProviderOptions {
   /** Receives diagnostic observations without awaiting delivery. Omit to disable measurement. */
   onDiagnostic?: (diagnostic: SDKDiagnostic) => void | Promise<void>
   /**
+   * Receives each completed prerequisite evaluation synchronously, before root hooks run.
+   * Delivery is best effort and does not use the dependency telemetry sidecar.
+   * @internal
+   */
+  onDependencyEvaluation?: (evaluation: DependencyEvaluation) => void
+  /**
    * Internal sidecar consumed by the integration's root evaluation hook.
    * @internal
    */
@@ -190,6 +196,12 @@ export class DatadogNodeServerProvider implements Provider {
       // Runs in the final hook stage, where the SDK has turned any later hook error
       // into an error result, so a failed evaluation is never published or recorded.
       new ExposureLoggingHook(this.exposureCache, this.options.exposureChannel, this.dependencyTelemetrySidecar)
+    )
+  }
+
+  private get collectDependencyEvaluations(): boolean {
+    return (
+      this.dependencyTelemetrySidecar.collectDependencyEvaluations || this.options.onDependencyEvaluation !== undefined
     )
   }
 
@@ -337,7 +349,7 @@ export class DatadogNodeServerProvider implements Provider {
       context,
       _logger,
       this.experimentationOptOutMode,
-      { collectDependencyEvaluations: this.dependencyTelemetrySidecar.collectDependencyEvaluations }
+      { collectDependencyEvaluations: this.collectDependencyEvaluations }
     )
     this.stageDependencyTelemetry(context, trace.details, trace.dependencyEvaluations, trace.dependencyExposures)
     this.handleExposure(flagKey, context, trace.details)
@@ -358,7 +370,7 @@ export class DatadogNodeServerProvider implements Provider {
       context,
       _logger,
       this.experimentationOptOutMode,
-      { collectDependencyEvaluations: this.dependencyTelemetrySidecar.collectDependencyEvaluations }
+      { collectDependencyEvaluations: this.collectDependencyEvaluations }
     )
     this.stageDependencyTelemetry(context, trace.details, trace.dependencyEvaluations, trace.dependencyExposures)
     this.handleExposure(flagKey, context, trace.details)
@@ -379,7 +391,7 @@ export class DatadogNodeServerProvider implements Provider {
       context,
       _logger,
       this.experimentationOptOutMode,
-      { collectDependencyEvaluations: this.dependencyTelemetrySidecar.collectDependencyEvaluations }
+      { collectDependencyEvaluations: this.collectDependencyEvaluations }
     )
     this.stageDependencyTelemetry(context, trace.details, trace.dependencyEvaluations, trace.dependencyExposures)
     this.handleExposure(flagKey, context, trace.details)
@@ -406,7 +418,7 @@ export class DatadogNodeServerProvider implements Provider {
       context,
       _logger,
       this.experimentationOptOutMode,
-      { collectDependencyEvaluations: this.dependencyTelemetrySidecar.collectDependencyEvaluations }
+      { collectDependencyEvaluations: this.collectDependencyEvaluations }
     )
     const resolutionDetails = trace.details as ResolutionDetails<T>
     this.stageDependencyTelemetry(context, resolutionDetails, trace.dependencyEvaluations, trace.dependencyExposures)
@@ -420,6 +432,13 @@ export class DatadogNodeServerProvider implements Provider {
     dependencyEvaluations: readonly DependencyEvaluation[],
     exposureCandidates: readonly DependencyExposureCandidate[]
   ): void {
+    for (const evaluation of dependencyEvaluations) {
+      try {
+        this.options.onDependencyEvaluation?.(evaluation)
+      } catch {
+        // Operational consumers are best effort and must not affect assignment or telemetry staging.
+      }
+    }
     const rootMetadata = rootDetails.flagMetadata
     if (rootMetadata === undefined) {
       return
