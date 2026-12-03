@@ -190,8 +190,8 @@ reason `ERROR`, error code `GENERAL`, and the verification failure message.
 In `required` mode, one verification failure emits one `PROVIDER_ERROR` event. The OpenFeature SDK emits it when
 `initialize` or `onContextChange` rejects. The event has the failure message but no `errorCode`, because the SDK
 copies only the message. With `expireVerifiedFlags: true`, proof expiry outside these calls emits `PROVIDER_ERROR`
-with error code `GENERAL`. By default, it moves the provider to `STALE` and emits `PROVIDER_STALE`. At the end of
-`maxStaleAge`, it moves the provider to `ERROR` and emits `PROVIDER_ERROR`.
+with error code `GENERAL`. By default, it moves the provider to `STALE` and emits `PROVIDER_STALE`. When the flags
+are older than the provider option `maxStaleAge`, the provider changes to `ERROR` and emits `PROVIDER_ERROR`.
 Observe-mode verification failures do not emit provider errors or change successful evaluation reasons.
 On the staging site, observe mode logs one warning for each reason code, in the format
 `Flag response signing failed (<code>): <what failed>. <fix hint>. Flags are not verified.`
@@ -318,33 +318,25 @@ Required mode uses only verified memory for the same provider and full evaluatio
 context. It does not read bootstrap or persistent configurations and never retries
 unsigned. It persists no flag data: after a restart, flags are defaults until the first verified response.
 
-At the expiry of the last verified proof, the behavior depends on `expireVerifiedFlags` and `maxStaleAge`
-(required mode only):
+At the expiry of the last verified proof, the behavior depends on `expireVerifiedFlags` (required mode only):
 
-- `expireVerifiedFlags: false` (default): the provider keeps serving the verified flags for at most `maxStaleAge`.
-  It changes from `READY` to `STALE` and emits one `PROVIDER_STALE` event per expiry episode. A refresh that fails
-  keeps the verified values. The application decides whether to refetch. In this time, a network attacker can block
-  refreshes and keep the flags at their last verified values. The attacker cannot forge values.
-- `maxStaleAge` (milliseconds, default `28800000`, 8 hours): the longest time in `STALE` after expiry. The SDK
-  measures it with `performance.now()` from the expiry. It also ends it when the device clock passes `expires-at`
-  plus `maxStaleAge`, so a device clock that is set back cannot extend it. After it, the provider behaves as with
-  `expireVerifiedFlags: true`: it changes from `STALE` to `ERROR`, emits one `PROVIDER_ERROR` event, and returns
-  defaults until a new verified response arrives. `maxStaleAge: 0` is the same as `expireVerifiedFlags: true`.
-  A value that is not a finite number of at least 0 fails at construction.
-- `expireVerifiedFlags: true`: the strict guarantee. It ignores `maxStaleAge`. The first evaluation that detects expiry returns the default
+- `expireVerifiedFlags: false` (default): the provider keeps serving the verified flags. It changes from `READY`
+  to `STALE` and emits one `PROVIDER_STALE` event per expiry episode. A refresh that fails keeps the verified
+  values. The application decides whether to refetch. A network attacker can block refreshes and keep the flags at
+  their last verified values. The attacker cannot forge values. To limit this time, set `maxStaleAge` (see
+  [Maximum flag age](#maximum-flag-age)).
+- `expireVerifiedFlags: true`: the strict guarantee. The first evaluation that detects expiry returns the default
   with reason `ERROR`, error code `GENERAL`, and the `expired-proof` message. The provider changes from `READY`
   or `STALE` to recoverable `ERROR` and emits one `PROVIDER_ERROR` event per expiry episode. Defaults stay until a
   fresh verified response arrives, also while offline.
 
 ```typescript
 experimentalResponseSigning: { mode: 'required', expireVerifiedFlags: true }
-// Or: serve the verified flags as STALE for at most 1 hour after expiry.
-experimentalResponseSigning: { mode: 'required', maxStaleAge: 60 * 60 * 1000 }
 ```
 
 In both settings, repeated evaluations do not repeat the event, and a fresh verified response restores `READY`
-and emits `PROVIDER_READY`. Expiry does not start a refresh. The provider detects expiry and the end of `maxStaleAge`
-in two ways: a timer, and a check on each evaluation. Both change the state and send the event once, from `READY` or `STALE`. An update
+and emits `PROVIDER_READY`. Expiry does not start a refresh. The provider detects expiry in two ways: a timer, and
+a check on each evaluation. Both change the state and send the event once, from `READY` or `STALE`. An update
 already in progress keeps its reconciliation status until that update completes.
 
 Minimum leaf not-before revocation (**draft wire**, pending the edge): a response can carry
@@ -370,6 +362,24 @@ Off mode preserves ordinary transport and caching and performs no signing work.
 Signing covers complete JSON responses in the same assignment request;
 it adds no signing-specific fetch or unsigned compatibility retry. It does not add signed streaming
 or change the existing unsigned streaming protocol.
+
+### Maximum flag age
+
+`maxStaleAge` is an optional provider option, in milliseconds. It is not a response signing option: it applies in
+all signing modes, also when signing is off. By default there is no limit.
+
+- It is the longest time that the provider serves flags after it got them from the server. It also applies to flags
+  from the local cache. It limits the time for which a proxy that blocks refreshes can keep old flags in use.
+- The SDK counts the age from the fetch time of the flags, on the device clock and with `performance.now()`, so a
+  device clock that is set back cannot extend it.
+- When the flags are older than `maxStaleAge`, the provider changes to `ERROR`, emits one `PROVIDER_ERROR` event,
+  and returns defaults with reason `ERROR` and error code `GENERAL`. New flags restore `READY` and emit
+  `PROVIDER_READY`. The provider does not install cached flags that are already older than `maxStaleAge`.
+- A value that is not a finite number greater than 0 fails at construction.
+
+```typescript
+new DatadogProvider({ ...options, maxStaleAge: 60 * 60 * 1000 }) // 1 hour
+```
 
 ### Flag selection
 

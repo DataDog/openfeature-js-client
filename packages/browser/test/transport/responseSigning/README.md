@@ -41,8 +41,8 @@ signature with the chain credentials above. Its signatures are low-s.
 - `rfc9421.spec.ts` has one group for each verifier step and rule of PROFILE.md.
   Each rejection asserts the shared reason code and the rule code.
 - `structuredFields.spec.ts` tests the strict RFC 8941 parser and serializer.
-- `provider.spec.ts` tests the provider states, including proof expiry and
-  `maxStaleAge`.
+- `provider.spec.ts` tests the provider states, including proof expiry and the
+  `maxStaleAge` provider option in all signing modes.
 - `providerRfc9421.spec.ts` tests the request headers, the debug rule codes and
   the edge `x-datadog-feature-flags-signing-skipped` header through the provider.
 - `rfc9421Conformance.spec.ts` runs every response case of

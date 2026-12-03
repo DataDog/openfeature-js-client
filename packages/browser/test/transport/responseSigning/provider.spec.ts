@@ -798,66 +798,67 @@ test('default expiry is logged as a stale policy', async () => {
   ).toBe('stale_after_verified_proof_expiry')
 })
 describe('maxStaleAge', () => {
-  const stale = (options: { maxStaleAge?: number; expireVerifiedFlags?: boolean } = {}) =>
+  // maxStaleAge is a provider option, not a signing option. It counts from the fetch time of the flags.
+  const STALE_AGE = /older than maxStaleAge/
+  const stale = (maxStaleAge?: number, signing: { expireVerifiedFlags?: boolean } = {}) =>
     provider('required', {
-      experimentalResponseSigning: { mode: 'required', trustedRootCertificates: roots, ...options },
+      maxStaleAge,
+      experimentalResponseSigning: { mode: 'required', trustedRootCertificates: roots, ...signing },
     })
   const at = (seconds: number) => jest.spyOn(Date, 'now').mockReturnValue((vector.now + seconds) * 1000)
   const resolve = (subject: DatadogProvider) => subject.resolveBooleanEvaluation('critical', false, {}, logger)
 
-  test('the default is 8 hours, measured from expiry', async () => {
+  test('there is no limit by default: the verified flags stay STALE after expiry', async () => {
     global.fetch = jest.fn(signed)
     const subject = stale()
     await subject.initialize(context)
-    at(300 + 8 * 3600 - 1)
+    at(300 + 30 * 24 * 3600)
     expect(resolve(subject)).toMatchObject({ value: true, reason: StandardResolutionReasons.TARGETING_MATCH })
     expect(subject.status).toBe(ProviderStatus.STALE)
-    at(300 + 8 * 3600)
-    expect(resolve(subject)).toMatchObject({
-      value: false,
-      reason: StandardResolutionReasons.ERROR,
-      errorMessage: signingFailureMessage('expired-proof'),
-    })
-    expect(subject.status).toBe(ProviderStatus.ERROR)
   })
   test('after maxStaleAge on the monotonic clock, STALE changes to ERROR once, also when the device clock stops', async () => {
     let monotonic = 1_000
     jest.spyOn(performance, 'now').mockImplementation(() => monotonic)
     global.fetch = jest.fn(signed)
-    const subject = stale({ maxStaleAge: 60_000 })
+    const subject = stale(360_000)
     await subject.initialize(context)
     const events = { stale: jest.fn(), error: jest.fn() }
     subject.events.addHandler(ProviderEvents.Stale, events.stale)
     subject.events.addHandler(ProviderEvents.Error, events.error)
-    // The device clock stays at the verification time. Only the monotonic clock moves.
+    // The device clock stays at the fetch time. Only the monotonic clock moves.
     monotonic += 300_000
     expect(resolve(subject).value).toBe(true)
     expect(subject.status).toBe(ProviderStatus.STALE)
     monotonic += 59_999
     expect(resolve(subject).value).toBe(true)
     monotonic += 1
-    for (let i = 0; i < 2; i++) expect(resolve(subject)).toMatchObject({ value: false, reason: 'ERROR' })
+    for (let i = 0; i < 2; i++)
+      expect(resolve(subject)).toMatchObject({
+        value: false,
+        reason: 'ERROR',
+        errorMessage: expect.stringMatching(STALE_AGE),
+      })
     expect(subject.status).toBe(ProviderStatus.ERROR)
     expect(events.stale).toHaveBeenCalledTimes(1)
     expect(events.error).toHaveBeenCalledTimes(1)
   })
-  test('the stale time starts at expiry, not at the first read after expiry', async () => {
+  test('the age counts from the fetch, not from the first read', async () => {
     let monotonic = 1_000
     jest.spyOn(performance, 'now').mockImplementation(() => monotonic)
     global.fetch = jest.fn(signed)
-    const subject = stale({ maxStaleAge: 60_000 })
+    const subject = stale(360_000)
     await subject.initialize(context)
-    // No read until 61 s after expiry: the page was in the background.
+    // No read until 361 s after the fetch: the page was in the background.
     monotonic += 361_000
     at(361)
     expect(resolve(subject)).toMatchObject({ value: false, reason: 'ERROR' })
     expect(subject.status).toBe(ProviderStatus.ERROR)
   })
-  test('a device clock step back cannot extend the stale time', async () => {
+  test('a device clock step back cannot extend the age limit', async () => {
     let monotonic = 1_000
     jest.spyOn(performance, 'now').mockImplementation(() => monotonic)
     global.fetch = jest.fn(signed)
-    const subject = stale({ maxStaleAge: 60_000 })
+    const subject = stale(360_000)
     await subject.initialize(context)
     monotonic += 300_000
     at(300)
@@ -866,41 +867,60 @@ describe('maxStaleAge', () => {
     monotonic += 60_000
     expect(resolve(subject).value).toBe(false)
   })
-  test('a new verified response after the stale time returns the provider to READY', async () => {
+  test('new flags after the age limit return the provider to READY', async () => {
     global.fetch = jest.fn(signed)
-    const subject = stale({ maxStaleAge: 60_000 })
+    const subject = stale(360_000)
     await subject.initialize(context)
+    const ready = jest.fn()
+    subject.events.addHandler(ProviderEvents.Ready, ready)
     at(361)
     expect(resolve(subject).value).toBe(false)
     expect(subject.status).toBe(ProviderStatus.ERROR)
     global.fetch = jest.fn((url, init) => signed(url, init, true, vector.now + 361))
     await subject.onContextChange(context, context)
     expect(subject.status).toBe(ProviderStatus.READY)
+    expect(ready).toHaveBeenCalledTimes(1)
     expect(resolve(subject)).toMatchObject({ value: true, reason: StandardResolutionReasons.TARGETING_MATCH })
   })
-  test('maxStaleAge 0 is ERROR at expiry, and expireVerifiedFlags: true overrides maxStaleAge', async () => {
-    for (const options of [{ maxStaleAge: 0 }, { maxStaleAge: 3_600_000, expireVerifiedFlags: true }]) {
-      global.fetch = jest.fn(signed)
-      const subject = stale(options)
-      await subject.initialize(context)
-      at(300)
-      expect(resolve(subject)).toMatchObject({ value: false, reason: 'ERROR' })
-      expect(subject.status).toBe(ProviderStatus.ERROR)
-      at(0)
-    }
+  test('expireVerifiedFlags: true is ERROR at expiry, also with a longer maxStaleAge', async () => {
+    global.fetch = jest.fn(signed)
+    const subject = stale(3_600_000, { expireVerifiedFlags: true })
+    await subject.initialize(context)
+    at(300)
+    expect(resolve(subject)).toMatchObject({
+      value: false,
+      reason: 'ERROR',
+      errorMessage: signingFailureMessage('expired-proof'),
+    })
+    expect(subject.status).toBe(ProviderStatus.ERROR)
   })
-  test('a verified response that is already past its stale time is not installed', async () => {
-    global.fetch = jest.fn((url, init) => signed(url, init, true, vector.now - 300 - 61))
-    at(0)
-    const subject = stale({ maxStaleAge: 60_000 })
-    await expect(subject.initialize(context)).rejects.toThrow('expired-proof')
+  test.each(['off', 'observe'] as const)('maxStaleAge also applies in mode %s', async (mode) => {
+    global.fetch = jest.fn(async () => unsigned())
+    const subject = provider(mode, { maxStaleAge: 60_000 })
+    await subject.initialize(context)
+    at(59)
+    expect(resolve(subject)).toMatchObject({ value: true, reason: StandardResolutionReasons.TARGETING_MATCH })
+    expect(subject.status).toBe(ProviderStatus.READY)
+    at(60)
+    expect(resolve(subject)).toMatchObject({
+      value: false,
+      reason: 'ERROR',
+      errorMessage: expect.stringMatching(STALE_AGE),
+    })
+    expect(subject.status).toBe(ProviderStatus.ERROR)
   })
-  test.each([-1, Number.NaN, Number.POSITIVE_INFINITY, '1000'])(
+  test('without maxStaleAge, mode off has no limit', async () => {
+    global.fetch = jest.fn(async () => unsigned())
+    const subject = provider('off')
+    await subject.initialize(context)
+    at(365 * 24 * 3600)
+    expect(resolve(subject)).toMatchObject({ value: true, reason: StandardResolutionReasons.TARGETING_MATCH })
+    expect(subject.status).toBe(ProviderStatus.READY)
+  })
+  test.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY, '1000'])(
     'an invalid maxStaleAge %p fails at construction',
     (value) => {
-      expect(() =>
-        createResponseSigningController({ mode: 'required', maxStaleAge: value as number }, STAGING)
-      ).toThrow('Invalid response signing maxStaleAge')
+      expect(() => provider('off', { maxStaleAge: value as number })).toThrow('Invalid maxStaleAge')
     }
   )
   describe('timer', () => {
@@ -908,9 +928,9 @@ describe('maxStaleAge', () => {
       jest.useFakeTimers({ doNotFake: ['Date', 'performance', 'nextTick', 'queueMicrotask', 'setImmediate'] })
     )
     afterEach(() => jest.useRealTimers())
-    test('the timer changes STALE to ERROR at the end of the stale time, with no evaluation', async () => {
+    test('the timer changes STALE to ERROR at the age limit, with no evaluation', async () => {
       global.fetch = jest.fn(signed)
-      const subject = stale({ maxStaleAge: 60_000 })
+      const subject = stale(360_000)
       await subject.initialize(context)
       const error = jest.fn()
       subject.events.addHandler(ProviderEvents.Error, error)

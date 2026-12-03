@@ -135,6 +135,17 @@ export interface FlaggingInitConfiguration
   experimentalResponseSigning?: ResponseSigningConfiguration
 
   /**
+   * Optional. Milliseconds. Default: no limit.
+   *
+   * The longest time that the provider serves flags after it got them from the server. It applies in all response
+   * signing modes, also when signing is off, and to flags from the local cache. It limits the time for which a proxy
+   * that blocks refreshes can keep old flags in use. After this time, the provider changes to ERROR and returns
+   * default values until it gets new flags. The SDK counts the age from the fetch time of the flags, on the device
+   * clock and on the monotonic clock, so a device clock that is set back cannot extend it.
+   */
+  maxStaleAge?: number
+
+  /**
    * Custom headers to add to the request to the Datadog API.
    */
   customHeaders?: Record<string, string>
@@ -176,6 +187,8 @@ export interface FlaggingTrackingConfiguration extends Configuration {
 
 export interface FlaggingConfiguration extends FlaggingTrackingConfiguration {
   responseSigning?: ResponseSigningController
+  /** Milliseconds. undefined: no limit. */
+  maxStaleAge?: number
   fetchFlagsConfiguration: (
     context: EvaluationContext,
     options?: { signal?: AbortSignal; assignmentToken?: unknown }
@@ -283,6 +296,11 @@ export function validateAndBuildFlaggingConfiguration(
       throw new Error('Required response signing needs valid provider configuration')
     return
   }
+  const { maxStaleAge } = initConfiguration
+  if (maxStaleAge !== undefined && !(typeof maxStaleAge === 'number' && maxStaleAge > 0 && maxStaleAge < Infinity)) {
+    debug.event('init.failed', () => ({ field: 'maxStaleAge', reason: 'invalid_max_stale_age' }))
+    throw new Error('Invalid maxStaleAge')
+  }
 
   const snapshot =
     initConfiguration.experimentalResponseSigning &&
@@ -306,6 +324,7 @@ export function validateAndBuildFlaggingConfiguration(
   )
   return {
     responseSigning,
+    maxStaleAge,
     fetchFlagsConfiguration: createFlagsConfigurationFetcher(snapshot, responseSigning ?? null, debug),
     ...trackingConfiguration,
   }

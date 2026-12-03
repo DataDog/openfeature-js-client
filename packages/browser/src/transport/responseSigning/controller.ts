@@ -60,26 +60,14 @@ export interface ResponseSigningConfiguration {
    * Required mode only. Default: false.
    *
    * When false, at the expiry of the last verified proof the provider keeps serving the verified flags and changes
-   * its state to STALE, for at most `maxStaleAge`. A network attacker can block refreshes and keep the flags at their
-   * last verified values for that time. The attacker cannot forge values.
+   * its state to STALE. A network attacker can block refreshes and keep the flags at their last verified values.
+   * The attacker cannot forge values. The provider option `maxStaleAge` limits this time.
    *
    * When true, at expiry the provider changes its state to ERROR and returns default values until a new verified
-   * response arrives. This is the strict guarantee, and the same as `maxStaleAge: 0`.
+   * response arrives. This is the strict guarantee.
    */
   expireVerifiedFlags?: boolean
-  /**
-   * Required mode only. Milliseconds. Default: 8 hours (28800000).
-   *
-   * After the last verified proof expires, the provider serves the verified flags as STALE for at most this time.
-   * The SDK measures it on the monotonic clock from the expiry, and also stops it when the device clock passes
-   * expires-at plus this time. After it, the provider changes to ERROR and returns default values until a new
-   * verified response arrives. `expireVerifiedFlags: true` sets it to 0.
-   */
-  maxStaleAge?: number
 }
-
-/** The default `maxStaleAge`: 8 hours. */
-export const DEFAULT_MAX_STALE_AGE_MS = 8 * 60 * 60 * 1000
 
 export function createResponseSigningController(
   options: ResponseSigningConfiguration | undefined,
@@ -94,14 +82,6 @@ export function createResponseSigningController(
     throw new Error('Invalid response signing mode')
   }
   if (mode === 'off') return undefined
-  const maxStaleAgeOption = options?.maxStaleAge ?? DEFAULT_MAX_STALE_AGE_MS
-  if (typeof maxStaleAgeOption !== 'number' || !(maxStaleAgeOption >= 0) || !Number.isFinite(maxStaleAgeOption)) {
-    debug.event('init.failed', () => ({
-      field: 'experimentalResponseSigning.maxStaleAge',
-      reason: 'invalid_max_stale_age',
-    }))
-    throw new Error('Invalid response signing maxStaleAge')
-  }
   // Staging gate: there is no production root or EKU yet. Observe is a no-op; required fails closed.
   const unsupportedSite = !isSigningSite(scope.site)
   if (unsupportedSite) {
@@ -183,16 +163,12 @@ export function createResponseSigningController(
     return undefined
   }
   const expireVerifiedFlags = mode === 'required' && options?.expireVerifiedFlags === true
-  /** Milliseconds. Observe mode never serves verified memory after expiry, so the value applies to required mode. */
-  const maxStaleAge = expireVerifiedFlags ? 0 : maxStaleAgeOption
   type Proof = Pick<
     VerifiedResponse,
     'expiresAt' | 'verifiedAt' | 'effectiveVerifiedAt' | 'issuedAt' | 'verifiedMonotonicMs'
   > & {
     /** Set when a check sees the time at or past expires-at. It is never cleared. */
     deadlinePassed?: boolean
-    /** The monotonic time of the expiry, set with `deadlinePassed`. */
-    expiredMonotonicMs?: number
   }
   const verified = new WeakMap<FlagsConfiguration, Proof & { context: string }>()
   /**
@@ -210,24 +186,16 @@ export function createResponseSigningController(
     const start = Math.max(proof.effectiveVerifiedAt, proof.issuedAt)
     if (proof.expiresAt <= Math.max(now, start + elapsed)) {
       proof.deadlinePassed = true
-      // The earlier of the monotonic deadline and now: a forward wall-clock step starts the stale time at once.
-      proof.expiredMonotonicMs = Math.min(monotonic, proof.verifiedMonotonicMs + (proof.expiresAt - start) * 1000)
       return true
     }
     return proof.verifiedAt > now + CLOCK_TOLERANCE_SECONDS
   }
   /**
-   * Milliseconds until an expired proof stops being usable: 0 when the stale time is over. Infinity while the proof
-   * is current, or while it is outside its window only because of a backward clock step.
+   * An expired proof stays usable (STALE) unless expireVerifiedFlags is set. The provider option maxStaleAge, which
+   * is not a signing setting, limits the age of the flags in all modes.
    */
-  function staleTimeLeft(proof: Proof): number {
-    if (!outsideValidity(proof)) return Number.POSITIVE_INFINITY
-    if (maxStaleAge === 0) return 0
-    if (!proof.deadlinePassed || proof.expiredMonotonicMs === undefined) return Number.POSITIVE_INFINITY
-    const monotonicLeft = maxStaleAge - (monotonicNow() - proof.expiredMonotonicMs)
-    // The device clock can only shorten the stale time, never extend it.
-    const wallLeft = proof.expiresAt * 1000 + maxStaleAge - Date.now()
-    return Math.max(0, Math.min(monotonicLeft, wallLeft))
+  function usableAfterExpiry(proof: Proof): boolean {
+    return !outsideValidity(proof) || !expireVerifiedFlags
   }
   // Evaluations pass the provider's own context snapshot, so its key is computed once and not on every read.
   const contextKeys = new WeakMap<EvaluationContext, string>()
@@ -258,7 +226,6 @@ export function createResponseSigningController(
   return {
     mode,
     expireVerifiedFlags,
-    maxStaleAge,
     /** Hash the full immutable provider scope only when cache is used; never expose tokens in storage keys. */
     cacheNamespace(): Promise<string | undefined> {
       namespace ??= sha256(utf8(serializedScope)).then(
@@ -359,18 +326,11 @@ export function createResponseSigningController(
       const proof = config && verified.get(config)
       return !!proof && outsideValidity(proof) && proof.context === contextKey(context)
     },
-    /** Verified now, or verified once with a proof that expired less than maxStaleAge ago: the flags stay usable. */
+    /** Verified now, or verified once with an expired proof and expireVerifiedFlags off: the flags stay usable. */
     isUsable(config: FlagsConfiguration | undefined, context: EvaluationContext): boolean {
       if (!config) return false
       const proof = verified.get(config)
-      return !!proof && staleTimeLeft(proof) > 0 && proof.context === contextKey(context)
-    },
-    /** Milliseconds until the stale time of an expired proof is over. undefined when there is no expired proof. */
-    staleTimeLeft(config: FlagsConfiguration | undefined): number | undefined {
-      const proof = config && verified.get(config)
-      if (!proof) return undefined
-      const left = staleTimeLeft(proof)
-      return left === Number.POSITIVE_INFINITY ? undefined : left
+      return !!proof && usableAfterExpiry(proof) && proof.context === contextKey(context)
     },
     isVerified(config: FlagsConfiguration | undefined, context: EvaluationContext): boolean {
       if (!config) return false
