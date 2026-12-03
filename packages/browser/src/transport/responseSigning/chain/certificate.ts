@@ -30,10 +30,11 @@ export const MAX_PATH_LENGTH = 255
 const ECDSA_SHA256 = '1.2.840.10045.4.3.2'
 const P256_PARAMETERS = new Uint8Array([6, 8, 42, 134, 72, 206, 61, 3, 1, 7])
 
-export type ChainFailure = 'unavailable-crypto' | 'missing-anchor' | 'invalid-certificate' | 'expired-proof'
+export type ChainFailure =
+  'unavailable-crypto' | 'missing-anchor' | 'invalid-proof' | 'invalid-certificate' | 'expired-proof'
 
 /**
- * A chain rule failed. `rule` is the corpus `rejection_reason` where the browser reports one exactly
+ * A chain rule failed. `rule` is the corpus `rule_code` where the browser reports one exactly
  * (`certificate-size`, `chain-count`, `certificate-time`), and `chain` for every other rule 8 code.
  * Errors contain only fixed codes, never certificate contents.
  */
@@ -85,9 +86,9 @@ function content(der: Uint8Array, offset: number): [number, number] {
   }
   return [start, start + length]
 }
-const DNS_LABEL = '[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?'
+/** RFC 5280 section 4.2.1.6 preferred name syntax: labels of 1 to 63 letters, digits and hyphens, no hyphen at either end. */
+const DNS_LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
 const DNS_NAME = new RegExp(`^${DNS_LABEL}(?:\\.${DNS_LABEL})*$`)
-const SAN_DNS_NAME = new RegExp(`^(?:\\*\\.)?${DNS_LABEL}(?:\\.${DNS_LABEL})*$`)
 /**
  * The [2]-tagged dNSName strings of the SEQUENCE in `der`, lowercase. With `subtrees`, each item is a GeneralSubtree
  * with a base only, inside the [0] permitted subtrees of nameConstraints (critical, permitted only).
@@ -109,9 +110,8 @@ function dnsNames(der: Uint8Array, subtrees: boolean): string[] {
     }
     requireCondition(der[offset] === 130)
     const name = String.fromCharCode(...der.slice(start, next)).toLowerCase()
-    // libdd-rc (webpki) DNS grammar: labels of 1 to 63 of [a-z0-9_-], no hyphen at either end, at most 253 octets.
-    // A SAN name may also have a wildcard first label.
-    requireCondition(name.length <= 253 && (subtrees ? DNS_NAME : SAN_DNS_NAME).test(name))
+    // At most 253 octets. No wildcard and no `_`, in the SAN and in a subtree: stricter than webpki (`_`).
+    requireCondition(name.length <= 253 && DNS_NAME.test(name))
     names.push(name)
     offset = next
   }
@@ -180,7 +180,8 @@ function checkDer(bytes: Uint8Array): void {
         `${full.slice(0, 4)}-${full.slice(4, 6)}-${full.slice(6, 8)}T${full.slice(8, 10)}:${full.slice(10, 12)}:${full.slice(12, 14)}Z`
       )
       requireCondition(
-        Number.isFinite(date.getTime()) && date.toISOString().replace(/[-:T]/g, '').slice(0, 14) === full.slice(0, 14)
+        // Not before 1970, as webpki.
+        date.getTime() >= 0 && date.toISOString().replace(/[-:T]/g, '').slice(0, 14) === full.slice(0, 14)
       )
     }
     return end
@@ -348,8 +349,8 @@ export function parseCertificate(
     const permitted = constraints && dnsNames(new Uint8Array(constraints.extnValue.buffer), true)
     requireCondition(role !== 'leaf' || san)
     const names = role === 'leaf' ? dnsNames(new Uint8Array(san!.extnValue.buffer), false) : undefined
-    // A CA SAN is checked and not used: libdd-rc (webpki) rejects a malformed SAN on any certificate.
-    if (san && role !== 'leaf') dnsNames(new Uint8Array(san.extnValue.buffer), false)
+    // An intermediate has no SAN, critical or not (`intermediate-san`). The SAN of the pinned root is not checked.
+    requireCondition(role !== 'intermediate' || !san)
     let pathLength: number | undefined
     if (role === 'anchor') {
       // The anchor pathLenConstraint is read for the chain-length check. Present values must be canonical DER.

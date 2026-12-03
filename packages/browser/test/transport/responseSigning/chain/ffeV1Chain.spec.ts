@@ -20,12 +20,12 @@ const FILES: Record<string, { sha256: string; cases: number }> = {
   'v1-alg-mixed.json': { sha256: '2058362b4ca58feaf5f9c062865cb28e07f79bb2d4b9bd53c691bd1af09c6e26', cases: 81 },
   'v1-cert-ecdsa.json': { sha256: '4743f85dae294d92c28cc6c9cf0c8fabd18500d1c23995e823c7dfdb9bdf8808', cases: 11 },
   'v1-der.json': { sha256: 'cdcdce665986ba63b8155dc2352d02e6bf51d010e9036f56abd3398697359b73', cases: 97 },
-  'v1-fuzz-regressions.json': { sha256: '7c7c8f296cccb97786c69090837ec3137d71d2389b25bf78fc60c760c92fc4a9', cases: 83 },
+  'v1-fuzz-regressions.json': { sha256: '1e5a111c6f6d35fe0340eef215f1cfddfb92dcdbf54b49dcad0ce56b5380961d', cases: 83 },
   'v1-integers.json': { sha256: 'aadf3c1feaf302197c0cd8ec3334f62b8d351f20993e18f20e66cb2ae22425e6', cases: 58 },
-  'v1-limbo.json': { sha256: '1297d32ee09b6933c6caa31eecff46e7d14e0b18c747f741c418792b3a40d2ba', cases: 297 },
-  'v1-rc-profile.json': { sha256: '83179325712f8ebc526cd5e464e8d001b03dcc1643fe442bd978456de403e1cb', cases: 56 },
+  'v1-limbo.json': { sha256: '84ff884ebad128aa0b3bdf0fbba22321b790ed6628f29c0f5cff9cc302fc4893', cases: 297 },
+  'v1-rc-profile.json': { sha256: '396a9741e8fbd48caf315ef91ac00053f150a7ade07275ad0bb31d4e375b7031', cases: 131 },
   'v1-rules.json': { sha256: '79d58071412822f241fe42d17c3105f0a21463b0e094d184bf5065783941415c', cases: 83 },
-  'v1-validity.json': { sha256: 'bcd3642fc0c226cc126baa988c4111b938d9c965923ce33c821ce28bdd0e8d18', cases: 32 },
+  'v1-validity.json': { sha256: '9c91a13c7efca3ae5a3b6959cf210e99b1ca19f1ed829ecb66dfd9b8c39c1589', cases: 32 },
   'v1-wycheproof-p1363.json': {
     sha256: 'f5cbcee0997aeb504e1b8a23e4f4b13efbc3ebbd0240ff7c3bdbb52898b33ba4',
     cases: 262,
@@ -56,6 +56,7 @@ const CHAIN_RULES = new Set([
   'name-constraints-permitted',
   'leaf-san',
   'leaf-site-host',
+  'intermediate-san',
 ])
 /** Rule 11 codes: the leaf payload signature, after a verified chain. */
 const SIGNATURE_RULES = new Set(['signature-length', 'signature-encoding', 'signature-high-s', 'signature-mismatch'])
@@ -72,7 +73,7 @@ async function run(vector: Case) {
   )
 }
 
-test('the case files match the pinned hashes and counts: 1,060 cases', () => {
+test('the case files match the pinned hashes and counts: 1,135 cases', () => {
   expect(
     readdirSync(CORPUS_DIRECTORY)
       .filter((name) => name.endsWith('.json'))
@@ -83,7 +84,7 @@ test('the case files match the pinned hashes and counts: 1,060 cases', () => {
     expect([name, createHash('sha256').update(raw).digest('hex')]).toEqual([name, sha256])
     expect([name, JSON.parse(raw.toString()).cases.length]).toEqual([name, cases])
   }
-  expect(Object.values(FILES).reduce((total, { cases }) => total + cases, 0)).toBe(1060)
+  expect(Object.values(FILES).reduce((total, { cases }) => total + cases, 0)).toBe(1135)
 })
 
 describe.each(Object.keys(FILES))('%s', (name) => {

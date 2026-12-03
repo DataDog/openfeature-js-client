@@ -268,7 +268,7 @@
       "description": "Fuzz mutation ca_spec:bc_empty,eku(),san(*.datadoghq.com) of fresh CA under root.",
       "expected": {
         "ffe-v1": {
-          "rule_code": "intermediate-eku",
+          "rule_code": "intermediate-san",
           "verdict": "reject"
         },
         "libdd-rc": {
@@ -686,7 +686,7 @@
       "description": "Fuzz mutation cert_tree:intermediate:bitflip2@[0,7,0,4,0]:resigned of core/valid.",
       "expected": {
         "ffe-v1": {
-          "rule_code": "intermediate-basic-constraints",
+          "rule_code": "intermediate-san",
           "verdict": "reject"
         },
         "libdd-rc": {
@@ -1752,7 +1752,7 @@
       "description": "Fuzz mutation ca_spec:validity(1,253402300799),san_critical of fresh CA under root.",
       "expected": {
         "ffe-v1": {
-          "rule_code": "intermediate-path-length",
+          "rule_code": "intermediate-san",
           "verdict": "reject"
         },
         "libdd-rc": {
@@ -1778,7 +1778,7 @@
       "description": "Fuzz mutation ca_spec:san(config.datadoghq.com\u0000),ku(5a,1),eku(1.3.6.1.5.5.7.3.3+1.3.6.1.5.5.7.3.3) of fresh CA under root.",
       "expected": {
         "ffe-v1": {
-          "rule_code": "intermediate-path-length",
+          "rule_code": "intermediate-san",
           "verdict": "reject"
         },
         "libdd-rc": {
@@ -2090,7 +2090,7 @@
       "description": "Fuzz mutation leaf_spec:san(*.datadoghq.com) of fresh leaf under intermediate_us1.",
       "expected": {
         "ffe-v1": {
-          "rule_code": "leaf-site-host",
+          "rule_code": "leaf-san",
           "verdict": "reject"
         },
         "libdd-rc": {

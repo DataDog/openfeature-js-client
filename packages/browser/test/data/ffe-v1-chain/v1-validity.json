@@ -356,7 +356,7 @@
       "description": "The leaf notBefore is UTCTime 691231235959Z, before the Unix epoch.",
       "expected": {
         "ffe-v1": {
-          "rule_code": "validity-containment",
+          "rule_code": "certificate-encoding",
           "verdict": "reject"
         },
         "libdd-rc": {

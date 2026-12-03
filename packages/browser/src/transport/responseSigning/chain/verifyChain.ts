@@ -42,7 +42,7 @@ export type ChainResult =
   | {
       ok: false
       reason: ChainFailure
-      /** The fixed rule code of the check that failed (the corpus `rejection_reason`, or `chain`). */
+      /** The fixed rule code of the check that failed (the corpus `rule_code`, or `chain`). */
       rule: string
     }
 
@@ -96,15 +96,15 @@ async function checkChain(
   const current = ({ notBefore, notAfter }: ParsedCertificate) =>
     now >= notBefore && now < notAfter && created >= notBefore && expires <= notAfter
   cryptoProvider()
-  requireCondition(leafDer.length <= MAX_CERTIFICATE, 'invalid-certificate', 'certificate-size')
+  requireCondition(leafDer.length <= MAX_CERTIFICATE, 'invalid-proof', 'certificate-size')
   requireCondition(
     intermediateDers.length >= 1 && intermediateDers.length <= MAX_INTERMEDIATES,
-    'invalid-certificate',
+    'invalid-proof',
     'chain-count'
   )
   requireCondition(
     intermediateDers.every((der) => der.length <= MAX_CERTIFICATE),
-    'invalid-certificate',
+    'invalid-proof',
     'certificate-size'
   )
   const leaf = parseCertificate(leafDer, 'leaf')
@@ -129,9 +129,15 @@ async function checkChain(
   let anchorKey: string | undefined
   /** A root links to the chain, but the time or the proof window is outside its validity. */
   let anchorOutsideValidity = false
+  /** A bundled root is larger than 4096 bytes. */
+  let anchorTooLarge = false
   for (const root of roots) {
     try {
-      const candidateDer = decodeBase64(root, MAX_CERTIFICATE)
+      const candidateDer = decodeBase64(root, Number.MAX_SAFE_INTEGER)
+      if (candidateDer.length > MAX_CERTIFICATE) {
+        anchorTooLarge = true
+        continue
+      }
       const candidate = parseCertificate(candidateDer, 'anchor')
       requireCondition(
         (candidate.pathLength === undefined ||
@@ -150,6 +156,7 @@ async function checkChain(
     }
   }
   requireCondition(anchorKey !== undefined || !anchorOutsideValidity, 'expired-proof', 'certificate-time')
+  requireCondition(anchorKey !== undefined || !anchorTooLarge, 'invalid-proof', 'certificate-size')
   requireCondition(anchorKey !== undefined)
   for (const certificate of [leaf, ...intermediates]) {
     requireCondition(current(certificate), 'expired-proof', 'certificate-time')

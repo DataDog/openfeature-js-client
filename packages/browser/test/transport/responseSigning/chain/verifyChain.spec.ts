@@ -196,7 +196,7 @@ describe('limits', () => {
     const intermediates = Array.from({ length: count }, (_, index) => nodes.intermediates[index % 2].der)
     expect(
       await verifyChainWithTrust(nodes.leaf.der, intermediates, { roots: [b64(nodes.root)], host: HOST }, NOW)
-    ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'chain-count' })
+    ).toEqual({ ok: false, reason: 'invalid-proof', rule: 'chain-count' })
   })
   test('three intermediates are accepted', () =>
     accepts({ root: [caBasic(3)], intermediates: [[caBasic(0)], [caBasic(1)], [caBasic(2)]] }))
@@ -208,7 +208,7 @@ describe('limits', () => {
     const intermediates = role === 'leaf' ? nodes.intermediates.map(({ der }) => der) : [large]
     expect(await verifyChainWithTrust(leaf, intermediates, { roots: [b64(nodes.root)], host: HOST }, NOW)).toEqual({
       ok: false,
-      reason: 'invalid-certificate',
+      reason: 'invalid-proof',
       rule: 'certificate-size',
     })
   })
@@ -693,18 +693,31 @@ describe('endpoint table: schemes, credentials and host forms', () => {
 })
 
 describe('CA SAN', () => {
-  // libdd-rc rejects a malformed SAN on a CA certificate too.
-  test('a critical NULL SAN on intermediate[0] is rejected', () =>
-    rejects({ intermediates: [[caBasic(0), rawExtension('2.5.29.17', '0500')], [caBasic(1)]] }))
-  test('a critical NULL SAN on the root is rejected', () =>
-    rejects({ root: [caBasic(2), rawExtension('2.5.29.17', '0500')] }))
+  // An intermediate has no SAN, critical or not (intermediate-san). The SAN of the pinned root is not checked.
+  const dnsSan = (critical: boolean) =>
+    new Extension({
+      extnID: '2.5.29.17',
+      critical,
+      extnValue: new OctetString(Buffer.from(`3014${'8212'}${Buffer.from(HOST).toString('hex')}`, 'hex')),
+    })
+  test.each([false, true])('a well-formed SAN on intermediate[0] (critical %s) is rejected', (critical) =>
+    rejects({ intermediates: [[caBasic(0), dnsSan(critical)], [caBasic(1)]] })
+  )
+  test('a critical NULL SAN on intermediate[1] is rejected', () =>
+    rejects({ intermediates: [[caBasic(0)], [caBasic(1), rawExtension('2.5.29.17', '0500')]] }))
+  test('a critical NULL SAN on the root is not checked', () =>
+    accepts({ root: [caBasic(2), rawExtension('2.5.29.17', '0500')] }))
 })
 
 describe('leaf SAN names', () => {
   const san = (...names: string[]) => {
     const tlv = (tag: number, body: Buffer) =>
       Buffer.concat([
-        Buffer.from([tag, ...(body.length < 128 ? [] : [0x82, body.length >> 8]), body.length & 255]),
+        Buffer.from([
+          tag,
+          ...(body.length < 128 ? [] : body.length < 256 ? [0x81] : [0x82, body.length >> 8]),
+          body.length & 255,
+        ]),
         body,
       ])
     return new Extension({
@@ -713,8 +726,9 @@ describe('leaf SAN names', () => {
       extnValue: new OctetString(tlv(0x30, Buffer.concat(names.map((name) => tlv(0x82, Buffer.from(name)))))),
     })
   }
-  // Each verdict is libdd-rc's (rc_x509_trust::TrustStore::verify) on the same SAN under a name constraint.
+  // RFC 5280 preferred name syntax (PROFILE.md "DNS names"): stricter than webpki, which allows `_`.
   const label60 = 'a'.repeat(60)
+  const label63 = 'a'.repeat(63)
   test.each([
     `.${HOST}`,
     `a..${HOST}`,
@@ -723,11 +737,18 @@ describe('leaf SAN names', () => {
     `x-.${HOST}`,
     `${'a'.repeat(64)}.${HOST}`,
     `${[label60, label60, label60, label60].join('.')}.${HOST}`,
+    `${[label63, label63, label63, 'a'.repeat(43)].join('.')}.${HOST}`,
+    `a_b.${HOST}`,
+    `*.${HOST}`,
+    `a b.${HOST}`,
+    `\u00e9.${HOST}`,
   ])('a SAN entry %s is rejected', (name) => rejects({ leaf: [eku(CODE_SIGNING), san(HOST, name)] }))
-  test.each([`1.${HOST}`, `a_b.${HOST}`, `*.${HOST}`, `${'a'.repeat(63)}.${HOST}`])(
-    'a SAN entry %s is accepted',
-    (name) => accepts({ leaf: [eku(CODE_SIGNING), san(HOST, name)] })
-  )
+  test.each([
+    `1.${HOST}`,
+    `A-B.${HOST}`,
+    `${label63}.${HOST}`,
+    `${[label63, label63, label63, 'a'.repeat(42)].join('.')}.${HOST}`,
+  ])('a SAN entry %s is accepted', (name) => accepts({ leaf: [eku(CODE_SIGNING), san(HOST, name)] }))
   test('a SAN with the host and a second valid name is accepted', () =>
     accepts({ leaf: [eku(CODE_SIGNING), san(HOST, `api.${HOST}`)] }))
 })

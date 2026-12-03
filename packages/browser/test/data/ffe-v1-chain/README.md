@@ -35,9 +35,19 @@ The main rules (PROFILE.md has the full text):
 - Strict DER. Each extension at most once. Policy mappings, policy constraints
   and inhibitAnyPolicy cause a reject. An unknown critical extension causes a
   reject.
+- Every time, in the Validity or elsewhere, has the strict UTCTime or
+  GeneralizedTime form and is not before 1970 (`certificate-encoding`), as in
+  webpki.
+- DNS names, in the leaf SAN and in a permitted subtree: 1 to 253 ASCII bytes,
+  labels of 1 to 63 letters, digits and hyphens, no hyphen first or last
+  (RFC 5280 section 4.2.1.6). So an empty label, a leading or trailing dot, a
+  wildcard, `_`, a space and a non-ASCII byte cause a reject. webpki allows `_`,
+  so the ffe-v1 rule is stricter there.
 - nameConstraints: only on an intermediate, critical, permitted dNSName subtrees
   only (`name-constraints`). Each leaf SAN entry is inside one permitted subtree
   of each name-constrained intermediate (`name-constraints-permitted`).
+- An intermediate has no subjectAltName, critical or not (`intermediate-san`).
+  The SAN of the pinned root is not checked.
 - Leaf: basicConstraints is optional. If present: cA FALSE and no path length,
   critical or not. Critical keyUsage with digitalSignature only. The EKU is
   present and contains codeSigning. Other OIDs, for example the FFE EKU, are
@@ -82,7 +92,10 @@ Each file has `group`, `profile` (`ffe-v1`), `description`, an optional
   64 bytes, `1 <= r, s < n`, low-s only, then ECDSA P-256 SHA-256.
 - `expected.ffe-v1`: `verdict` (`accept` or `reject`) and `rule_code` (the v1
   reason code, `null` for accept). The verdict is normative. A client maps its
-  own error to the rule code.
+  own error to the rule code. The SDK reason of each rule code is in the table of
+  `../../v1/README.md`. `chain-count` and `certificate-size` map to
+  `invalid-proof`, also for a chain-only case; the other chain and certificate
+  codes map to `invalid-certificate`, and `certificate-time` to `expired-proof`.
 - `expected.libdd-rc`: informative. The libdd-rc result for the same chain
   (`mode: chain` uses a placeholder payload signature, so `Signature` means the
   chain is accepted).
@@ -101,8 +114,8 @@ Each file has `group`, `profile` (`ffe-v1`), `description`, an optional
 | `v1-wycheproof-p1363` | 262 | 103 | 159 | Wycheproof ECDSA P-256 SHA-256 P1363 tests (commit `c0cfeee0`) as leaf signatures. |
 | `v1-limbo` | 297 | 0 | 297 | Port of `limbo` and `limbo-chain` (commit `b1242378`) as ordered chains. |
 | `v1-fuzz-regressions` | 83 | 0 | 83 | Port of the certificate mutations in `fuzz-regressions` as ordered chains. |
-| `v1-rc-profile` | 56 | 19 | 37 | The RC certificate profile on an RC-shaped chain (root R1, S1, name-constrained A1, leaf): chain depth, nameConstraints, the leaf SAN and the site host, the leaf basicConstraints and EKU, and the issuer EKU. |
-| **Total** | **1060** | | | |
+| `v1-rc-profile` | 131 | 28 | 103 | The RC certificate profile on an RC-shaped chain (root R1, S1, name-constrained A1, leaf): chain depth, nameConstraints, the leaf SAN and the site host, the DNS name syntax in the SAN and in the permitted subtrees, a SAN on a CA, the leaf basicConstraints and EKU, the issuer EKU, strict DER and time forms for each certificate, a time in an extension, and the 4096-byte limit for A1 and the root. |
+| **Total** | **1135** | | | |
 
 Notes:
 - The edge ports use a v1 base chain: the core root as the pinned root, a v1

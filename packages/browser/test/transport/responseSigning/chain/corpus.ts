@@ -1,6 +1,6 @@
 /**
  * The ffe-v1 chain-only cases in `test/data/ffe-v1-chain/`: `response-signing/rc-detached/ffe-v1/` of
- * DataDog/ffe-system-test-data#95 at 60f8276e3501fc05b616291ba5a477ca9c5ff50f, copied byte for byte.
+ * DataDog/ffe-system-test-data#95 at 82c96bbd079e601c8019657ccb2aa2864770d58c, copied byte for byte.
  * Update the files and the hashes in `ffeV1Chain.spec.ts` together, after a review of the changes.
  */
 import { webcrypto } from 'node:crypto'

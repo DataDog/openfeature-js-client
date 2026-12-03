@@ -34,7 +34,7 @@
       "description": "Tests CVE-2025-61727.\n\nProduces the following chain:\n\n```\nroot -> ICA (NC: forbid: bar.example.com) -> EE (SAN: *.example.com)\n```\n\nThis chain exercises an ambiguity between RFC 5280 and RFC 9525:\nRFC 5280 says that name constraints apply to subjects and SANs,\nwhile RFC 9525 defines wildcard semantics and matching of peer names\nagainst wildcards. Together, neither spec defines how name constraints",
       "expected": {
         "ffe-v1": {
-          "rule_code": "leaf-key-usage",
+          "rule_code": "leaf-san",
           "verdict": "reject"
         },
         "libdd-rc": {
@@ -63,7 +63,7 @@
       "description": "Like CVE-2025-61727, but with a single permitted subtree of `foo.example.com`:\n\n```\nroot -> ICA (NC: permit: foo.example.com) -> EE (SAN: *.example.com)\n```\n\nIn practice, like above, validators should behave defensively and reject chains where a subject\nname *might* match a peer name that would violate the name constraint.",
       "expected": {
         "ffe-v1": {
-          "rule_code": "leaf-key-usage",
+          "rule_code": "leaf-san",
           "verdict": "reject"
         },
         "libdd-rc": {
@@ -680,7 +680,7 @@
       "description": "Produces the following chain:\n\n```\nroot -> ICA (forbid: bar.example.com) -> EE (SAN: *.example.com)\n```\n\nThis chain should forbid `bar.example.com`.",
       "expected": {
         "ffe-v1": {
-          "rule_code": "leaf-key-usage",
+          "rule_code": "leaf-san",
           "verdict": "reject"
         },
         "libdd-rc": {
@@ -855,7 +855,7 @@
       "description": "Produces the following **invalid** chain:\n\n```\nroot -> ICA (NC: example.com) -> EE (SAN: .example.com)\n```\n\nThe ICA contains a NC that allows `example.com` and all subdomains,\nbut the EE's SAN contains a malformed DNS name (`.example.com`). This should\nfail per RFC 5280, since all names MUST be located within the\npermitted namespace.",
       "expected": {
         "ffe-v1": {
-          "rule_code": "leaf-key-usage",
+          "rule_code": "leaf-san",
           "verdict": "reject"
         },
         "libdd-rc": {
@@ -1640,7 +1640,7 @@
       "description": "Produces the following **valid** graph:\n\n```\nroot -> ICA (permit: foo.com) -> EE (SAN: *.foo.com)\n```\n\nCABF does not specify how Name Constraints and SAN patterns compose\n(the latter is not specified at all), but their compatibility is a logical\nconclusion of the following rules:\n\n1. A DNS Name Constraint matches `name` as well as zero or more sublabels\n2. A DNS SAN pattern of `*.name` matches exa",
       "expected": {
         "ffe-v1": {
-          "rule_code": "leaf-key-usage",
+          "rule_code": "leaf-san",
           "verdict": "reject"
         },
         "libdd-rc": {
