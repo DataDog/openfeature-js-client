@@ -59,6 +59,18 @@ const CHAIN_RULES = new Set([
   'intermediate-san',
 ])
 
+/** The SDK reason of each rule code (v1/README.md "Rejection reasons"). Every other rule code is a chain rule. */
+const SDK_REASONS: Record<string, string> = {
+  'certificate-size': 'invalid-proof',
+  'chain-count': 'invalid-proof',
+  'certificate-time': 'expired-proof',
+  'signature-length': 'invalid-proof',
+  'signature-encoding': 'invalid-proof',
+  'signature-high-s': 'invalid-proof',
+  'signature-mismatch': 'invalid-signature',
+}
+const sdkReason = (rule: string) => SDK_REASONS[rule] ?? (CHAIN_RULES.has(rule) ? 'invalid-certificate' : undefined)
+
 interface Case {
   name: string
   leaf_b64: string
@@ -76,7 +88,7 @@ useNodeWebCrypto()
 
 const bytes = (base64: string) => new Uint8Array(Buffer.from(base64, 'base64'))
 
-async function run(vector: Case): Promise<{ verdict: 'accept' | 'reject'; rule: string | null }> {
+async function run(vector: Case): Promise<{ verdict: 'accept' | 'reject'; rule: string | null; reason?: string }> {
   try {
     const { leafDer, intermediateDers } = proofCertificates(vector.leaf_b64, vector.intermediates_b64.join(','))
     let chain: Awaited<ReturnType<typeof verifyChain>>
@@ -108,7 +120,7 @@ async function run(vector: Case): Promise<{ verdict: 'accept' | 'reject'; rule: 
     return { verdict: 'accept', rule: null }
   } catch (error) {
     if (!(error instanceof ResponseVerificationError)) throw error
-    return { verdict: 'reject', rule: error.rule ?? error.reason }
+    return { verdict: 'reject', rule: error.rule ?? error.reason, reason: error.reason }
   }
 }
 
@@ -131,6 +143,7 @@ describe.each(Object.keys(FILES))('%s', (name) => {
     const expected = vector.expected['ffe-v1']
     const actual = await run(vector)
     expect(actual.verdict).toBe(expected.verdict)
+    if (actual.verdict === 'reject') expect(actual.reason).toBe(sdkReason(expected.rule_code!))
     if (actual.verdict === 'reject' && !(actual.rule === 'chain' && CHAIN_RULES.has(expected.rule_code!)))
       expect(actual.rule).toBe(expected.rule_code)
   })

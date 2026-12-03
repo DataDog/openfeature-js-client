@@ -180,25 +180,37 @@ function parseDer<T>(bytes: Uint8Array, schema: new () => T): T {
   return value
 }
 
-/** Convert strictly minimal, positive P-256 DER integers to WebCrypto's fixed-width signature. */
+/**
+ * Convert strictly minimal, positive P-256 DER integers to WebCrypto's fixed-width signature. A certificate signature
+ * only, so a bad encoding is `invalid-certificate` (rule 8 `chain-link`).
+ */
 export function ecdsaSignature(der: Uint8Array): Uint8Array {
-  requireCondition(der.length >= 8 && der.length <= 72 && der[0] === 48 && der[1] === der.length - 2)
+  requireCondition(
+    der.length >= 8 && der.length <= 72 && der[0] === 48 && der[1] === der.length - 2,
+    'invalid-certificate'
+  )
   const result = new Uint8Array(64)
   let offset = 2
   for (let part = 0; part < 2; part++) {
-    requireCondition(der[offset++] === 2)
+    requireCondition(der[offset++] === 2, 'invalid-certificate')
     let length = der[offset++]
-    requireCondition(length >= 1 && length <= 33 && offset + length <= der.length && !(der[offset] & 128))
+    requireCondition(
+      length >= 1 && length <= 33 && offset + length <= der.length && !(der[offset] & 128),
+      'invalid-certificate'
+    )
     if (der[offset] === 0) {
-      requireCondition(length > 1 && !!(der[offset + 1] & 128))
+      requireCondition(length > 1 && !!(der[offset + 1] & 128), 'invalid-certificate')
       offset++
       length--
     }
-    requireCondition(length <= 32 && der.slice(offset, offset + length).some((value) => value !== 0))
+    requireCondition(
+      length <= 32 && der.slice(offset, offset + length).some((value) => value !== 0),
+      'invalid-certificate'
+    )
     result.set(der.slice(offset, offset + length), part * 32 + 32 - length)
     offset += length
   }
-  requireCondition(offset === der.length)
+  requireCondition(offset === der.length, 'invalid-certificate')
   return result
 }
 
