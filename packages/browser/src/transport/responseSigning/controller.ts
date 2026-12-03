@@ -16,7 +16,7 @@ import {
   type VerificationFailure,
   type VerifiedResponse,
 } from './protocol'
-import { bundledRootsForEndpoint, isSigningSite, SIGNING_SITE } from './trustRoots'
+import { bundledRootsForEndpoint, endpointHost, isSigningSite, SIGNING_SITE } from './trustRoots'
 
 type Exchange = typeof import('./exchange')
 
@@ -82,8 +82,12 @@ export function createResponseSigningController(
     throw new Error('Invalid response signing mode')
   }
   if (mode === 'off') return undefined
-  // Staging gate: there is no production root or EKU yet. Observe is a no-op; required fails closed.
-  const unsupportedSite = !isSigningSite(scope.site)
+  // Staging gate: there is no production root or EKU yet. Observe is a no-op; required fails closed. A custom or proxy
+  // endpoint has no entry in the endpoint table, so it is unsupported too.
+  const signingSite = isSigningSite(scope.site)
+  const endpoint = signingSite || mode === 'required' ? buildConfigurationUrl(scope, 'precomputed') : undefined
+  const host = signingSite ? endpointHost(endpoint!) : undefined
+  const unsupportedSite = !host
   if (unsupportedSite) {
     debug.event('signing.unavailable', () => ({
       mode,
@@ -96,10 +100,9 @@ export function createResponseSigningController(
     }
     display.error(UNSUPPORTED_SITE_MESSAGE)
   }
-  const endpoint = buildConfigurationUrl(scope, 'precomputed')
   // Trust options are not read off staging: every request fails before trust is needed.
   const automaticRoots = unsupportedSite || options?.trustedRootCertificates === undefined
-  const roots = unsupportedSite ? [] : [...(options?.trustedRootCertificates ?? bundledRootsForEndpoint(endpoint))]
+  const roots = unsupportedSite ? [] : [...(options?.trustedRootCertificates ?? bundledRootsForEndpoint(endpoint!))]
   if (roots.length > 4 || roots.some((root) => typeof root !== 'string' || root.length > 5464)) {
     debug.event('init.failed', () => ({
       field: 'experimentalResponseSigning.trustedRootCertificates',
@@ -251,7 +254,7 @@ export function createResponseSigningController(
       try {
         // Thrown before the request is sent, so no assignment request leaves the client.
         if (unsupportedSite) throw new ResponseVerificationError('unsupported-site', UNSUPPORTED_SITE_MESSAGE)
-        if (automaticRoots && new URL(url).origin !== endpoint.origin)
+        if (automaticRoots && new URL(url).origin !== endpoint!.origin)
           throw new ResponseVerificationError('unsupported-request')
       } catch (error) {
         return failure(error, logger, 'request_preparation')
@@ -297,7 +300,7 @@ export function createResponseSigningController(
       }
       if (!request) return { json: parsePrecomputedConfigurationJson(await response.text()) }
       // A request is signed only after the chunk loaded, so this does not fail.
-      return (await loadExchange()).readSignedResponse(response, request, { mode, roots, failure }, logger)
+      return (await loadExchange()).readSignedResponse(response, request, { mode, roots, host: host!, failure }, logger)
     },
     admit(
       config: FlagsConfiguration,

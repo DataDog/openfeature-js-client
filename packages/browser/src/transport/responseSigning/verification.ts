@@ -30,6 +30,7 @@ const MAX_LEAF_LIFETIME_SECONDS = 259_500
  */
 const FFE_ASSIGNMENT_SIGNING_EKU = '1.3.6.1.4.1.99999.1.1'
 const ANY_EXTENDED_KEY_USAGE = '2.5.29.37.0'
+const CODE_SIGNING = '1.3.6.1.5.5.7.3.3'
 const ECDSA_SHA256 = '1.2.840.10045.4.3.2'
 const P256_PARAMETERS = new Uint8Array([6, 8, 42, 134, 72, 206, 61, 3, 1, 7])
 function equal(a: ArrayBuffer | Uint8Array, b: ArrayBuffer | Uint8Array): boolean {
@@ -43,6 +44,45 @@ export function decodeBase64(value: string, maxBytes: number): Uint8Array {
   const raw = atob(value)
   requireCondition(raw.length <= maxBytes && btoa(raw) === value)
   return Uint8Array.from(raw, (char) => char.charCodeAt(0))
+}
+/** The [start, end) content bounds of the DER value at `offset`. checkDer has validated the encoding. */
+function content(der: Uint8Array, offset: number): [number, number] {
+  let length = der[offset + 1]
+  let start = offset + 2
+  if (length & 128) {
+    const count = length & 127
+    length = 0
+    for (let i = 0; i < count; i++) length = length * 256 + der[start++]
+  }
+  return [start, start + length]
+}
+/**
+ * The [2]-tagged dNSName strings of the SEQUENCE in `der`, lowercase. With `subtrees`, each item is a GeneralSubtree
+ * with a base only, inside the [0] permitted subtrees of nameConstraints (critical, permitted only).
+ */
+function dnsNames(der: Uint8Array, subtrees: boolean): string[] {
+  let [offset, end] = content(der, 0)
+  requireCondition(der[0] === 48 && end === der.length)
+  if (subtrees) {
+    requireCondition(der[offset] === 160 && content(der, offset)[1] === end)
+    offset = content(der, offset)[0]
+  }
+  const names: string[] = []
+  while (offset < end) {
+    let [start, next] = content(der, offset)
+    if (subtrees) {
+      requireCondition(der[offset] === 48 && content(der, start)[1] === next)
+      offset = start
+      start = content(der, offset)[0]
+    }
+    requireCondition(der[offset] === 130)
+    const name = String.fromCharCode(...der.slice(start, next)).toLowerCase()
+    requireCondition(subtrees ? /^[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(name) : /^[!-~]+$/.test(name))
+    names.push(name)
+    offset = next
+  }
+  requireCondition(names.length > 0)
+  return names
 }
 /** Bounded DER validation before the standard X.509 schema parser. Reject BER and nonminimal primitives. */
 function checkDer(bytes: Uint8Array): void {
@@ -207,6 +247,10 @@ export interface ParsedCertificate {
   aki?: Uint8Array
   /** Decoded basicConstraints pathLenConstraint, when present. */
   pathLength?: number
+  /** Leaf only: the lowercase SAN dNSNames. */
+  names?: string[]
+  /** Intermediate only: the lowercase permitted dNSName subtrees of nameConstraints. */
+  permitted?: string[]
 }
 /**
  * `index` is the intermediate position: 0 issued the leaf. It is ignored for other roles.
@@ -272,20 +316,26 @@ export function parseCertificate(
     for (const extension of tbs.extensions || []) {
       checkDer(new Uint8Array(extension.extnValue.buffer))
       requireCondition(!extensions.has(extension.extnID), 'invalid-certificate')
-      requireCondition(
-        !['2.5.29.30', '2.5.29.33', '2.5.29.36', '2.5.29.54'].includes(extension.extnID),
-        'invalid-certificate'
-      )
+      requireCondition(!['2.5.29.33', '2.5.29.36', '2.5.29.54'].includes(extension.extnID), 'invalid-certificate')
       requireCondition(
         !extension.critical ||
-          ['2.5.29.19', '2.5.29.15', '2.5.29.37', '2.5.29.14', '2.5.29.35'].includes(extension.extnID),
+          ['2.5.29.19', '2.5.29.15', '2.5.29.37', '2.5.29.14', '2.5.29.35', '2.5.29.17', '2.5.29.30'].includes(
+            extension.extnID
+          ),
         'invalid-certificate'
       )
       extensions.set(extension.extnID, extension)
     }
     const basic = extensions.get('2.5.29.19'),
       usage = extensions.get('2.5.29.15'),
-      eku = extensions.get('2.5.29.37')
+      eku = extensions.get('2.5.29.37'),
+      constraints = extensions.get('2.5.29.30'),
+      san = extensions.get('2.5.29.17')
+    // RC profile: nameConstraints only on an intermediate, critical (RFC 5280 section 4.2.1.10). The leaf has a SAN.
+    requireCondition(!constraints || (role === 'intermediate' && constraints.critical), 'invalid-certificate')
+    const permitted = constraints && dnsNames(new Uint8Array(constraints.extnValue.buffer), true)
+    requireCondition(role !== 'leaf' || san, 'invalid-certificate')
+    const names = role === 'leaf' ? dnsNames(new Uint8Array(san!.extnValue.buffer), false) : undefined
     let pathLength: number | undefined
     if (role === 'anchor') {
       // The anchor pathLenConstraint is read for the chain-length check. Present values must be canonical DER.
@@ -297,17 +347,17 @@ export function parseCertificate(
       }
     }
     if (role !== 'anchor') {
-      requireCondition(basic?.critical && usage?.critical, 'invalid-certificate')
-      const basicDer = new Uint8Array(basic.extnValue.buffer)
-      // A leaf basicConstraints is exactly the empty SEQUENCE (30 00): cA FALSE is the omitted default.
+      requireCondition(usage?.critical && (role === 'leaf' || basic?.critical), 'invalid-certificate')
+      // An optional leaf basicConstraints is exactly the empty SEQUENCE (30 00): cA FALSE is the omitted default.
+      const basicDer = new Uint8Array(basic ? basic.extnValue.buffer : [48, 0])
       requireCondition(role !== 'leaf' || equal(basicDer, new Uint8Array([48, 0])), 'invalid-certificate')
-      const constraints = parseBasicConstraints(basicDer)
-      pathLength = constraints.pathLength
+      const decoded = parseBasicConstraints(basicDer)
+      pathLength = decoded.pathLength
       // Decode pathLenConstraint; never compare fixed bytes. Intermediate i has i CAs below it, so pathLen >= i.
       requireCondition(
         role === 'leaf'
-          ? !constraints.cA && pathLength === undefined
-          : constraints.cA && pathLength !== undefined && Number.isSafeInteger(pathLength) && pathLength >= index,
+          ? !decoded.cA && pathLength === undefined
+          : decoded.cA && pathLength !== undefined && Number.isSafeInteger(pathLength) && pathLength >= index,
         'invalid-certificate'
       )
       const keyUsageDer = new Uint8Array(usage.extnValue.buffer)
@@ -323,19 +373,15 @@ export function parseCertificate(
     if (eku) {
       const purposes = parseDer(new Uint8Array(eku.extnValue.buffer), ExtendedKeyUsage)
       requireCondition(purposes.length > 0, 'invalid-certificate')
-      if (role === 'leaf') {
-        // The product OID is required; other OIDs are allowed; anyExtendedKeyUsage is forbidden.
-        requireCondition(
-          purposes.includes(FFE_ASSIGNMENT_SIGNING_EKU) && !purposes.includes(ANY_EXTENDED_KEY_USAGE),
-          'invalid-certificate'
-        )
-      } else {
-        // Intermediates and the pinned root: an EKU, if present, must allow FFE assignment signing.
-        requireCondition(
-          purposes.includes(FFE_ASSIGNMENT_SIGNING_EKU) || purposes.includes(ANY_EXTENDED_KEY_USAGE),
-          'invalid-certificate'
-        )
-      }
+      // The leaf EKU holds only codeSigning or the FFE OID. An issuer EKU allows one of them or anyExtendedKeyUsage.
+      requireCondition(
+        role === 'leaf'
+          ? purposes.every((purpose) => purpose === CODE_SIGNING || purpose === FFE_ASSIGNMENT_SIGNING_EKU)
+          : purposes.some((purpose) =>
+              [CODE_SIGNING, FFE_ASSIGNMENT_SIGNING_EKU, ANY_EXTENDED_KEY_USAGE].includes(purpose)
+            ),
+        'invalid-certificate'
+      )
     }
     const skiExtension = extensions.get('2.5.29.14'),
       akiExtension = extensions.get('2.5.29.35')
@@ -353,7 +399,7 @@ export function parseCertificate(
       aki = identifier.keyIdentifier ? new Uint8Array(identifier.keyIdentifier.buffer) : undefined
       requireCondition(aki !== undefined && aki.length > 0, 'invalid-certificate')
     }
-    return { certificate, notBefore, notAfter, ski, aki, pathLength }
+    return { certificate, notBefore, notAfter, ski, aki, pathLength, names, permitted }
   } catch {
     throw new ResponseVerificationError('invalid-certificate')
   }
@@ -422,6 +468,8 @@ export async function verifyChain(
   leafDer: Uint8Array,
   intermediateDers: readonly Uint8Array[],
   trustedRoots: readonly string[],
+  /** The expected leaf SAN host: `ff-cdn.` + the configured site, from the endpoint table. */
+  host: string,
   issuedAt: number,
   expiresAt: number,
   floorNow: number,
@@ -434,6 +482,14 @@ export async function verifyChain(
   // As the edge and the issuance policy: a leaf lives at most 120 h, plus 5 min of backdating. Leaf only.
   requireCondition(leaf.notAfter - leaf.notBefore <= MAX_LEAF_LIFETIME_SECONDS, 'invalid-certificate')
   const intermediates = intermediateDers.map((der, index) => parseCertificate(der, 'intermediate', index))
+  // Each SAN name is inside one permitted subtree of each name-constrained intermediate, and one name is the host.
+  requireCondition(
+    intermediates.every(
+      ({ permitted }) =>
+        !permitted || leaf.names!.every((name) => permitted.some((tree) => name === tree || name.endsWith('.' + tree)))
+    ) && leaf.names!.includes(host),
+    'invalid-certificate'
+  )
   // Path: leaf -> intermediate[0] -> ... -> intermediate[n-1] -> pinned root. Every link is checked.
   await verifyChild(leaf, intermediates[0])
   for (let index = 0; index + 1 < intermediates.length; index++) {

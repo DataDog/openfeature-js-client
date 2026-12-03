@@ -173,7 +173,7 @@ iOS, Android and the browser use the same reason codes:
 | ---------------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
 | `unsupported-request`  | The SDK cannot sign this request shape                                         | Use the default flags endpoint and request options                                                 |
 | `unavailable-crypto`   | The platform crypto API is not available                                       | Use a secure (HTTPS) context                                                                       |
-| `missing-anchor`       | No trusted root is configured for this site                                    | Use the default staging endpoint without flaggingProxy, and leave trustedRootCertificates unset    |
+| `missing-anchor`       | No trusted root is configured for this site                                    | Leave trustedRootCertificates unset, or set at least one root                                      |
 | `missing-proof`        | The response has no signature headers                                          | A proxy, CDN or custom endpoint removed the signature headers, or the organization is not enrolled |
 | `invalid-proof`        | The signature headers are present but not valid                                | A proxy or CDN changed the response headers                                                        |
 | `response-too-large`   | The body is larger than the signed size limit                                  | Contact Datadog support                                                                            |
@@ -199,18 +199,21 @@ On the staging site, observe mode logs one warning for each reason code, in the 
 There is no separate verification callback.
 
 On the staging site, the resolved assignment endpoint selects the bundled
-**public staging root** automatically. Signing still defaults to off.
-The current catalog recognizes exactly `https://preview.ff-cdn.datad0g.com`.
+**public staging root** and the expected leaf host automatically. Signing still defaults to off.
+The endpoint table has one entry: `https://preview.ff-cdn.datad0g.com`, with the staging root and the host
+`ff-cdn.datad0g.com` (`ff-cdn.` + site). The leaf SAN must name that host, not the request host.
 A `flaggingProxy` override takes precedence over `site` for requests and trust, but
 not for the staging gate: a production `site` behind a proxy follows the off-staging rules above.
-Unknown origins, HTTP, nonstandard ports and URLs containing credentials receive
-no bundled root. `trustedRootCertificates` explicitly replaces the catalog roots
-(including when empty), for custom proxies and tests. Additional Datadog aliases
-and production site roots must be provisioned before they enter the catalog.
+A custom or proxy endpoint has no entry, also with `trustedRootCertificates`: observe mode logs one
+`unsupported-site` warning and sends ordinary requests, and required mode fails closed with `unsupported-site`.
+Unknown origins, HTTP, nonstandard ports and URLs containing credentials have no entry.
+`trustedRootCertificates` replaces the bundled roots of the entry (including when empty), for tests. Additional
+Datadog aliases and production site roots must be provisioned before they enter the table.
 
 A response carries its leaf and one to three intermediate certificates. The SDK pins only the root, so a rotation of
-the leaf or an intermediate under the same root needs no SDK update. The chain rules (EKU, validity, path length,
-leaf lifetime) and the covered request and response values are in `PROFILE.md`. The staging EKU is the placeholder
+the leaf or an intermediate under the same root needs no SDK update. The chain rules (the RC certificate profile:
+nameConstraints, the leaf SAN and host, EKU, validity, path length, leaf lifetime) and the covered request and
+response values are in `PROFILE.md`. The staging EKU is the placeholder
 `1.3.6.1.4.1.99999.1.1`. Signed requests require HTTPS and reject redirects. A custom fetch implementation
 must preserve the generated URL, body and headers and the exact returned bytes.
 Proxies must support the signing request headers and expose the proof headers in CORS (see below).

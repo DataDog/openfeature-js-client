@@ -405,6 +405,7 @@ export async function verifyResponse(
   request: SigningRequest,
   response: SigningResponse,
   trustedRoots: readonly string[],
+  host: string,
   now = Date.now() / 1000,
   storedMinimumNotBefore: (anchorKey: string) => number = () => 0,
   floors: ClockFloors = NO_CLOCK_FLOORS
@@ -495,6 +496,7 @@ export async function verifyResponse(
       leafDer,
       intermediateDers,
       trustedRoots,
+      host,
       created,
       expires,
       floorNow,

@@ -27,6 +27,8 @@ export { signedRequest } from './rfc9421'
 export interface ExchangeOptions {
   mode: 'observe' | 'required'
   roots: readonly string[]
+  /** The expected leaf SAN host of the endpoint. */
+  host: string
   /** Logs the failure. Throws in required mode and returns in observe mode. */
   failure(error: unknown, logger: DebugLogger, stage?: string): undefined
 }
@@ -67,7 +69,7 @@ function recordMinimumNotBefore(proof: VerifiedResponse, mode: string, logger: D
 export async function readSignedResponse(
   response: Response,
   request: SigningRequest,
-  { mode, roots, failure }: ExchangeOptions,
+  { mode, roots, host, failure }: ExchangeOptions,
   logger: DebugLogger
 ): Promise<{ json: unknown; proof?: VerifiedResponse }> {
   // Response bodies are application bytes: fetch has already decompressed HTTP content-encoding.
@@ -104,6 +106,7 @@ export async function readSignedResponse(
       request,
       { status: response.status, headers: response.headers, body: bytes },
       roots,
+      host,
       now,
       storedMinimumNotBefore,
       { build: buildFloor, highWaterMark: storedHighWaterMark }

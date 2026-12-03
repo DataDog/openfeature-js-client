@@ -102,6 +102,7 @@ describe('chain fixture table (test-CA-issued credentials)', () => {
       request,
       response,
       roots.map((root) => pinned[root]),
+      'ff-cdn.datad0g.com',
       FIXTURE_NOW
     )
     if (accept) await expect(result).resolves.toMatchObject({ expiresAt: response.expiresAt, verifiedAt: FIXTURE_NOW })
@@ -114,7 +115,9 @@ describe('wire format', () => {
     const request = signingRequest()
     const response = signedResponse(request, loadCredential('two-intermediates'))
     response.headers.set('x-datadog-feature-flags-signing-chain', '')
-    await expect(verifyResponse(request, response, [ROOT_A], FIXTURE_NOW)).rejects.toThrow('missing-proof')
+    await expect(verifyResponse(request, response, [ROOT_A], 'ff-cdn.datad0g.com', FIXTURE_NOW)).rejects.toThrow(
+      'missing-proof'
+    )
   })
 })
 
@@ -216,7 +219,7 @@ describe('certificate profile (synthetic re-signed chains)', () => {
       leafBase64: b64(nodes.leaf),
       intermediatesBase64: nodes.intermediates.map(b64),
     })
-    return verifyResponse(request, response, [b64(nodes.root)], FIXTURE_NOW)
+    return verifyResponse(request, response, [b64(nodes.root)], 'ff-cdn.datad0g.com', FIXTURE_NOW)
   }
   const accepts = (shape: Shape) => expect(verify(shape)).resolves.toHaveProperty('expiresAt')
   const rejects = (shape: Shape) => expect(verify(shape)).rejects.toThrow('invalid-certificate')
@@ -342,9 +345,9 @@ describe('bundled trust anchor', () => {
   test('a test-CA chain does not verify against the staging root', async () => {
     const request = signingRequest()
     const response = signedResponse(request, loadCredential('two-intermediates'))
-    await expect(verifyResponse(request, response, [stagingRoot.certificateDerBase64], FIXTURE_NOW)).rejects.toThrow(
-      'invalid-certificate'
-    )
+    await expect(
+      verifyResponse(request, response, [stagingRoot.certificateDerBase64], 'ff-cdn.datad0g.com', FIXTURE_NOW)
+    ).rejects.toThrow('invalid-certificate')
   })
 })
 
@@ -625,10 +628,18 @@ describe('clock floor: build floor and high-water mark', () => {
     await expect(read(controller(), FIXTURE_NOW)).rejects.toThrow('(expired-proof)')
     const request = signingRequest()
     await expect(
-      verifyResponse(request, signedResponse(request, credential), [ROOT_A], FIXTURE_NOW, undefined, {
-        build: BUILD_FLOOR,
-        highWaterMark: () => 0,
-      })
+      verifyResponse(
+        request,
+        signedResponse(request, credential),
+        [ROOT_A],
+        'ff-cdn.datad0g.com',
+        FIXTURE_NOW,
+        undefined,
+        {
+          build: BUILD_FLOOR,
+          highWaterMark: () => 0,
+        }
+      )
     ).rejects.toThrow('(expired-proof)')
   })
   test('after a response verifies at T, a proof valid at T - 1 h is rejected', async () => {
@@ -828,7 +839,7 @@ describe('ffe-v1 algorithm rules', () => {
       const request = signingRequest()
       const signer = { privateKey: leaf.privateKey, leafBase64, intermediatesBase64 }
       await expect(
-        verifyResponse(request, signedResponse(request, signer), [b64(root)], FIXTURE_NOW)
+        verifyResponse(request, signedResponse(request, signer), [b64(root)], 'ff-cdn.datad0g.com', FIXTURE_NOW)
       ).rejects.toMatchObject({
         name: 'ResponseVerificationError',
         reason: 'invalid-certificate',
@@ -846,7 +857,7 @@ describe('ffe-v1 algorithm rules', () => {
       intermediatesBase64: [b64(lower), b64(upper)],
     }
     await expect(
-      verifyResponse(request, signedResponse(request, signer), [b64(root)], FIXTURE_NOW)
+      verifyResponse(request, signedResponse(request, signer), [b64(root)], 'ff-cdn.datad0g.com', FIXTURE_NOW)
     ).rejects.toMatchObject({
       reason: 'invalid-certificate',
       rule: 'chain',

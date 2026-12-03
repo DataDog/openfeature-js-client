@@ -74,11 +74,11 @@ test.each([
 })
 
 test.each([
-  ['an empty trustedRootCertificates', { trustedRootCertificates: [] }, {}],
-  ['a cross-origin flaggingProxy', {}, { flaggingProxy: 'https://flags-proxy.example' }],
+  ['an empty trustedRootCertificates', { trustedRootCertificates: [] }, {}, 'missing-anchor'],
+  ['a cross-origin flaggingProxy', {}, { flaggingProxy: 'https://flags-proxy.example' }, 'unsupported-site'],
 ] as const)(
   'observe mode with %s sends ordinary requests and does not load the verifier chunk',
-  async (_, signing, scope) => {
+  async (_, signing, scope, reason) => {
     const { controller, loads } = isolatedController()
     const core: typeof import('@datadog/browser-core') = require('@datadog/browser-core')
     const warn = jest.spyOn(core.display, 'warn').mockImplementation(() => undefined)
@@ -89,7 +89,7 @@ test.each([
     expect(loads()).toBe(0)
     expect(warn).toHaveBeenCalledTimes(1)
     expect(warn.mock.calls[0][0]).toMatch(
-      /^Flag response signing failed \(missing-anchor\): .* Flags are not verified\.$/
+      new RegExp(`^Flag response signing failed \\(${reason}\\): .* Flags are not verified`)
     )
   }
 )

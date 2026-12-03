@@ -15,12 +15,13 @@ import { verifyResponse } from '../../../src/transport/responseSigning/rfc9421'
 
 const directory = join(__dirname, '../../ffe-response-signing-data/response-signing/v1')
 /** Update with the submodule commit, after a review of the corpus changes. */
-const MANIFEST_SHA256 = 'e852531c41a3c2f9420a81e03cd2646cd6c46fb29f392afc4d7adf0ec87ff2a4'
+const MANIFEST_SHA256 = '92c81191b1896943a4741b4334c59b351dd8dbef8869fa30ff078ff48de60b56'
 
 interface Case {
   id: string
   group: string
   now?: number
+  site: string
   anchor_der_base64?: string
   request: { method: string; url: string; headers: Array<[string, string]>; body_base64: string }
   response: { status: number; headers: Array<[string, string]>; body_base64: string }
@@ -96,6 +97,7 @@ describe.each(corpus.cases.map((value) => [value.id, value] as const))('%s', (_,
         request,
         response,
         [vector.anchor_der_base64 ?? corpus.anchor_der_base64],
+        `ff-cdn.${vector.site}`,
         vector.now ?? corpus.now
       )
       if (vector.expected_accept) {

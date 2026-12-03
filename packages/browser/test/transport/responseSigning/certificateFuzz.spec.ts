@@ -128,7 +128,7 @@ test(
         continue
       }
       try {
-        await verifyResponse(request, response, [ROOT_A], FIXTURE_NOW)
+        await verifyResponse(request, response, [ROOT_A], 'ff-cdn.datad0g.com', FIXTURE_NOW)
       } catch (error) {
         if (!(error instanceof ResponseVerificationError)) throw error
       }

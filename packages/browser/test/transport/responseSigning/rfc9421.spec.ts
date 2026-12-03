@@ -50,7 +50,7 @@ const replace = (name: string, value: string | null) => (lines: Lines) => {
 const add = (name: string, value: string) => (lines: Lines) => [...lines, [name, value] as [string, string]]
 
 function verify(request: SigningRequest, response: SigningResponse, now = FIXTURE_NOW, floor = () => 0) {
-  return verifyResponse(request, response, roots, now, floor)
+  return verifyResponse(request, response, roots, 'ff-cdn.datad0g.com', now, floor)
 }
 function signed(options: SignOptions = {}, requestOptions: RequestOptions = {}) {
   const request = signingRequest(requestOptions)
@@ -505,7 +505,7 @@ describe('steps 8 and 9: time, chain and client state (rules 8, 9 and 10)', () =
     const { request, response } = signed()
     const floors = { build: 0, highWaterMark: () => FIXTURE_NOW + 400 }
     await expectRule(
-      verifyResponse(request, response, roots, FIXTURE_NOW, () => 0, floors),
+      verifyResponse(request, response, roots, 'ff-cdn.datad0g.com', FIXTURE_NOW, () => 0, floors),
       'response-time',
       'expired-proof'
     )

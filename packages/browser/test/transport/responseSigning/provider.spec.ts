@@ -178,16 +178,6 @@ test('off preserves ordinary headers/redirect behavior and performs no crypto', 
   expect(digest).not.toHaveBeenCalled()
   expect(evaluation(subject)).toBe(true)
 })
-test('required needs a local anchor for a destination without a bundled root, before any network operation', () => {
-  global.fetch = jest.fn()
-  expect(() =>
-    provider('required', {
-      flaggingProxy: 'https://proxy.test/assign',
-      experimentalResponseSigning: { mode: 'required' },
-    })
-  ).toThrow('Flag response signing failed (missing-anchor)')
-  expect(assignmentRequests()).toHaveLength(0)
-})
 test('staging selects its root only when signing is enabled', () => {
   expect(createResponseSigningController(undefined, { site: 'datad0g.com' })).toBeUndefined()
   expect(createResponseSigningController({ mode: 'off' }, { site: 'datad0g.com' })).toBeUndefined()
@@ -204,14 +194,11 @@ test.each([
   'http://preview.ff-cdn.datad0g.com/precompute-assignments',
   'https://user@preview.ff-cdn.datad0g.com/precompute-assignments',
   'https://proxy.test/assign',
-])('staging site cannot enroll a different destination: %s', (flaggingProxy) => {
-  expect(() =>
-    provider('required', {
-      site: 'datad0g.com',
-      flaggingProxy,
-      experimentalResponseSigning: { mode: 'required' },
-    })
-  ).toThrow('Flag response signing failed (missing-anchor)')
+])('staging site cannot enroll a different destination: %s', async (flaggingProxy) => {
+  // The destination has no entry in the endpoint table, so required fails closed before any request.
+  jest.spyOn(display, 'error').mockImplementation(() => undefined)
+  const signing = createResponseSigningController({ mode: 'required' }, { site: 'datad0g.com', flaggingProxy })!
+  await expect(signing.prepare(flaggingProxy, {}, '{}')).rejects.toThrow('unsupported-site')
 })
 test.each(['DATAD0G.COM', 'Datad0g.com', 'datad0g.com.', 'evil-datad0g.com', 'datad0g.com.evil.test', ' datad0g.com'])(
   'the lookalike site %j is not the signing site',
@@ -249,7 +236,8 @@ test.each(['provider', 'fetch', 'factory'] as const)(
   }
 )
 describe('staging site gate', () => {
-  // Every site except datad0g.com, including the default site and a production site behind a staging proxy.
+  // Every site except datad0g.com, including the default site and a production site behind a staging proxy, and
+  // the staging site behind a custom proxy: a custom endpoint has no entry in the endpoint table.
   const sites: Array<[string, Partial<FlaggingInitConfiguration>]> = [
     ['default site', { site: undefined }],
     ['datadoghq.com', { site: 'datadoghq.com' }],
@@ -259,6 +247,7 @@ describe('staging site gate', () => {
       'datadoghq.com behind a staging proxy',
       { site: 'datadoghq.com', flaggingProxy: 'https://preview.ff-cdn.datad0g.com/precompute-assignments' },
     ],
+    ['datad0g.com behind a custom proxy', { site: 'datad0g.com', flaggingProxy: 'https://proxy.test/assign' }],
   ]
   const entries = ['provider', 'fetch', 'factory'] as const
   const cases = entries.flatMap((entry) =>
@@ -474,29 +463,18 @@ describe('staging site gate', () => {
     expect(nonces.size).toBe(3)
   })
 })
-test('the standalone fetcher honors a proxy override when selecting trust', () => {
-  expect(() =>
-    createFlagsConfigurationFetcher({
-      ...defaultOptions,
-      site: 'datad0g.com',
-      flaggingProxy: 'https://proxy.test/assign',
-      experimentalResponseSigning: { mode: 'required' },
-    })
-  ).toThrow('Flag response signing failed (missing-anchor)')
-})
 test.each(['observe', 'required'] as const)(
-  '%s verifies the actual normalized request, token override, query and response before provider admission',
+  '%s verifies the actual normalized request, token override and response before provider admission',
   async (mode) => {
     global.fetch = jest.fn(signed)
     const subject = provider(mode, {
       customHeaders: { 'dd-client-token': 'effective-token' },
-      flaggingProxy: 'https://proxy.test/assign?marker=a%2Fb',
       experimentalResponseSigning: { mode, trustedRootCertificates: roots },
     })
     await subject.initialize(context)
     expect(evaluation(subject)).toBe(true)
     const [url, init] = (global.fetch as jest.Mock).mock.calls[0]
-    expect(url).toContain('marker=a%2Fb&dd_env=production')
+    expect(url).toContain('dd_env=production')
     expect(new Headers(init.headers).get('dd-client-token')).toBe('effective-token')
     expect(nonceOf(new Headers(init.headers))).toMatch(/^[0-9a-f]{32}$/)
     expect(new Headers(init.headers).get(SIGNING_HEADER)).toMatch(/^ffe=\(/)

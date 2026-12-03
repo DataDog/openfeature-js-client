@@ -11,11 +11,15 @@ export function isSigningSite(site: string | undefined): boolean {
   return (site || 'datadoghq.com') === SIGNING_SITE
 }
 
-// Exact HTTPS origins only. Add aliases with their deployment ownership reviewed;
-// never discover trust from a response or inherit it from an overridden site.
-const STAGING_ORIGINS = new Set(['https://preview.ff-cdn.datad0g.com'])
+// Exact HTTPS origins only, each with its roots and its expected leaf SAN host (`ff-cdn.` + site). Add aliases with
+// their deployment ownership reviewed; never discover trust from a response or inherit it from an overridden site.
+const ENDPOINTS = new Map([['https://preview.ff-cdn.datad0g.com', 'ff-cdn.datad0g.com']])
+
+/** The expected leaf SAN host of an endpoint, or undefined for a custom or proxy endpoint (fail closed). */
+export function endpointHost(endpoint: URL): string | undefined {
+  return endpoint.username || endpoint.password ? undefined : ENDPOINTS.get(endpoint.origin)
+}
 
 export function bundledRootsForEndpoint(endpoint: URL): readonly string[] {
-  if (endpoint.username || endpoint.password || !STAGING_ORIGINS.has(endpoint.origin)) return []
-  return [stagingRoot.certificateDerBase64]
+  return endpointHost(endpoint) ? [stagingRoot.certificateDerBase64] : []
 }
