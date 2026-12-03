@@ -8,11 +8,10 @@
  * The RFC 9421 verifier does not check the certificate chain (PROFILE.md rule 8). A case whose expected result comes
  * from a chain rule must pass every other check, so the verifier must accept it here.
  */
-import { createHash, webcrypto, X509Certificate } from 'node:crypto'
+import { createHash, X509Certificate } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { TextDecoder, TextEncoder } from 'node:util'
-import { verifyResponse } from '../../../src/transport/responseSigning/rfc9421'
+import { checkResponse, verifySignature } from '../../../src/transport/responseSigning/rfc9421'
 
 const directory = join(__dirname, '../../data/response-signing/v1')
 /**
@@ -67,25 +66,6 @@ const corpusBytes = readFileSync(join(directory, 'corpus.json'))
 const corpus = JSON.parse(corpusBytes.toString('utf8')) as { now: number; cases: Case[] }
 
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
-/** Records the data of each verify call. The last call verifies the signature base. */
-const verifiedData: Uint8Array[] = []
-const recordingCrypto = {
-  getRandomValues: webcrypto.getRandomValues.bind(webcrypto),
-  subtle: {
-    digest: webcrypto.subtle.digest.bind(webcrypto.subtle),
-    verify: (algorithm: EcdsaParams, key: CryptoKey, signature: ArrayBuffer, data: ArrayBuffer) => {
-      verifiedData.push(new Uint8Array(data))
-      return webcrypto.subtle.verify(algorithm, key, signature, data)
-    },
-  },
-}
-const previousCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto')!
-beforeAll(() => {
-  Object.defineProperty(globalThis, 'crypto', { configurable: true, value: recordingCrypto })
-  Object.assign(globalThis, { TextEncoder, TextDecoder })
-})
-afterAll(() => Object.defineProperty(globalThis, 'crypto', previousCrypto))
-
 test('the corpus matches the pinned manifest', () => {
   expect(sha(manifestBytes)).toBe(MANIFEST_SHA256)
   expect(sha(corpusBytes)).toBe(manifest.files['corpus.json'].sha256)
@@ -153,14 +133,16 @@ describe.each(corpus.cases.map((value) => [value.id, value] as const))('%s', (_,
       headers: headersOf(vector.response.headers),
       body: new Uint8Array(Buffer.from(vector.response.body_base64, 'base64')),
     }
-    verifiedData.length = 0
-    const result = await verifyResponse(request, response, vector.now ?? corpus.now, await leafPublicKey(vector))
+    // The caller's order: checkResponse, the chain check (not here), then verifySignature with the leaf key.
+    const checked = await checkResponse(request, response, vector.now ?? corpus.now)
+    const result = checked.ok ? await verifySignature(checked.proof, await leafPublicKey(vector)) : checked
     if (vector.expected_accept || CHAIN_RULES.has(vector.rejection_reason!)) {
       expect(result.ok ? 'accepted' : `${result.reason} (${result.rule})`).toBe('accepted')
+      if (!checked.ok) return
       if (vector.signature_base !== undefined)
-        expect(new TextDecoder().decode(verifiedData[verifiedData.length - 1])).toBe(vector.signature_base)
-      if (result.ok && vector.expected_accept)
-        expect(result.signature.verifiedResponseHeaders).toEqual(vector.verified_response_headers ?? {})
+        expect(new TextDecoder().decode(checked.proof.signatureBase)).toBe(vector.signature_base)
+      if (vector.expected_accept)
+        expect(checked.proof.verifiedResponseHeaders).toEqual(vector.verified_response_headers ?? {})
       return
     }
     expect(result.ok).toBe(false)

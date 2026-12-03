@@ -184,8 +184,11 @@ export interface SigningResponse {
   body: Uint8Array
 }
 
-/** The signed values. The caller still checks the chain (rule 8) and the client clock floors. */
-export interface VerifiedSignature {
+/**
+ * A response that passed every check before the chain. Its values are not trusted until the chain check accepts
+ * `leafDer` and verifySignature accepts the signature with the key of that leaf.
+ */
+export interface ParsedProof {
   /** `created`, unix seconds. */
   issuedAt: number
   /** `expires`, unix seconds. */
@@ -198,9 +201,24 @@ export interface VerifiedSignature {
   minimumNotBefore?: number
   /** Rule 4: only covered act-on headers and their values. */
   verifiedResponseHeaders: Record<string, string>
+  /** The RFC 9421 signature base. Never log it: it holds the client token and authorization in clear text. */
+  signatureBase: Uint8Array
+  /** The raw r || s signature, 64 bytes, low-s. */
+  signature: Uint8Array
 }
-export type ResponseResult =
-  { ok: true; signature: VerifiedSignature } | { ok: false; reason: ResponseFailureReason; rule: SignatureRule }
+export type RuleResult = { ok: false; reason: ResponseFailureReason; rule: SignatureRule }
+export type CheckResult = { ok: true; proof: ParsedProof } | RuleResult
+export type SignatureResult = { ok: true } | RuleResult
+
+/** Runs `step` and maps a failed rule to its result. An unexpected error still throws. */
+async function ruleResult<T>(step: () => Promise<T>): Promise<T | RuleResult> {
+  try {
+    return await step()
+  } catch (error) {
+    if (!(error instanceof RuleFailure)) throw error
+    return { ok: false, reason: RULES[error.rule], rule: error.rule }
+  }
+}
 
 function cryptoProvider(): Crypto {
   check(globalThis.crypto?.subtle && globalThis.crypto?.getRandomValues, 'unavailable-crypto')
@@ -335,7 +353,7 @@ function validateSigningRequest(request: SigningRequest): CheckedRequest {
 
   const digest = requestValues(lines, CONTENT_DIGEST_HEADER)
   check(digest.length === 1, 'request-digest')
-  // The hash comparison is asynchronous; see verifyResponse.
+  // The hash comparison is asynchronous; see checkResponse.
   digestValue(digest[0], 'request-digest')
 
   for (const name of ALLOWED_REQUEST_HEADERS) {
@@ -422,37 +440,23 @@ function proofCertificates(
 ): { leafDer: Uint8Array; intermediateDers: Uint8Array[] } {
   const leafDer = base64(certificateValue, MAX_CERTIFICATE, 'certificate-base64', 'certificate-size')
   check(chainValue.length <= MAX_INTERMEDIATES * (MAX_BASE64_CERTIFICATE + 1) - 1, 'chain-count')
-  // An empty value has no entries. verifyResponse reports an empty header earlier, as missing-proof.
+  // An empty value has no entries. checkResponse reports an empty header earlier, as missing-proof.
   const entries = chainValue === '' ? [] : chainValue.split(',')
   check(entries.length >= 1 && entries.length <= MAX_INTERMEDIATES, 'chain-count')
   const intermediateDers = entries.map((entry) => base64(entry, MAX_CERTIFICATE, 'chain-encoding', 'certificate-size'))
   return { leafDer, intermediateDers }
 }
 
-/** Step 11 (rule 11): raw r || s, 64 bytes, 0 < r, s < n, low-s, then ECDSA P-256 SHA-256 with the leaf key. */
-async function verifySignature(publicKey: CryptoKey, signature: Uint8Array, message: Uint8Array): Promise<void> {
+/** Rule 11, encoding: raw r || s, 64 bytes, 0 < r, s < n, and low-s. */
+function checkSignatureEncoding(signature: Uint8Array): void {
   check(signature.length === 64, 'signature-length')
   const s = signature.slice(32)
   check(inScalarRange(signature.slice(0, 32)) && inScalarRange(s), 'signature-encoding')
   // Low-s only: s and n - s both verify, so one signature would have two encodings.
   check(below(s, P256_HALF_ORDER, true), 'signature-high-s')
-  check(
-    await cryptoProvider().subtle.verify(
-      { name: 'ECDSA', hash: 'SHA-256' },
-      publicKey,
-      new Uint8Array(signature).buffer,
-      new Uint8Array(message).buffer
-    ),
-    'signature-mismatch'
-  )
 }
 
-async function verifySignedResponse(
-  request: SigningRequest,
-  response: SigningResponse,
-  now: number,
-  publicKey: CryptoKey
-): Promise<VerifiedSignature> {
+async function parseProof(request: SigningRequest, response: SigningResponse, now: number): Promise<ParsedProof> {
   cryptoProvider()
   // Step 1.
   const { url, nonce, requested, lines } = validateSigningRequest(request)
@@ -537,13 +541,12 @@ async function verifySignedResponse(
     'response-time'
   )
 
-  // Step 10: the response digest, over the application bytes after content decoding.
+  // The response digest, over the application bytes after content decoding.
   const responseDigest = digestValue(proofHeader(response.headers, RESPONSE_DIGEST_HEADER), 'response-digest-syntax')
   check(equalBytes(responseDigest, await sha256(response.body)), 'response-digest')
 
-  // Step 11: rule 11. Never log the base: it holds the client token and authorization in clear text.
-  await verifySignature(publicKey, signatureItem.value, signatureBase(baseLines, input))
-  // Step 12 is the caller's: it parses these same bytes only after the chain check.
+  // Rule 11, the encoding part. The signature itself is verified after the chain, with the leaf key.
+  checkSignatureEncoding(signatureItem.value)
   return {
     issuedAt: created,
     expiresAt: expires,
@@ -551,24 +554,37 @@ async function verifySignedResponse(
     intermediateDers,
     minimumNotBefore,
     verifiedResponseHeaders: actOn,
+    signatureBase: signatureBase(baseLines, input),
+    signature: signatureItem.value,
   }
 }
 
 /**
- * Verifies the RFC 9421 signature of a flags response (PROFILE.md steps 1 to 11, without rule 8) with the leaf public
- * key. `now` is unix seconds. The caller must still check that the returned leaf and chain lead to a trusted root, and
- * that `publicKey` is the key of that leaf.
+ * The RFC 9421 checks of a flags response that come before the chain (PROFILE.md rule 8): the request, the signature
+ * headers, the covered components and parameters, the certificate header encodings, the proof window at `now` (unix
+ * seconds), the response digest and the signature encoding. The caller then checks `leafDer` and `intermediateDers`
+ * with the chain verifier, and calls verifySignature with the public key of that leaf.
  */
-export async function verifyResponse(
-  request: SigningRequest,
-  response: SigningResponse,
-  now: number,
-  publicKey: CryptoKey
-): Promise<ResponseResult> {
-  try {
-    return { ok: true, signature: await verifySignedResponse(request, response, now, publicKey) }
-  } catch (error) {
-    if (!(error instanceof RuleFailure)) throw error
-    return { ok: false, reason: RULES[error.rule], rule: error.rule }
-  }
+export function checkResponse(request: SigningRequest, response: SigningResponse, now: number): Promise<CheckResult> {
+  return ruleResult(async () => ({ ok: true as const, proof: await parseProof(request, response, now) }))
+}
+
+/**
+ * Rule 11: ECDSA P-256 SHA-256 over the signature base with the leaf key. `leafPublicKey` must be the key of
+ * `proof.leafDer`, as the chain verifier parsed it. A key that cannot verify ECDSA makes WebCrypto throw.
+ */
+export function verifySignature(proof: ParsedProof, leafPublicKey: CryptoKey): Promise<SignatureResult> {
+  return ruleResult(async () => {
+    checkSignatureEncoding(proof.signature)
+    check(
+      await cryptoProvider().subtle.verify(
+        { name: 'ECDSA', hash: 'SHA-256' },
+        leafPublicKey,
+        new Uint8Array(proof.signature).buffer,
+        new Uint8Array(proof.signatureBase).buffer
+      ),
+      'signature-mismatch'
+    )
+    return { ok: true as const }
+  })
 }

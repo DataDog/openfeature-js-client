@@ -6,10 +6,12 @@
  */
 import { createHash } from 'node:crypto'
 import {
+  type CheckResult,
+  checkResponse,
   type ResponseFailureReason,
   type SigningRequest,
   type SigningResponse,
-  verifyResponse,
+  verifySignature,
 } from '../../../src/transport/responseSigning/rfc9421'
 import {
   acceptSignature,
@@ -43,13 +45,22 @@ const replace = (name: string, value: string | null) => (lines: Lines) => {
 }
 const add = (name: string, value: string) => (lines: Lines) => [...lines, [name, value] as [string, string]]
 
-function verify(request: SigningRequest, response: SigningResponse, now = FIXTURE_NOW) {
-  return verifyResponse(request, response, now, publicKey)
+/** checkResponse, then verifySignature with the leaf key, as the caller runs them around the chain check. */
+async function verify(
+  request: SigningRequest,
+  response: SigningResponse,
+  now = FIXTURE_NOW,
+  key = publicKey
+): Promise<CheckResult> {
+  const checked = await checkResponse(request, response, now)
+  if (!checked.ok) return checked
+  const signature = await verifySignature(checked.proof, key)
+  return signature.ok ? checked : signature
 }
 async function verified(request: SigningRequest, response: SigningResponse, now = FIXTURE_NOW) {
   const result = await verify(request, response, now)
   if (!result.ok) throw new Error(`expected an accept, got ${result.reason} (${result.rule})`)
-  return result.signature
+  return result.proof
 }
 function signed(options: SignOptions = {}, requestOptions: RequestOptions = {}) {
   const request = signingRequest(requestOptions)
@@ -494,7 +505,7 @@ describe('steps 10 and 11: body digest and signature (rules 11 and 12)', () => {
   test('another public key is signature-mismatch', async () => {
     const { request, response } = signed()
     const other = await importKey(createSigner().publicKeySpki)
-    await expectRule(verifyResponse(request, response, FIXTURE_NOW, other), 'signature-mismatch', 'invalid-signature')
+    await expectRule(verify(request, response, FIXTURE_NOW, other), 'signature-mismatch', 'invalid-signature')
   })
   test('a changed signature, covered value or request is signature-mismatch', async () => {
     await rejectsResponse(
@@ -531,5 +542,36 @@ describe('steps 10 and 11: body digest and signature (rules 11 and 12)', () => {
       after: replace('dd-flag-selection-ignored', 'false'),
     })
     await expect(verified(request, response)).resolves.toMatchObject({ verifiedResponseHeaders: {} })
+  })
+})
+
+describe('the two steps around the chain check', () => {
+  test('checkResponse returns the signature base and the raw signature, and checks the encoding before the chain', async () => {
+    const { request, response } = signed()
+    const checked = await checkResponse(request, response, FIXTURE_NOW)
+    if (!checked.ok) throw new Error(checked.rule)
+    expect(new TextDecoder().decode(checked.proof.signatureBase)).toBe(response.base)
+    expect(checked.proof.signature).toHaveLength(64)
+    const highS = signed({ signature: flipS })
+    await expectRule(checkResponse(highS.request, highS.response, FIXTURE_NOW), 'signature-high-s', 'invalid-proof')
+  })
+  test('checkResponse does not verify the signature, and verifySignature does', async () => {
+    const { request, response } = signed({
+      signature: (raw) => Buffer.concat([raw.subarray(0, 63), Buffer.from([raw[63] ^ 1])]),
+    })
+    const checked = await checkResponse(request, response, FIXTURE_NOW)
+    if (!checked.ok) throw new Error(checked.rule)
+    expect(await verifySignature(checked.proof, publicKey)).toEqual({
+      ok: false,
+      reason: 'invalid-signature',
+      rule: 'signature-mismatch',
+    })
+  })
+  test('verifySignature checks the encoding of a proof that it did not get from checkResponse', async () => {
+    const { request, response } = signed()
+    const checked = await checkResponse(request, response, FIXTURE_NOW)
+    if (!checked.ok) throw new Error(checked.rule)
+    const proof = { ...checked.proof, signature: checked.proof.signature.slice(0, 63) }
+    expect(await verifySignature(proof, publicKey)).toMatchObject({ ok: false, rule: 'signature-length' })
   })
 })
