@@ -13,8 +13,9 @@ const zlib = require('zlib')
 
 const MAIN_FILE = 'datadog-openfeature-browser.js'
 // zlib level 9 size of the main file on main at 76a6583, before response signing, built with the repository lockfile.
-// Other environments can give a slightly different size, so the budget leaves room above the measured delta.
-const BASE_GZIP_BYTES = 49979
+// It is measured with zlib 1.3.1, the zlib of Node 22 and of Node 24 in CI. zlib 1.2.12 (Homebrew Node 26) gives 49979 B
+// for the same file, so a check on such a Node is about 150 B stricter than CI.
+const BASE_GZIP_BYTES = 50132
 // Response signing adds its option checks, state checks and the chunk loader to the main file. The verifier is a
 // dynamic chunk while signing is experimental. Raise this budget only in a reviewed change.
 const GZIP_BUDGET_BYTES = BASE_GZIP_BYTES + 5500
