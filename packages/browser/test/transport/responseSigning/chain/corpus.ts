@@ -1,13 +1,17 @@
 /**
- * The ffe-v1 chain-only cases in `test/data/ffe-v1-chain/`: `response-signing/rc-detached/ffe-v1/` of
- * DataDog/ffe-system-test-data#95 at 82c96bbd079e601c8019657ccb2aa2864770d58c, copied byte for byte.
- * Update the files and the hashes in `ffeV1Chain.spec.ts` together, after a review of the changes.
+ * The ffe-v1 chain-only cases: `response-signing/rc-detached/ffe-v1/` of the `ffe-response-signing-v1-data`
+ * submodule, pinned to DataDog/ffe-system-test-data#95 at 82c96bbd079e601c8019657ccb2aa2864770d58c. Run
+ * `git submodule update --init packages/browser/test/ffe-response-signing-v1-data` first. Move the pin and the hashes
+ * in `ffeV1Chain.spec.ts` together, after a review of the changes.
  */
 import { webcrypto } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-export const CORPUS_DIRECTORY = join(__dirname, '../../../data/ffe-v1-chain')
+export const CORPUS_DIRECTORY = join(
+  __dirname,
+  '../../../ffe-response-signing-v1-data/response-signing/rc-detached/ffe-v1'
+)
 
 export interface Case {
   name: string

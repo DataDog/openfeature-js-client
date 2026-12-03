@@ -43,7 +43,7 @@
       "!packages/core/test/ffe-system-test-data",
       "!packages/core/test/ffe-flag-selection-data",
       "!packages/browser/test/ffe-response-signing-data",
-      "!packages/browser/test/data/ffe-v1-chain",
+      "!packages/browser/test/ffe-response-signing-v1-data",
       "!packages/core/src/configuration/generated"
     ]
   }
