@@ -194,6 +194,22 @@ describe('protobuf membership index', () => {
     expect(evaluate('absent')).toMatchObject({ reason: 'ERROR', errorMessage: 'Invalid condition string index' })
   })
 
+  it('does not key a SHA-256 list entry that is not 32 bytes long', () => {
+    const hash = saltedHash(MEMBER_STRINGS[0])
+    const prepared = configuration('sha256Membership', [hash, new Uint8Array(100_000), new Uint8Array(0)])
+    const evaluate = (value: string) =>
+      evaluateRulesBasedConfiguration(prepared, 'boolean', 'indexed', false, { targetingKey: 's', value }, logger)
+    const fromCharCode = jest.spyOn(String, 'fromCharCode')
+    try {
+      expect(evaluate(MEMBER_STRINGS[0])).toMatchObject({ value: true, reason: 'TARGETING_MATCH' })
+      expect(evaluate('absent')).toMatchObject({ value: false, reason: 'STATIC' })
+      // One key for the 32-byte entry and one for each digest that is looked up.
+      expect(fromCharCode.mock.calls.length).toBeLessThanOrEqual(32 * 3)
+    } finally {
+      fromCharCode.mockRestore()
+    }
+  })
+
   it('does not scan an indexed list', () => {
     const list = Array.from({ length: 2000 }, (_, index) => FIXED_STRINGS.length + (index % MEMBER_STRINGS.length))
     const prepared = configuration('stringMembership', list)

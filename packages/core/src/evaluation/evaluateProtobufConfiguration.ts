@@ -661,6 +661,7 @@ type InternedStringIndex = {
 // indexed again.
 const internedStringIndexes = new WeakMap<number[], InternedStringIndex>()
 const sha256Indexes = new WeakMap<Uint8Array[], ReadonlySet<string>>()
+const SHA256_DIGEST_LENGTH = 32
 
 function containsInternedString(indexes: number[], value: string, strings: string[]): boolean {
   if (indexes.length < MIN_INDEXED_LIST_LENGTH) {
@@ -728,7 +729,8 @@ function containsBytes(values: Uint8Array[], value: Uint8Array): boolean {
   }
   let index = sha256Indexes.get(values)
   if (!index) {
-    index = new Set(values.map(bytesKey))
+    // Only a 32-byte entry can equal a digest, so other entries are not keyed.
+    index = new Set(values.filter((candidate) => candidate.length === SHA256_DIGEST_LENGTH).map(bytesKey))
     sha256Indexes.set(values, index)
   }
   return index.has(bytesKey(value))

@@ -295,6 +295,21 @@ describe('ONE_OF index, configuration shapes', () => {
     }
   )
 
+  it.each([
+    ['an indexed list', ['a', 'b', 'c']],
+    ['a one-element list', ['a']],
+  ])('does not match ONE_OF or NOT_ONE_OF on %s when the attribute is omitted', (_description, list) => {
+    const withoutAttribute = {} as EvaluationContext
+    for (const operator of [OperatorType.ONE_OF, OperatorType.NOT_ONE_OF] as const) {
+      const prepared = rule(operator, list)
+      expect(isValidRule(prepared)).toBe(true)
+      expect(matchesRule(prepared, withoutAttribute)).toBe(false)
+      expect(matchesRule(prepared, { value: undefined } as unknown as EvaluationContext)).toBe(false)
+      // A copy that never passes validation keeps the scan.
+      expect(matchesRule(rule(operator, [...list]), withoutAttribute)).toBe(false)
+    }
+  })
+
   it('reads no element of an indexed list after validation', () => {
     let counting = false
     let reads = 0
