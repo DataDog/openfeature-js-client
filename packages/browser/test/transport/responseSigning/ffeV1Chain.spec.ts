@@ -17,17 +17,17 @@ import { useNodeWebCrypto } from './webcrypto'
 const directory = join(__dirname, '../../ffe-v1-chain-data/response-signing/rc-detached/ffe-v1')
 /** SHA-256 of each case file at the pinned commit. Update with the submodule, after a review of the changes. */
 const FILES: Record<string, { sha256: string; cases: number }> = {
-  'v1-alg-mixed.json': { sha256: '0debae33e44b887439853bd918a4e2be03cdfdae2621c44a3b75bc02bd72ffec', cases: 81 },
-  'v1-cert-ecdsa.json': { sha256: '092ac90ec1e3efd025a6be71e04f43086f100859e6a25376eed466c4864763ce', cases: 11 },
-  'v1-der.json': { sha256: '12bb57dc967b81cc958752635785f0e81839622a97d630a4e27001a76382ac32', cases: 97 },
+  'v1-alg-mixed.json': { sha256: '2058362b4ca58feaf5f9c062865cb28e07f79bb2d4b9bd53c691bd1af09c6e26', cases: 81 },
+  'v1-cert-ecdsa.json': { sha256: '4743f85dae294d92c28cc6c9cf0c8fabd18500d1c23995e823c7dfdb9bdf8808', cases: 11 },
+  'v1-der.json': { sha256: 'cdcdce665986ba63b8155dc2352d02e6bf51d010e9036f56abd3398697359b73', cases: 97 },
   'v1-fuzz-regressions.json': { sha256: '7c7c8f296cccb97786c69090837ec3137d71d2389b25bf78fc60c760c92fc4a9', cases: 83 },
-  'v1-integers.json': { sha256: '1538359a6afb93ad221711ee9156ea24851bb5148ae8ec9030b3ed626b7107e1', cases: 58 },
+  'v1-integers.json': { sha256: 'aadf3c1feaf302197c0cd8ec3334f62b8d351f20993e18f20e66cb2ae22425e6', cases: 58 },
   'v1-limbo.json': { sha256: '1297d32ee09b6933c6caa31eecff46e7d14e0b18c747f741c418792b3a40d2ba', cases: 297 },
-  'v1-rc-profile.json': { sha256: '6d288d79426847cfd82ce6193596213c068445ab7b03c68f233120742e7091b7', cases: 55 },
-  'v1-rules.json': { sha256: 'cecb752b2459518167d76bd3a0f2b2b80de6d22b9c327a61c2e2cb62c5ad6d18', cases: 83 },
-  'v1-validity.json': { sha256: '998f21f54c73e1ecd67b8d9c391b072553e6acdb306a9a0b8fd521145083b727', cases: 32 },
+  'v1-rc-profile.json': { sha256: '83179325712f8ebc526cd5e464e8d001b03dcc1643fe442bd978456de403e1cb', cases: 56 },
+  'v1-rules.json': { sha256: '79d58071412822f241fe42d17c3105f0a21463b0e094d184bf5065783941415c', cases: 83 },
+  'v1-validity.json': { sha256: 'bcd3642fc0c226cc126baa988c4111b938d9c965923ce33c821ce28bdd0e8d18', cases: 32 },
   'v1-wycheproof-p1363.json': {
-    sha256: 'e5d89ddeb4f149bb5688298e3f5ff970072d30764fc5e29b3c93a7406377b24c',
+    sha256: 'f5cbcee0997aeb504e1b8a23e4f4b13efbc3ebbd0240ff7c3bdbb52898b33ba4',
     cases: 262,
   },
 }
