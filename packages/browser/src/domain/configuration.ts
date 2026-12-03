@@ -153,7 +153,7 @@ export interface FlaggingInitConfiguration
    * The age counts from when the request for the flags was sent, also for flags from the persisted cache. After this
    * time, evaluations return default values and the provider changes to ERROR until a new response arrives. The
    * provider fetches only at initialization and on context changes, so change the context more often than this limit.
-   * A negative value is treated as 0, and a value that is not a finite number means no limit.
+   * A negative value or NaN is treated as 0. Infinity, or a value that is not a number, means no limit.
    */
   maxStaleAge?: number
 }
@@ -277,8 +277,11 @@ export function validateAndBuildFlaggingConfiguration(
   debug = createDebugLogger(initConfiguration.debugMode)
 ): FlaggingConfiguration | undefined {
   const rawMaxStaleAge = initConfiguration.maxStaleAge
+  // Fail closed on NaN and -Infinity (`Math.max(0, NaN) || 0` is 0); only Infinity or a non-number means no limit.
   const maxStaleAge =
-    typeof rawMaxStaleAge === 'number' && Number.isFinite(rawMaxStaleAge) ? Math.max(0, rawMaxStaleAge) : undefined
+    typeof rawMaxStaleAge === 'number' && rawMaxStaleAge !== Number.POSITIVE_INFINITY
+      ? Math.max(0, rawMaxStaleAge) || 0
+      : undefined
   const trackingConfiguration = validateAndBuildFlaggingTrackingConfiguration(initConfiguration, debug, {
     maxStaleAgeMs: maxStaleAge,
   })

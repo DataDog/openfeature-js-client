@@ -126,19 +126,24 @@ network, CORS, and CSP failures as `TypeError`, so the wrapper cannot separate t
 server. By default there is no limit.
 
 - It limits how long a network that blocks, drops or stalls flag responses can keep old flags in use.
-- The value is in milliseconds: `60` means 60 ms, not 60 seconds. A negative value is treated as 0. A value that is
-  not a finite number, such as a string, means no limit.
+- The value is in milliseconds: `60` means 60 ms, not 60 seconds. A negative value or `NaN` is treated as 0, so the
+  provider serves no flags. `Infinity`, or a value that is not a number, such as a string, means no limit.
 - The age counts from when the request for the flags was sent, the stored fetch time. This also applies to flags from
   the persisted cache or `initialFlagsConfiguration`, so after a reload the provider waits only for the rest of the
   limit. Flags without a stored fetch time count from when the provider first uses them.
 - After the provider installs flags, it detects the limit with a monotonic clock, so setting the device clock back
   during the session does not extend it. The age of flags at installation, for example flags from the persisted cache
-  after a reload, comes from the device clock: a device clock that is set back before then can extend it.
+  after a reload, comes from the device clock: a device clock that is set back before then can extend it. In some browsers the
+  monotonic clock does not advance while the device sleeps. If the device clock was also set back during the session,
+  the limit can then pass late, by up to the time the device slept.
 - When the flags are older than the limit, the provider changes to `ERROR`, emits `PROVIDER_ERROR`, and returns
   default values with reason `ERROR` and error code `GENERAL`. This also happens while a refresh is still in flight. A
   new successful response restores `READY`.
+- While the tab or device sleeps, timers can run late, so event handlers can receive `PROVIDER_ERROR` late. Evaluations
+  still return default values on time, because each evaluation checks the limit. Reaching the limit can produce more
+  than one `PROVIDER_ERROR` event, for example when a context change then fails.
 - The provider does not install cached flags that are already older than the limit, or that have a stored fetch time
-  that is not a finite number. It returns default values until it installs new flags.
+  that is not a finite number. It returns default values until it receives new flags.
 - The provider fetches flags only at initialization and when the evaluation context changes. It does not refresh on
   its own. Call `OpenFeature.setContext(...)` more often than `maxStaleAge`, or every flag returns its default value
   once the limit passes.

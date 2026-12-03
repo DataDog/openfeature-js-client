@@ -206,8 +206,8 @@ describe('DatadogProvider maxStaleAge', () => {
     expect(provider.status).toBe(ProviderStatus.ERROR)
   })
 
-  it('treats a negative value as 0', async () => {
-    const provider = create({ maxStaleAge: -1 })
+  it.each([-1, Number.NEGATIVE_INFINITY, Number.NaN])('treats %p as 0', async (maxStaleAge) => {
+    const provider = create({ maxStaleAge })
 
     await expect(provider.initialize(context)).rejects.toThrow(STALE_AGE_MESSAGE)
 
@@ -215,8 +215,8 @@ describe('DatadogProvider maxStaleAge', () => {
     expect(evaluate(provider).value).toBe('default')
   })
 
-  it('treats a value that is not a finite number as no limit', async () => {
-    const provider = create({ maxStaleAge: '60000' as unknown as number })
+  it.each(['60000', Number.POSITIVE_INFINITY])('treats %p as no limit', async (maxStaleAge) => {
+    const provider = create({ maxStaleAge: maxStaleAge as number })
     await provider.initialize(context)
 
     jest.advanceTimersByTime(10 * LIMIT)
