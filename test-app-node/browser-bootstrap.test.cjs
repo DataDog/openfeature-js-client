@@ -1,14 +1,53 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
+const path = require('node:path')
 const {
+  configurationFromString: nodeConfigurationFromString,
   configurationToString,
+  DatadogCoreProvider: NodeDatadogCoreProvider,
   fetchRulesConfiguration,
   precomputeConfiguration,
 } = require('@datadog/openfeature-node-server/rules-based')
-const { configurationFromString, DatadogCoreProvider } = require('../packages/browser/cjs/rules-based')
-const { getClientFingerprint } = require('../packages/browser/cjs')
+const browserDirectory = path.join(process.env.NODE_INSTALL_REPOSITORY, 'packages/browser/cjs')
+const { configurationFromString, DatadogCoreProvider } = require(path.join(browserDirectory, 'rules-based'))
+const { getClientFingerprint } = require(browserDirectory)
 const { fetchPrecomputedConfiguration } = require('@datadog/openfeature-node-server')
-const fixture = require('../packages/browser/test/data/rules-v1-wire.json')
+const fixture = require('./fixtures/rules-v1-wire.json')
+
+test('Node and browser select the same capability from a mixed portable configuration', async () => {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = async () => {
+    throw new Error('Locally supplied configuration must not fetch')
+  }
+  try {
+    const rules = nodeConfigurationFromString(JSON.stringify(fixture))
+    const context = { targetingKey: 'subject', country: 'US' }
+    const snapshot = precomputeConfiguration(rules, context)
+    snapshot.precomputed.response.data.attributes.flags['test-flag'].variationValue = false
+    const wire = configurationToString({ ...rules, ...snapshot })
+    const node = new NodeDatadogCoreProvider({ configuration: nodeConfigurationFromString(wire) })
+    const browser = new DatadogCoreProvider()
+    browser.setConfiguration(configurationFromString(wire))
+    await browser.initialize(context)
+    const logger = { debug() {}, info() {}, warn() {}, error() {} }
+    let previous = context
+    for (const targetingKey of ['subject', 'another-subject', 'subject']) {
+      const current = { ...context, targetingKey }
+      browser.onContextChange(previous, current)
+      const actual = await node.resolveBooleanEvaluation('test-flag', true, current, logger)
+      const expected = browser.resolveBooleanEvaluation('test-flag', true, current, logger)
+      for (const field of ['value', 'variant', 'reason', 'errorCode']) {
+        assert.equal(actual[field], expected[field], field)
+      }
+      assert.equal(actual.value, targetingKey !== 'subject')
+      previous = current
+    }
+    await node.onClose()
+    await browser.onClose()
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
 
 for (const clientFingerprint of [undefined, getClientFingerprint()]) {
   for (const experimentationOptOutMode of [undefined, 'immediate', 'future_experiments_only']) {
