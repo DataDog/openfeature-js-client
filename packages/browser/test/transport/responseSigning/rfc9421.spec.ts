@@ -394,6 +394,15 @@ describe('steps 6 and 7: proof headers and covered values (rule 5)', () => {
       { after: replace('x-datadog-feature-flags-signing-certificate', 'A'.repeat(5500)) },
       'certificate-size'
     )
+    await rejectsResponse(
+      {
+        after: replace(
+          'x-datadog-feature-flags-signing-chain',
+          `${credential.intermediatesBase64[0]},${'A'.repeat(5500)}`
+        ),
+      },
+      'certificate-size'
+    )
     const four = [...credential.intermediatesBase64, ...credential.intermediatesBase64].slice(0, 4).join(',')
     await rejectsResponse({ after: replace('x-datadog-feature-flags-signing-chain', four) }, 'chain-count')
     await rejectsResponse(

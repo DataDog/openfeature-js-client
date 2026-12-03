@@ -15,7 +15,7 @@ import { checkResponse, verifySignature } from '../../../src/transport/responseS
 
 const directory = join(__dirname, '../../ffe-response-signing-v1-data/response-signing/v1')
 /**
- * ffe-system-test-data#95 at 60f8276e3501fc05b616291ba5a477ca9c5ff50f. Update with the submodule pin, after a review of
+ * ffe-system-test-data#95 at 82c96bbd079e601c8019657ccb2aa2864770d58c. Update with the submodule pin, after a review of
  * the corpus changes.
  */
 const MANIFEST_SHA256 = '59f47e2fb79d6f4ce898719ff9ebe1919e8b250ef2531688c9e28cc7149b2e5b'
@@ -31,6 +31,7 @@ const CHAIN_RULES = new Set([
   'intermediate-eku',
   'intermediate-key-usage',
   'intermediate-path-length',
+  'intermediate-san',
   'key-identifier',
   'leaf-basic-constraints',
   'leaf-eku',
