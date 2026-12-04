@@ -87,14 +87,14 @@ export function createRumTrackingHook(policy?: EvaluationTelemetryPolicy, debug:
         const extended = rehydrateEvaluationDetails(details)
         for (const dependency of extended.parentEvaluations) {
           if (
-            dependency.telemetryPolicy.evaluations === 'FULL' &&
+            dependency.telemetryPolicy.evaluations !== 'NONE' &&
             dependency.isPresentInAssignment &&
             dependency.variant != null
           ) {
             record(dependency.flagKey, dependency.variant)
           }
         }
-        if (extended.telemetryPolicy.evaluations === 'FULL') record(extended.flagKey, extended.variant!)
+        if (extended.telemetryPolicy.evaluations !== 'NONE') record(extended.flagKey, extended.variant!)
       },
     },
     policy,

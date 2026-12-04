@@ -103,7 +103,7 @@ test('online: anonymizes evaluation telemetry for opted-out assignments during s
       .filter((event) => event.targeting_key === undefined)
       .reduce((total, event) => total + event.evaluation_count, 0)
   ).toBe(8)
-  expect(result.rum).toHaveLength(2)
+  expect(result.rum).toHaveLength(6)
   expect(result.customerHooks).toBe(12)
   expect(exposures).toHaveLength(2)
   expect(exposures.map((event) => event.subject.id).sort()).toEqual(['browser-subject', 'next-subject'])
@@ -120,8 +120,8 @@ for (const mode of ['online', 'rules', 'precomputed']) {
   for (const multi of [false, true]) {
     for (const scenario of [
       { name: 'disabled', activated: false, values: [true], evaluations: 4, rum: 2 },
-      { name: 'opted out anonymously', activated: true, values: [true], evaluations: 4, rum: 0 },
-      { name: 'context transitions', activated: true, values: [false, true, false], evaluations: 12, rum: 4 },
+      { name: 'opted out anonymously', activated: true, values: [true], evaluations: 4, rum: 2 },
+      { name: 'context transitions', activated: true, values: [false, true, false], evaluations: 12, rum: 6 },
     ]) {
       test(`${mode}${multi ? ' through MultiProvider' : ''}: counts real uploads for ${scenario.name}`, async ({
         page,

@@ -73,6 +73,42 @@ describe('createRumTrackingHook', () => {
     ])
   })
 
+  it.each([
+    ['NONE', false],
+    ['ANONYMOUS', true],
+    ['PSEUDONYMOUS', true],
+    ['FULL', true],
+  ] as const)('tracks root and rehydrated parent RUM annotations for evaluation policy %s: %s', (policy, tracks) => {
+    const addFeatureFlagEvaluation = jest.fn()
+    getGlobalObject<{ DD_RUM?: DDRum }>().DD_RUM = { addFeatureFlagEvaluation }
+    const details = makeDetails('root', 'root-on', true)
+    details.flagMetadata = {
+      '__dd_telemetry_policy.evaluations': policy,
+      '__dd_telemetry_policy.exposures': 'FULL',
+    }
+    bindPrecomputedDependencyEvaluations(details.flagMetadata, [{ flagKey: 'parent', isPresentInAssignment: true }], {
+      parent: {
+        allocationKey: 'parent-allocation',
+        variationKey: 'parent-on',
+        variationType: 'boolean',
+        variationValue: true,
+        reason: 'TARGETING_MATCH',
+        doLog: false,
+      },
+    })
+
+    createRumTrackingHook().finally!(mockHookContext, details)
+
+    expect(addFeatureFlagEvaluation.mock.calls).toEqual(
+      tracks
+        ? [
+            ['parent', 'parent-on'],
+            ['root', 'root-on'],
+          ]
+        : []
+    )
+  })
+
   it('continues dependencies and the root when one RUM recording throws', () => {
     const addFeatureFlagEvaluation = jest.fn().mockImplementationOnce(() => {
       throw new Error('RUM unavailable')
