@@ -80,6 +80,7 @@ export class FlagEvaluationAggregator {
     const sanitizedError = sanitizeEvaluationError(
       error ?? details.errorCode ?? (details.reason === 'ERROR' ? 'GENERAL' : undefined)
     )
+    const runtimeDefaultUsed = isDatadogRuntimeDefaultUsed(details)
     const identity = {
       flagKey: details.flagKey,
       variantKey: details.variant,
@@ -134,6 +135,7 @@ export class FlagEvaluationAggregator {
       ...capturedContext,
       features: canonicalFeatureMap(details.features?.evaluationEvent),
       error: sanitizedError,
+      runtimeDefaultUsed,
     }
     const keyString = `${detailLevel}:${getMD5Hash(JSON.stringify(identity))}`
     const existingData = this.aggregatedData.get(keyString)
@@ -146,7 +148,7 @@ export class FlagEvaluationAggregator {
         count: 1,
         firstEvaluation: details.evaluatedAtMs as TimeStamp,
         lastEvaluation: details.evaluatedAtMs as TimeStamp,
-        runtimeDefaultUsed: isDatadogRuntimeDefaultUsed(details),
+        runtimeDefaultUsed,
       })
     }
     this.notify(() => ({

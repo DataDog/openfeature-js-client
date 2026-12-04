@@ -713,4 +713,29 @@ describe('evaluation features', () => {
     expect(event.runtime_default_used).toBe(runtimeDefaultUsed)
     if (errorCode) expect(event.error).toEqual({ message: errorCode })
   })
+
+  it('keeps runtime-default and configured-disabled Datadog evaluations in separate buckets', () => {
+    const baseDetails = {
+      flagKey: 'test-flag',
+      value: false,
+      valueType: 'boolean' as const,
+      evaluatedAtMs: 123,
+      telemetryPolicy: { evaluations: 'ANONYMOUS' as const, exposures: 'FULL' as const },
+      doLog: false,
+      isPresentInAssignment: false,
+    }
+
+    aggregator.addDatadogEvaluation(context, { ...baseDetails, reason: 'DEFAULT' })
+    aggregator.addDatadogEvaluation(context, { ...baseDetails, reason: 'DISABLED' })
+    aggregator.flush()
+
+    expect(onFlushSpy).toHaveBeenCalledTimes(1)
+    expect(onFlushSpy.mock.calls[0][0]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ evaluation_count: 1, runtime_default_used: true }),
+        expect.objectContaining({ evaluation_count: 1, runtime_default_used: false }),
+      ])
+    )
+    expect(onFlushSpy.mock.calls[0][0]).toHaveLength(2)
+  })
 })
