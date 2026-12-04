@@ -1,14 +1,14 @@
 /**
  * Certificate-chain test helpers for response signing.
  *
- * `../../ffe-response-signing-data/response-signing/chain/` holds test credentials issued by a local test CA (credential JSON `version` 1) and the two
+ * `../../ffe-response-signing-v1-data/response-signing/chain/` holds test credentials issued by a local test CA (credential JSON `version` 1) and the two
  * public test roots. The private keys are test-only. The test signer is in `rfc9421Fixtures.ts`.
  */
-import { createPrivateKey, type KeyObject } from 'node:crypto'
+import { createPrivateKey, createPublicKey, type KeyObject } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const directory = join(__dirname, '../../ffe-response-signing-data/response-signing/chain')
+const directory = join(__dirname, '../../ffe-response-signing-v1-data/response-signing/chain')
 
 export const CREDENTIAL_NAMES = [
   'two-intermediates',
@@ -22,8 +22,10 @@ export const CREDENTIAL_NAMES = [
 ] as const
 export type CredentialName = (typeof CREDENTIAL_NAMES)[number]
 
+/** A test signer in the shape of `rfc9421Fixtures.ts` `Signer`, with a real chain. */
 export interface Credential {
   privateKey: KeyObject
+  publicKeySpki: Buffer
   leafBase64: string
   intermediatesBase64: string[]
 }
@@ -36,12 +38,14 @@ export function loadCredential(name: CredentialName): Credential {
     intermediates_der_base64: string[]
   }
   if (json.version !== 1) throw new Error(`unexpected credential version in ${name}`)
+  const privateKey = createPrivateKey({
+    key: Buffer.from(json.private_key_pkcs8_der_base64, 'base64'),
+    format: 'der',
+    type: 'pkcs8',
+  })
   return {
-    privateKey: createPrivateKey({
-      key: Buffer.from(json.private_key_pkcs8_der_base64, 'base64'),
-      format: 'der',
-      type: 'pkcs8',
-    }),
+    privateKey,
+    publicKeySpki: createPublicKey(privateKey).export({ type: 'spki', format: 'der' }),
     leafBase64: json.certificate_der_base64,
     intermediatesBase64: json.intermediates_der_base64,
   }

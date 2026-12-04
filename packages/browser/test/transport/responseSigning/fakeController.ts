@@ -19,7 +19,7 @@ export function fakeSigningController(mode: ResponseSigningMode = 'required'): R
   return {
     mode,
     cacheNamespace: async () => `fake-signing-${mode}`,
-    prepare: (url, headers) => ({ url, method: 'POST', headers: new Headers(headers), body: new Uint8Array() }),
+    prepare: async (url, headers) => ({ url, method: 'POST', headers: new Headers(headers), body: new Uint8Array() }),
     async read(response) {
       // A custom fetch may ignore redirect: 'error'. A redirect is a transport failure, also in observe mode.
       if (response.redirected) throw new Error('Flag configuration redirects are not supported with response signing')

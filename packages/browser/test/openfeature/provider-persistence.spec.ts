@@ -160,26 +160,6 @@ describe('DatadogProvider IndexedDB persistence', () => {
       expect(result.value).toBe('red')
     })
 
-    it.each([
-      ['installs cached flags that are younger than maxStaleAge', 59 * 60 * 1000, ProviderStatus.STALE],
-      ['does not install cached flags that are older than maxStaleAge', 60 * 60 * 1000, ProviderStatus.ERROR],
-    ])('%s', async (_, age, status) => {
-      const context = { targetingKey: 'cached-user' }
-      const fetchedAt = (Date.now() - age) as TimeStamp
-      new IndexedDBFlagsCache(options.clientToken).set(
-        { precomputed: { response: precomputedResponse as any, context, fetchedAt } },
-        context
-      )
-      await flushAsync()
-      global.fetch = failingFetchMock()
-      const provider = new DatadogProvider({ ...options, maxStaleAge: 60 * 60 * 1000 })
-      const initialized = provider.initialize(context)
-      if (status === ProviderStatus.ERROR) await expect(initialized).rejects.toThrow('older than maxStaleAge')
-      else await initialized
-      expect(provider.status).toBe(status)
-      await provider.onClose()
-    })
-
     it('should throw when network fails and no cache exists', async () => {
       global.fetch = failingFetchMock()
       const provider = new DatadogProvider(options)

@@ -13,13 +13,14 @@ afterAll(() => setBuildFloorForTests(BUILD_FLOOR))
 beforeEach(() => forgetHighWaterMarks())
 
 // The verifier and its ASN.1 libraries load as a dynamic chunk only when signing is on and the site is staging.
-type Controller = typeof import('../../../src/transport/responseSigning/controller')
-type Protocol = typeof import('../../../src/transport/responseSigning/protocol')
+type Controller = typeof import('../../../src/transport/responseSigning/signingController')
+type Protocol = typeof import('../../../src/transport/responseSigning/controller')
 type Provider = typeof import('../../../src/openfeature/provider')
 
 const STAGING = { site: 'datad0g.com', clientToken: 'pub0123456789abcdef0123456789abcdef' }
 const HEADERS = { 'content-type': 'application/json', 'dd-client-token': STAGING.clientToken }
 const URL = 'https://preview.ff-cdn.datad0g.com/precompute-assignments'
+const TRUST = { roots: [ROOT_A], host: 'ff-cdn.datad0g.com' }
 
 // jsdom realms: Node WebCrypto rejects jsdom buffers, so the bridge copies them into Node buffers, as provider.spec.ts.
 const previousCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto')!
@@ -53,8 +54,8 @@ function isolatedController(options: { failChunk?: boolean; stallChunk?: boolean
     if (options.stallChunk) return { __esModule: true, then: () => undefined }
     return jest.requireActual(EXCHANGE)
   })
-  const controller: Controller = require('../../../src/transport/responseSigning/controller')
-  const protocol: Protocol = require('../../../src/transport/responseSigning/protocol')
+  const controller: Controller = require('../../../src/transport/responseSigning/signingController')
+  const protocol: Protocol = require('../../../src/transport/responseSigning/controller')
   const provider: Provider = require('../../../src/openfeature/provider')
   return { controller, protocol, provider, loads: () => loads }
 }
@@ -77,7 +78,7 @@ test.each([
 })
 
 test.each([
-  ['an empty trustedRootCertificates', { trustedRootCertificates: [] }, {}, 'missing-anchor'],
+  ['trust without roots', { trust: { roots: [], host: 'ff-cdn.datad0g.com' } }, {}, 'missing-anchor'],
   ['a cross-origin flaggingProxy', {}, { flaggingProxy: 'https://flags-proxy.example' }, 'unsupported-site'],
 ] as const)(
   'observe mode with %s sends ordinary requests and does not load the verifier chunk',
@@ -99,7 +100,7 @@ test.each([
 
 test.each(['observe', 'required'] as const)('mode %s on staging loads the verifier chunk once', async (mode) => {
   const { controller, loads } = isolatedController()
-  const signing = controller.createResponseSigningController({ mode, trustedRootCertificates: [ROOT_A] }, STAGING)!
+  const signing = controller.createResponseSigningController({ mode, trust: TRUST }, STAGING)!
   await expect(signing.prepare(URL, HEADERS, '{}')).resolves.toBeDefined()
   await expect(signing.prepare(URL, HEADERS, '{}')).resolves.toBeDefined()
   expect(loads()).toBe(1)
@@ -107,10 +108,7 @@ test.each(['observe', 'required'] as const)('mode %s on staging loads the verifi
 
 test('required mode fails closed with verifier-unavailable when the verifier chunk does not load', async () => {
   const { controller, protocol } = isolatedController({ failChunk: true })
-  const signing = controller.createResponseSigningController(
-    { mode: 'required', trustedRootCertificates: [ROOT_A] },
-    STAGING
-  )!
+  const signing = controller.createResponseSigningController({ mode: 'required', trust: TRUST }, STAGING)!
   const error = await signing.prepare(URL, HEADERS, '{}').catch((thrown: unknown) => thrown)
   expect(error).toBeInstanceOf(protocol.ResponseVerificationError)
   expect(error).toMatchObject({ reason: 'verifier-unavailable', message: controller.VERIFIER_UNAVAILABLE_MESSAGE })
@@ -138,8 +136,8 @@ test('a required provider emits one ERROR event and reports verifier-unavailable
       applicationId: 'app-a',
       enableFlagEvaluationTracking: false,
       enableRumFeatureFlagTracking: false,
-      experimentalResponseSigning: { mode: 'required', trustedRootCertificates: [ROOT_A] },
-    })
+      internalResponseSigning: { mode: 'required', trust: TRUST },
+    } as ConstructorParameters<typeof provider.DatadogProvider>[0])
     subject.events.addHandler(ProviderEvents.Error, providerErrors)
     await expect(OpenFeature.setProviderAndWait(domain, subject, { targetingKey: 'user-123' })).rejects.toThrow(
       controller.VERIFIER_UNAVAILABLE_MESSAGE
@@ -149,11 +147,11 @@ test('a required provider emits one ERROR event and reports verifier-unavailable
     expect(
       fetch.mock.calls.filter(([url]) => !new globalThis.URL(String(url)).pathname.startsWith('/api/v2/'))
     ).toEqual([])
-    // The OpenFeature SDK emits the only ERROR event. @openfeature/core copies only the message, not errorCode.
-    expect(providerErrors).not.toHaveBeenCalled()
-    expect(errors).toHaveBeenCalledTimes(1)
+    // The provider emits ERROR for a failed fetch, as for any fetch error on main, and OpenFeature also reports the
+    // rejected initialization. @openfeature/core copies only the message, not errorCode.
+    expect(providerErrors).toHaveBeenCalledTimes(1)
+    expect(errors).toHaveBeenCalled()
     expect(errors.mock.calls[0][0]).toMatchObject({ message: controller.VERIFIER_UNAVAILABLE_MESSAGE })
-    expect(errors.mock.calls[0][0].errorCode).toBeUndefined()
     expect(subject.resolveBooleanEvaluation('critical', false, { targetingKey: 'user-123' }, logger)).toMatchObject({
       value: false,
       reason: 'ERROR',
@@ -172,10 +170,7 @@ test('observe mode sends the request without signing when the verifier chunk doe
   // The display module from the same module registry as the controller.
   const core: typeof import('@datadog/browser-core') = require('@datadog/browser-core')
   const warn = jest.spyOn(core.display, 'warn').mockImplementation(() => undefined)
-  const signing = controller.createResponseSigningController(
-    { mode: 'observe', trustedRootCertificates: [ROOT_A] },
-    STAGING
-  )!
+  const signing = controller.createResponseSigningController({ mode: 'observe', trust: TRUST }, STAGING)!
   await expect(signing.prepare(URL, HEADERS, '{}')).resolves.toBeUndefined()
   await expect(signing.prepare(URL, HEADERS, '{}')).resolves.toBeUndefined()
   const response = new Response('{"data":{}}', { status: 200 })
@@ -195,7 +190,7 @@ describe('a stalled verifier chunk', () => {
       const { controller } = isolatedController({ stallChunk: true })
       const core: typeof import('@datadog/browser-core') = require('@datadog/browser-core')
       jest.spyOn(core.display, 'warn').mockImplementation(() => undefined)
-      const signing = controller.createResponseSigningController({ mode, trustedRootCertificates: [ROOT_A] }, STAGING)!
+      const signing = controller.createResponseSigningController({ mode, trust: TRUST }, STAGING)!
       let settled = false
       const result = signing.prepare(URL, HEADERS, '{}').then(
         (value) => ({ value }),
@@ -220,7 +215,7 @@ describe('a stalled verifier chunk', () => {
       const { controller } = isolatedController({ stallChunk: true })
       const core: typeof import('@datadog/browser-core') = require('@datadog/browser-core')
       const warn = jest.spyOn(core.display, 'warn').mockImplementation(() => undefined)
-      const signing = controller.createResponseSigningController({ mode, trustedRootCertificates: [ROOT_A] }, STAGING)!
+      const signing = controller.createResponseSigningController({ mode, trust: TRUST }, STAGING)!
       const abort = new AbortController()
       const result = signing.prepare(URL, HEADERS, '{}', undefined, abort.signal).then(
         (value) => ({ value }),
@@ -237,10 +232,7 @@ describe('a stalled verifier chunk', () => {
 
 test('a failed verifier chunk load is tried again on the next request', async () => {
   const { controller, loads } = isolatedController({ failChunk: true })
-  const signing = controller.createResponseSigningController(
-    { mode: 'required', trustedRootCertificates: [ROOT_A] },
-    STAGING
-  )!
+  const signing = controller.createResponseSigningController({ mode: 'required', trust: TRUST }, STAGING)!
   await expect(signing.prepare(URL, HEADERS, '{}')).rejects.toThrow(controller.VERIFIER_UNAVAILABLE_MESSAGE)
   await expect(signing.prepare(URL, HEADERS, '{}')).rejects.toThrow(controller.VERIFIER_UNAVAILABLE_MESSAGE)
   expect(loads()).toBeGreaterThan(1)

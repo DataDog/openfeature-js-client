@@ -8,10 +8,11 @@ import { display } from '@datadog/browser-core'
 import type { DebugLogger } from '../../../src/debug'
 import type { FlaggingInitConfiguration } from '../../../src/domain/configuration'
 import { DatadogProvider } from '../../../src/openfeature/provider'
-import { createResponseSigningController } from '../../../src/transport/responseSigning/controller'
 import { setBuildFloorForTests } from '../../../src/transport/responseSigning/exchange'
 import { forgetHighWaterMarks } from '../../../src/transport/responseSigning/minimumNotBefore'
-import { BUILD_FLOOR, type SigningRequest } from '../../../src/transport/responseSigning/protocol'
+import { BUILD_FLOOR } from '../../../src/transport/responseSigning/protocol'
+import type { SigningRequest } from '../../../src/transport/responseSigning/rfc9421'
+import { createResponseSigningController } from '../../../src/transport/responseSigning/signingController'
 import { FIXTURE_NOW, loadCredential, ROOT_A } from './chainFixtures'
 import { type SignOptions, signResponse } from './rfc9421Fixtures'
 import { cryptoBridge } from './webcrypto'
@@ -20,6 +21,7 @@ beforeAll(() => setBuildFloorForTests(0))
 afterAll(() => setBuildFloorForTests(BUILD_FLOOR))
 
 const credential = loadCredential('two-intermediates')
+const TRUST = { roots: [ROOT_A], host: 'ff-cdn.datad0g.com' }
 const context = { targetingKey: 'user-123' }
 const payload = JSON.stringify({
   data: {
@@ -67,8 +69,8 @@ afterEach(async () => {
 function provider(mode: 'observe' | 'required') {
   const result = new DatadogProvider({
     ...defaultOptions,
-    experimentalResponseSigning: { mode, trustedRootCertificates: [ROOT_A] },
-  })
+    internalResponseSigning: { mode, trust: TRUST },
+  } as FlaggingInitConfiguration)
   providers.push(result)
   return result
 }
@@ -99,11 +101,10 @@ function edge(options: SignOptions = {}, change?: (signed: ReturnType<typeof sig
     const request: SigningRequest = {
       url: String(url),
       method: 'POST',
-      headers: new Headers(init.headers),
       body: new TextEncoder().encode(init.body as string),
       fieldLines: lines,
     }
-    const nonce = /nonce="([0-9a-f]{32})"/.exec(request.headers.get('accept-signature') ?? '')?.[1]
+    const nonce = /nonce="([0-9a-f]{32})"/.exec(new Headers(init.headers).get('accept-signature') ?? '')?.[1]
     const signed = signResponse(request, credential, { body: payload, nonce, ...options })
     change?.(signed)
     return response(signed)
@@ -154,11 +155,7 @@ test('debug logs report the rule code, and errors report only the shared reason 
     event: (name, fields) => events.push([name, fields?.()]),
     child: () => debug,
   }
-  const signing = createResponseSigningController(
-    { mode: 'observe', trustedRootCertificates: [ROOT_A] },
-    { site: 'datad0g.com' },
-    debug
-  )!
+  const signing = createResponseSigningController({ mode: 'observe', trust: TRUST }, { site: 'datad0g.com' }, debug)!
   jest.spyOn(display, 'warn').mockImplementation(() => undefined)
   const request = await signing.prepare(
     'https://preview.ff-cdn.datad0g.com/precompute-assignments',
@@ -190,11 +187,7 @@ describe('the edge signing-skipped header', () => {
     return { events, debug }
   }
   async function exchange(mode: 'observe' | 'required', skipped: string, debug: DebugLogger) {
-    const signing = createResponseSigningController(
-      { mode, trustedRootCertificates: [ROOT_A] },
-      { site: 'datad0g.com' },
-      debug
-    )!
+    const signing = createResponseSigningController({ mode, trust: TRUST }, { site: 'datad0g.com' }, debug)!
     const request = await signing.prepare(
       'https://preview.ff-cdn.datad0g.com/precompute-assignments',
       { 'content-type': 'application/json', 'dd-client-token': 'pub' },
