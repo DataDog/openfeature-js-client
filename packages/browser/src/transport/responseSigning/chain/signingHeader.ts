@@ -2,15 +2,18 @@ import { ChainError, decodeBase64, decodeCertificate, spkiPin } from './certific
 import { chainTrustForEndpoint } from './endpoints'
 
 /**
- * The `dd-ffe-signing` request header: the profiles this build verifies and the `pin-sha256` of each bundled root of
- * the endpoint, in pin order. An RFC 9651 dictionary, the same for every install of a build. It is a hint, not a
- * covered component: the client verifies against its own pins whatever the edge does with it.
+ * The `x-dd-feature-flags-signing` request header: the profiles this build verifies and the `pin-sha256` of each
+ * bundled root of the endpoint, in pin order. An RFC 9651 dictionary, the same for every install of a build. It is a
+ * hint, not a covered component: the client verifies against its own pins whatever the edge does with it.
  * INTERNAL: no package entry point exports or imports this module, so it is not in a published bundle.
  */
-export const SIGNING_HEADER = 'dd-ffe-signing'
+export const SIGNING_HEADER = 'x-dd-feature-flags-signing'
 const PROFILES = ['ffe-v1']
 
-/** The `dd-ffe-signing` value for `endpoint`, or undefined for an endpoint without trust or without a decodable root. */
+/**
+ * The `x-dd-feature-flags-signing` value for `endpoint`, or undefined for an endpoint without trust or without a
+ * decodable root.
+ */
 export async function signingHeaderValue(endpoint: URL): Promise<string | undefined> {
   const trust = chainTrustForEndpoint(endpoint)
   if (!trust) return undefined

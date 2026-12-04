@@ -38,7 +38,10 @@ export type ChainResult =
       leaf: ParsedCertificate
       /** The P-256 key of the leaf, for the payload signature. */
       leafKey: CryptoKey
-      /** The `pin-sha256` (base64 SHA-256 of the DER SPKI) of the root that the chain ended at, as in `dd-ffe-signing`. */
+      /**
+       * The `pin-sha256` (base64 SHA-256 of the DER SPKI) of the root that the chain ended at, as in the
+       * `x-dd-feature-flags-signing` request header.
+       */
       anchorKey: string
     }
   | {
