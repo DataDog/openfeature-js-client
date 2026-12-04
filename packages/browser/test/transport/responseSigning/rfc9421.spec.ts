@@ -276,11 +276,11 @@ describe('signedRequest', () => {
     await expect(signedRequest(url, { 'dd-client-token': 'a', 'dd-service': 'a,b' }, '{}')).rejects.toThrow(
       'unsupported-request'
     )
-    await expect(signedRequest(url, { 'dd-client-token': 'a', 'DD-FFE-Signing': 'x' }, '{}')).rejects.toThrow(
-      'unsupported-request'
-    )
+    await expect(
+      signedRequest(url, { 'dd-client-token': 'a', 'X-DD-Feature-Flags-Signing': 'x' }, '{}')
+    ).rejects.toThrow('unsupported-request')
   })
-  test('sends the dd-ffe-signing hint with the pin of the staging root, outside the signature', async () => {
+  test('sends the x-dd-feature-flags-signing hint with the pin of the staging root, outside the signature', async () => {
     // openssl x509 -pubkey | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | base64
     const value = 'profiles=("ffe-v1"), anchors=(:3ujO5rUEw4vgI4KKr00NYc9q4ZJJszrtzCNUt9HQzQc=:)'
     await expect(signingHint([stagingRoot.certificateDerBase64])).resolves.toBe(value)
@@ -290,11 +290,11 @@ describe('signedRequest', () => {
       '{}',
       [stagingRoot.certificateDerBase64]
     )
-    expect(request.headers.get('dd-ffe-signing')).toBe(value)
-    expect(request.headers.get('accept-signature')).not.toContain('dd-ffe-signing')
-    expect((await signedRequest('https://preview.ff-cdn.datad0g.com/p', {}, '{}')).headers.has('dd-ffe-signing')).toBe(
-      false
-    )
+    expect(request.headers.get('x-dd-feature-flags-signing')).toBe(value)
+    expect(request.headers.get('accept-signature')).not.toContain('x-dd-feature-flags-signing')
+    expect(
+      (await signedRequest('https://preview.ff-cdn.datad0g.com/p', {}, '{}')).headers.has('x-dd-feature-flags-signing')
+    ).toBe(false)
   })
   test('a response to an SDK request verifies end to end', async () => {
     const request = await signedRequest(

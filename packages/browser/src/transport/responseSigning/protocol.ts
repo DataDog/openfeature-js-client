@@ -23,7 +23,7 @@ export const SIGNING_SKIPPED_HEADER = 'x-datadog-feature-flags-signing-skipped'
  * component, so a changed value can only make verification fail closed. It is not CORS-safelisted: the edge must list it
  * in Access-Control-Allow-Headers.
  */
-export const SIGNING_HINT_HEADER = 'dd-ffe-signing'
+export const SIGNING_HINT_HEADER = 'x-dd-feature-flags-signing'
 /**
  * Clock tolerance in seconds. A proof can be issued at most this far in the future. Verified flags stay current
  * after a backward clock step of at most this size. A larger step is handled as proof expiry.
@@ -88,7 +88,7 @@ export interface VerifiedResponse {
   expiresAt: number
   /** SHA-256 hex of the DER of the trust anchor that the chain ended at. */
   anchorKey: string
-  /** The pin of that trust anchor, as in the `dd-ffe-signing` anchors list. */
+  /** The pin of that trust anchor, as in the `x-dd-feature-flags-signing` anchors list. */
   anchorPin: string
   /** notBefore of the leaf that signed the response, unix seconds. */
   leafNotBefore: number

@@ -545,7 +545,7 @@ export function acceptSignature(nonce: string): string {
   return `${SIGNATURE_LABEL}=(${list});nonce="${nonce}";tag="${SIGNATURE_TAG}";alg="${SIGNATURE_ALG}"`
 }
 
-/** The profile tags that the client can verify, for the `dd-ffe-signing` hint. */
+/** The profile tags that the client can verify, for the `x-dd-feature-flags-signing` hint. */
 export const SIGNING_PROFILES = ['ffe-v1'] as const
 const pins = new WeakMap<readonly string[], Promise<string[]>>()
 
@@ -571,7 +571,7 @@ export function anchorPins(roots: readonly string[]): Promise<string[]> {
 }
 
 /**
- * The `dd-ffe-signing` value, an RFC 9651 dictionary: `profiles` lists the profile tags that the client verifies, and
+ * The `x-dd-feature-flags-signing` value, an RFC 9651 dictionary: `profiles` lists the profile tags that the client verifies, and
  * `anchors` the pin-sha256 of each pinned root, in pin order. It has no device, user or app value.
  */
 export async function signingHint(roots: readonly string[]): Promise<string> {
@@ -592,7 +592,7 @@ export async function signedRequest(
   url: string,
   headers: Record<string, string>,
   body: string,
-  /** The pinned roots. With none, the request has no `dd-ffe-signing` hint. */
+  /** The pinned roots. With none, the request has no `x-dd-feature-flags-signing` hint. */
   roots: readonly string[] = []
 ): Promise<SigningRequest> {
   const lines: Array<[string, string]> = []
