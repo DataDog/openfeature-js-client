@@ -36,6 +36,7 @@ import {
 } from '../../../../src/transport/responseSigning/chain/certificate'
 import { chainTrustForEndpoint } from '../../../../src/transport/responseSigning/chain/endpoints'
 import stagingRoot from '../../../../src/transport/responseSigning/chain/staging-root.json'
+import previousStagingRoot from './previous-staging-root.json'
 import { verifyChain, verifyChainWithTrust } from '../../../../src/transport/responseSigning/chain/verifyChain'
 import { bytes, loadCases, useNodeWebCrypto } from './corpus'
 
@@ -560,20 +561,21 @@ describe('feature-flags-v1 algorithm rules', () => {
 })
 
 describe('endpoint table', () => {
-  const STAGING_ROOT_SHA256 = '0e469f3cecc9cd51fd64373879636540512d56e99eecd70361c78b98c47ea934'
-  test('the staging root is the Datadog Customer Signing Root CA - staging', () => {
+  const STAGING_ROOT_SHA256 = 'ea20c4296cb15a5ca06ab2a66fa477bc46084cc35793a2d7484128d134156d0b'
+  test('the staging root is the Remote Config test root Attestation Root R1, without an AKI', () => {
     const der = Buffer.from(stagingRoot.certificateDerBase64, 'base64')
     expect(createHash('sha256').update(der).digest('hex')).toBe(STAGING_ROOT_SHA256)
     expect(stagingRoot.sha256).toBe(STAGING_ROOT_SHA256)
     const certificate = new X509Certificate(der)
-    expect(certificate.subject).toBe(`CN=${stagingRoot.subject.slice(3)}`)
-    expect(certificate.subject).toBe('CN=Datadog Customer Signing Root CA - staging')
+    expect(certificate.subject).toBe('CN=Attestation Root R1\nO=Datadog Inc.\nOU=Remote Config')
     expect(certificate.issuer).toBe(certificate.subject)
     expect(certificate.ca).toBe(true)
     expect(certificate.verify(certificate.publicKey)).toBe(true)
     const anchor = parseCertificate(decodeBase64(stagingRoot.certificateDerBase64, 4096), 'anchor')
     expect(Buffer.from(anchor.ski).toString('hex')).toBe(stagingRoot.subjectKeyIdentifier)
-    expect(anchor.pathLength).toBe(2)
+    // No pathLenConstraint, and no AKI: the root AKI is optional in the profile.
+    expect(anchor.pathLength).toBeUndefined()
+    expect(anchor.aki).toBeUndefined()
   })
   test('the staging endpoint has exactly the staging root and host; no other endpoint has trust', () => {
     expect(chainTrustForEndpoint(new URL('https://preview.ff-cdn.datad0g.com/precompute-assignments'))).toEqual({
@@ -818,16 +820,19 @@ describe('leaf SAN names', () => {
     accepts({ leaf: [eku(CODE_SIGNING), san(HOST, `api.${HOST}`)] }))
 })
 
-test('the real us1.staging DC intermediate links to the staging root', async () => {
+test('the real us1.staging DC intermediate links to the previous staging root, not to the pinned one', async () => {
   const pem = readFileSync(join(__dirname, 'staging-us1-dc-intermediate.pem'), 'utf8')
   const dc = parseCertificate(
     new Uint8Array(Buffer.from(pem.replace(/-----(BEGIN|END) CERTIFICATE-----|\s+/g, ''), 'base64')),
     'intermediate',
     1
   )
-  const root = parseCertificate(decodeBase64(stagingRoot.certificateDerBase64, 4096), 'anchor')
+  const root = parseCertificate(decodeBase64(previousStagingRoot.certificateDerBase64, 4096), 'anchor')
   expect(dc.pathLength).toBe(1)
   await expect(verifyChild(dc, root, 'chain-root')).resolves.toBeUndefined()
+  await expect(
+    verifyChild(dc, parseCertificate(decodeBase64(stagingRoot.certificateDerBase64, 4096), 'anchor'), 'chain-root')
+  ).rejects.toThrow(new ChainError('chain-root'))
   await expect(verifyChild(dc, parseCertificate(bytes(base.root_b64), 'anchor'), 'chain-root')).rejects.toThrow(
     new ChainError('chain-root')
   )
