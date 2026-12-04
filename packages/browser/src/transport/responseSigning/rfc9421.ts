@@ -34,7 +34,6 @@ const MAX_SIGNED_REQUEST = 1024 * 1024
 const MAX_SIGNED_RESPONSE = 2 * 1024 * 1024
 const MAX_CERTIFICATE = 4096
 const MAX_INTERMEDIATES = 3
-const MAX_BASE64_CERTIFICATE = 4 * Math.ceil(MAX_CERTIFICATE / 3)
 /** Rule 9: a proof can be issued at most this far in the future. */
 const CLOCK_TOLERANCE_SECONDS = 30
 /** Rule 9: the longest proof window. */
@@ -310,7 +309,7 @@ interface CheckedRequest {
 }
 
 /** Step 1: the SDK's own request. A failure here is the SDK's error, so it maps to `unsupported-request`. */
-function validateSigningRequest(request: SigningRequest): CheckedRequest {
+async function validateSigningRequest(request: SigningRequest): Promise<CheckedRequest> {
   let url: URL
   try {
     url = new URL(request.url)
@@ -358,8 +357,7 @@ function validateSigningRequest(request: SigningRequest): CheckedRequest {
 
   const digest = requestValues(lines, CONTENT_DIGEST_HEADER)
   check(digest.length === 1, 'request-digest')
-  // The hash comparison is asynchronous; see checkResponse.
-  digestValue(digest[0], 'request-digest')
+  check(equalBytes(digestValue(digest[0], 'request-digest'), await sha256(request.body)), 'request-digest')
 
   for (const name of ALLOWED_REQUEST_HEADERS) {
     const values = requestValues(lines, name)
@@ -448,9 +446,9 @@ function proofCertificates(
   chainValue: string
 ): { leafDer: Uint8Array; intermediateDers: Uint8Array[] } {
   const leafDer = base64(certificateValue, MAX_CERTIFICATE, 'certificate-base64', 'certificate-size')
-  check(chainValue.length <= MAX_INTERMEDIATES * (MAX_BASE64_CERTIFICATE + 1) - 1, 'chain-count')
-  // An empty value has no entries. checkResponse reports an empty header earlier, as missing-proof.
-  const entries = chainValue === '' ? [] : chainValue.split(',')
+  // An empty value has no entries. checkResponse reports an empty header earlier, as missing-proof. The split stops
+  // after one entry more than the limit, so a long header costs no more than four entries.
+  const entries = chainValue === '' ? [] : chainValue.split(',', MAX_INTERMEDIATES + 1)
   check(entries.length >= 1 && entries.length <= MAX_INTERMEDIATES, 'chain-count')
   const intermediateDers = entries.map((entry) => base64(entry, MAX_CERTIFICATE, 'chain-encoding', 'certificate-size'))
   return { leafDer, intermediateDers }
@@ -468,9 +466,7 @@ function checkSignatureEncoding(signature: Uint8Array): void {
 async function parseProof(request: SigningRequest, response: SigningResponse, now: number): Promise<ParsedProof> {
   cryptoProvider()
   // Step 1.
-  const { url, nonce, requested, lines } = validateSigningRequest(request)
-  const requestDigest = digestValue(requestValues(lines, CONTENT_DIGEST_HEADER)[0], 'request-digest')
-  check(equalBytes(requestDigest, await sha256(request.body)), 'request-digest')
+  const { url, nonce, requested, lines } = await validateSigningRequest(request)
   check(response.body.length <= MAX_SIGNED_RESPONSE, 'response-too-large')
   // Step 2.
   check(response.status === 200, 'response-status')
@@ -498,11 +494,7 @@ async function parseProof(request: SigningRequest, response: SigningResponse, no
     if (requestValues(lines, name).length) check(coveredKeys.includes(`${name};req`), 'request-header-not-covered')
   }
 
-  // Step 5: rule 6. Only the six named parameters are allowed.
-  check(
-    input.params.every(([key]) => SIGNATURE_PARAMETERS.includes(key)),
-    'parameter-unknown'
-  )
+  // Step 5: rule 6. The six named parameters, then no other parameter.
   check(stringParameter(input, 'alg', 'parameter-alg') === SIGNATURE_ALG, 'parameter-alg')
   check(stringParameter(input, 'tag', 'parameter-tag') === SIGNATURE_TAG, 'parameter-tag')
   check(stringParameter(input, 'nonce', 'parameter-nonce') === nonce, 'parameter-nonce')
@@ -510,6 +502,10 @@ async function parseProof(request: SigningRequest, response: SigningResponse, no
   check(/^[0-9a-f]{64}$/.test(keyid), 'parameter-keyid')
   const created = integerParameter(input, 'created', 'parameter-created')
   const expires = integerParameter(input, 'expires', 'parameter-expires')
+  check(
+    input.params.every(([key]) => SIGNATURE_PARAMETERS.includes(key)),
+    'parameter-unknown'
+  )
 
   // Step 6.
   const { leafDer, intermediateDers } = proofCertificates(certificateValue, chainValue)

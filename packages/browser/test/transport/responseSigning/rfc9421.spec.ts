@@ -140,6 +140,11 @@ describe('accepted responses', () => {
       await rejectsResponse({ params }, 'parameter-unknown')
     }
   })
+  test('rule 6: a wrong alg with an unknown parameter reports parameter-alg, the first failing rule', async () => {
+    const keyid = createHash('sha256').update(Buffer.from(credential.leafBase64, 'base64')).digest('hex')
+    const params = `;created=${FIXTURE_NOW};expires=${FIXTURE_NOW + 300};nonce="${NONCE}";keyid="${keyid}";alg="ed25519";tag="${TAG}";x=1`
+    await rejectsResponse({ params }, 'parameter-alg')
+  })
   test('rule 6: ;req=?1 is the same value as ;req, and the base serializes it as ;req', async () => {
     const { request, response } = signed({
       signatureInput: (value) => value.replace('"@method";req', '"@method";req=?1'),
@@ -242,6 +247,20 @@ describe('step 1: the SDK request (unsupported-request)', () => {
     )
     await rejectsRequest({ extra: [['dd-service', 'a\tb']] }, 'request-header-not-ascii')
     await rejectsRequest({ extra: [['dd-application-id', 'a,b']] }, 'combined-semantic-header')
+  })
+  test('the first failing rule wins: a changed body and a repeated header report request-digest', async () => {
+    const request = signingRequest({
+      extra: [
+        ['dd-service', 'a'],
+        ['dd-service', 'b'],
+      ],
+    })
+    const response = signResponse(signingRequest(), credential)
+    await expectRule(
+      verify({ ...request, body: new Uint8Array(Buffer.from('{}')) }, response),
+      'request-digest',
+      'unsupported-request'
+    )
   })
   test('an http URL or a fragment is request-shape', async () => {
     await rejectsRequest({ url: 'http://preview.ff-cdn.datad0g.com/precompute-assignments' }, 'request-shape')
@@ -406,6 +425,11 @@ describe('steps 6 and 7: proof headers and covered values (rule 5)', () => {
           `${credential.intermediatesBase64[0]},${'A'.repeat(5500)}`
         ),
       },
+      'certificate-size'
+    )
+    // One entry over the size limit is certificate-size, not chain-count: the count is valid.
+    await rejectsResponse(
+      { after: replace('x-datadog-feature-flags-signing-chain', 'A'.repeat(17000)) },
       'certificate-size'
     )
     const four = [...credential.intermediatesBase64, ...credential.intermediatesBase64].slice(0, 4).join(',')
