@@ -2,8 +2,8 @@ import { getGlobalObject } from '@datadog/browser-core'
 import type { PrecomputedFlag } from '@datadog/flagging-core'
 import { ErrorCode, type EvaluationDetails, type FlagValue, type HookContext } from '@openfeature/web-sdk'
 import {
-  encodeExtendedEvaluationDetails,
   EXTENDED_EVALUATION_DETAILS_METADATA_KEY,
+  encodeExtendedEvaluationDetails,
 } from '../../../core/src/evaluation/extended-evaluation-details'
 import { bindPrecomputedDependencyEvaluations } from '../../../core/src/evaluation/precomputed-dependencies'
 import type { DDRum } from '../../src/openfeature/rumIntegration'
