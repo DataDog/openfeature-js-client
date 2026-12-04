@@ -3,7 +3,9 @@ import { execFileSync } from 'node:child_process'
 import { channel } from 'node:diagnostics_channel'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import path from 'node:path'
 import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { DatadogNodeServerProvider } from '@datadog/openfeature-node-server'
 import {
   ConfigurationFetchError,
@@ -23,7 +25,9 @@ const cjs = require('@datadog/openfeature-node-server/rules-based')
 const { loadOpenFeature } = require('./openfeature.cjs')
 const OpenFeature = loadOpenFeature(require)
 
-const fixtureRoot = new URL('../packages/core/test/ffe-system-test-data/', import.meta.url)
+const fixtureRoot = pathToFileURL(
+  path.join(process.env.NODE_INSTALL_REPOSITORY, 'packages/core/test/ffe-system-test-data/')
+)
 const configuration = JSON.parse(readFileSync(new URL('ufc-config.json', fixtureRoot), 'utf8'))
 const doLogCases = JSON.parse(
   readFileSync(new URL('evaluation-cases/test-case-dolog-required.json', fixtureRoot), 'utf8')
