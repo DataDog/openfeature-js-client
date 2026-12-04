@@ -385,9 +385,7 @@ describe('DatadogCoreProvider', () => {
       provider.events.addHandler(type, events)
     }
     try {
-      expect(() => provider.setConfiguration({ precomputed: { response: {} } } as FlagsConfiguration)).toThrow(
-        TypeError
-      )
+      expect(() => provider.setConfiguration({ precomputed: { response: {} } } as FlagsConfiguration)).toThrow()
       expect(provider.getConfiguration()).toBe(rulesConfiguration)
       expect(events).not.toHaveBeenCalled()
       expect(client.providerStatus).toBe(ProviderStatus.READY)

@@ -741,7 +741,7 @@ import {
 
 `setConfiguration()` returns `false` when neither rules nor precomputed assignments decoded. Rejection preserves the active configuration, provider status, and exposure deduplication identity. Check the return value to detect rejection: it emits no lifecycle event or rejection telemetry. A fixed warning and opt-in debug diagnostics are available locally. Rejected initial input leaves the provider unconfigured; if no configuration was loaded, `initialize()` rejects with `PROVIDER_NOT_READY` and "No flags configuration has been set".
 
-`true` means a decoded capability was installed, not that it is usable for the current context. A precomputed-only snapshot for another context or without the required experimentation opt-out acknowledgement replaces the previous configuration. An initialized provider then enters `ERROR`, and evaluations return defaults with `INVALID_CONTEXT`. A usable replacement recovers the provider with `Ready` followed by `ConfigurationChanged`. A decoded capability remains usable when its sibling failed to parse.
+`true` means a decoded capability was installed, not that it is usable for the current context. A precomputed-only snapshot for another context or without the required experimentation opt-out acknowledgement replaces the previous configuration. An initialized provider then enters `ERROR`, and evaluations return defaults with `INVALID_CONTEXT` (or `PARSE_ERROR` when its rules failed to decode). A usable replacement recovers the provider with `Ready` followed by `ConfigurationChanged`. A decoded capability remains usable when its sibling failed to parse.
 
 For static initialization, a context-specific precomputed configuration must use the OpenFeature context for which it was computed. Use `getPrecomputedContext()` to access a detached copy through the supported API. An empty context (`{}`) is treated literally and does not select the embedded context.
 
@@ -804,7 +804,9 @@ const client = OpenFeature.getClient('datadog-core')
 client.addHooks(...tracking.hooks)
 
 // Later, when replacing the active flag configuration before another evaluation:
-provider.setConfiguration(nextConfiguration)
+if (!provider.setConfiguration(nextConfiguration)) {
+  console.warn('Flag configuration update rejected; previous configuration retained')
+}
 
 // When this client no longer needs tracking:
 client.clearHooks()
