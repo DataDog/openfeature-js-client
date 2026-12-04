@@ -5,7 +5,8 @@ import { chainTrustForEndpoint } from './endpoints'
  * The `x-dd-feature-flags-signing` request header: the profiles this build verifies and the `pin-sha256` of each
  * bundled root of the endpoint, in pin order. An RFC 9651 dictionary, the same for every install of a build. It is a
  * hint, not a covered component: the client verifies against its own pins whatever the edge does with it.
- * INTERNAL: no package entry point exports or imports this module, so it is not in a published bundle.
+ * INTERNAL: no package entry point exports or imports this module. tsc emits it to cjs/ and esm/, but the
+ * exports map does not expose it and the CDN bundle does not include it.
  */
 export const SIGNING_HEADER = 'x-dd-feature-flags-signing'
 const PROFILES = ['feature-flags-v1']

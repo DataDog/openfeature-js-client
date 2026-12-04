@@ -6,10 +6,12 @@ import {
   KeyUsage,
   SubjectKeyIdentifier,
 } from '@peculiar/asn1-x509'
+import type { VerificationFailure } from '../controller'
 
 /**
  * Certificate parsing for the response signing chain verifier (PROFILE.md rule 8 with the RC certificate profile).
- * INTERNAL: no package entry point exports or imports this module, so it is not in a published bundle.
+ * INTERNAL: no package entry point exports or imports this module. tsc emits it to cjs/ and esm/, but the
+ * exports map does not expose it and the CDN bundle does not include it.
  */
 
 export const MAX_CERTIFICATE = 4096
@@ -24,13 +26,16 @@ export const MAX_PATH_LENGTH = 255
 const ECDSA_SHA256 = '1.2.840.10045.4.3.2'
 const P256_PARAMETERS = new Uint8Array([6, 8, 42, 134, 72, 206, 61, 3, 1, 7])
 
-export type ChainFailure =
+/** The SDK reasons of the chain verifier: a subset of the controller reasons, so the wiring can pass them on. */
+export type ChainFailure = Extract<
+  VerificationFailure,
   | 'unavailable-crypto'
   | 'unsupported-site'
   | 'missing-anchor'
   | 'invalid-proof'
   | 'invalid-certificate'
   | 'expired-proof'
+>
 
 /**
  * The rule codes of the feature-flags-v1 corpus (`rule_code`, PROFILE.md rule 8 with the RC certificate profile), as Android
@@ -288,9 +293,10 @@ function minimalNamedBits(der: Uint8Array): boolean {
  * the rules compare it only with the intermediate count and 255. A negative value fails `rule`.
  */
 function parseBasicConstraints(der: Uint8Array, rule: ChainRule): { cA: boolean; pathLength?: number } {
-  // checkDer has accepted the value: minimal lengths, and an extension value is far below 128 bytes here.
-  requireCondition(der[0] === 0x30 && der[1] === der.length - 2, rule)
-  let offset = 2
+  // checkDer has accepted the value: minimal lengths, short or long form.
+  const [start, end] = content(der, 0)
+  requireCondition(der[0] === 0x30 && end === der.length, rule)
+  let offset = start
   let cA = false
   // DER omits the DEFAULT FALSE value, so an encoded cA must be TRUE.
   if (der[offset] === 0x01) {
@@ -301,13 +307,12 @@ function parseBasicConstraints(der: Uint8Array, rule: ChainRule): { cA: boolean;
   let pathLength: number | undefined
   if (offset < der.length) {
     requireCondition(der[offset] === 0x02, rule)
-    const length = der[offset + 1]
-    const end = offset + 2 + length
-    requireCondition(length > 0 && end === der.length && !(der[offset + 2] & 0x80), rule)
+    const [integerStart, integerEnd] = content(der, offset)
+    requireCondition(integerEnd > integerStart && integerEnd === der.length && !(der[integerStart] & 0x80), rule)
     pathLength = 0
-    for (let index = offset + 2; index < end && pathLength < Number.MAX_SAFE_INTEGER; index++)
+    for (let index = integerStart; index < integerEnd && pathLength < Number.MAX_SAFE_INTEGER; index++)
       pathLength = Math.min(pathLength * 256 + der[index], Number.MAX_SAFE_INTEGER)
-    offset = end
+    offset = integerEnd
   }
   requireCondition(offset === der.length, rule)
   return { cA, pathLength }

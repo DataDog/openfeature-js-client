@@ -18,7 +18,8 @@ import { type ChainTrust, chainTrustForEndpoint } from './endpoints'
 
 /**
  * The response signing certificate chain verifier: leaf -> 1 to 3 intermediates -> a bundled root.
- * INTERNAL: no package entry point exports or imports this module, so it is not in a published bundle.
+ * INTERNAL: no package entry point exports or imports this module. tsc emits it to cjs/ and esm/, but the
+ * exports map does not expose it and the CDN bundle does not include it.
  */
 
 /** Intermediates: index 0 issued the leaf. */

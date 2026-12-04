@@ -7,8 +7,9 @@ from the repository root.
 
 - `rfc9421Conformance.spec.ts` runs all 264 response cases and pins the manifest hash.
   To update, move the pin, review the corpus diff, and change `MANIFEST_SHA256`.
-- `chain/featureFlagsV1Chain.spec.ts` runs all 1,135 chain cases of
-  `response-signing/rc-detached/feature-flags-v1/` and pins the hash of each case file.
+- `chain/featureFlagsV1Chain.spec.ts` runs all 1,135 cases of
+  `response-signing/rc-detached/feature-flags-v1/` (873 chain cases and 262 Wycheproof leaf signature
+  cases) and pins the hash and the case count of each case file.
 
 After #95 merges, move the pin to its merge commit.
 

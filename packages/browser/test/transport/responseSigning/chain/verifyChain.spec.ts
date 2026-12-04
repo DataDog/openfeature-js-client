@@ -329,6 +329,11 @@ describe('certificate profile', () => {
     rejects({ intermediates: [[caBasic(0)], [caBasic(256)]] }, 'intermediate-path-length'))
   test('intermediate[1] pathLen 0 is rejected: pathLen >= index', () =>
     rejects({ intermediates: [[caBasic(0)], [caBasic(0)]] }, 'intermediate-path-length'))
+  test('a critical cA TRUE basicConstraints with a 123-byte pathLen is intermediate-path-length, as the reference', () =>
+    rejects(
+      { intermediates: [[rawExtension('2.5.29.19', `308180${'0101ff'}027b01${'00'.repeat(122)}`)], [caBasic(1)]] },
+      'intermediate-path-length'
+    ))
   test('a non-critical intermediate basicConstraints is rejected', () =>
     rejects({ intermediates: [[caBasic(0, false)], [caBasic(1)]] }, 'intermediate-basic-constraints'))
   test('root pathLen 256 is rejected', () => rejects({ root: [caBasic(256)] }, 'root-path-length'))
@@ -900,5 +905,46 @@ describe('each layer on its own', () => {
         patchLeaf(nodes, `0603551d0e04160414${ski}`, `0603551d0e01010004130411${ski.slice(0, 34)}`)
       })
     ).toEqual(ENCODING_REJECT)
+  })
+})
+
+describe('browser codes and the reference order', () => {
+  const corpusChain = () => [bytes(base.leaf_b64), base.intermediates_b64.map(bytes)] as const
+  test('an unknown endpoint is unsupported-site before chain-count', async () => {
+    expect(await verifyChain(bytes(base.leaf_b64), [], new URL('https://proxy.test/assign'), NOW, AT_NOW)).toEqual({
+      ok: false,
+      reason: 'unsupported-site',
+      rule: 'unsupported-site',
+    })
+  })
+  test('in an insecure context (crypto without subtle) the result is unavailable-crypto', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'crypto')!
+    Object.defineProperty(globalThis, 'crypto', { configurable: true, value: { getRandomValues: () => undefined } })
+    try {
+      const [leaf, intermediates] = corpusChain()
+      expect(
+        await verifyChainWithTrust(leaf, intermediates, { roots: [base.root_b64], host: HOST }, NOW, AT_NOW)
+      ).toEqual({ ok: false, reason: 'unavailable-crypto', rule: 'unavailable-crypto' })
+    } finally {
+      Object.defineProperty(globalThis, 'crypto', descriptor)
+    }
+  })
+  test('with several roots, a failure that is not chain-root wins over chain-root, in either order', async () => {
+    const nodes = chain({ root: [caBasic(2), eku(PRIVATE_EKU)] })
+    const other = b64(chain().root)
+    for (const roots of [
+      [other, b64(nodes.root)],
+      [b64(nodes.root), other],
+    ]) {
+      expect(
+        await verifyChainWithTrust(
+          nodes.leaf.der,
+          nodes.intermediates.map(({ der }) => der),
+          { roots, host: HOST },
+          NOW,
+          AT_NOW
+        )
+      ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'root-eku' })
+    }
   })
 })

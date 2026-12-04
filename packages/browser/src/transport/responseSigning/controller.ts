@@ -14,6 +14,7 @@ export type ResponseSigningMode = 'off' | 'observe' | 'required'
 
 export type VerificationFailure =
   | 'unsupported-request'
+  | 'unsupported-site'
   | 'unavailable-crypto'
   | 'missing-anchor'
   | 'missing-proof'
