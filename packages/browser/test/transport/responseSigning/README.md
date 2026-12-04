@@ -23,7 +23,7 @@ them adds no runtime network requests, certificate fetches or trust anchors.
 
 The RFC 9421 (v1 profile) corpus comes from a second submodule,
 `../../ffe-response-signing-v1-data`, pinned to DataDog/ffe-system-test-data#95 at
-`82c96bbd079e601c8019657ccb2aa2864770d58c`. That revision replaces the files that
+`97dbcf6c9a042de4ab6740ee95daffdff44d10ab`. That revision replaces the files that
 `verification.spec.ts` reads, so the two verifiers use separate pins. Initialize it with
 `git submodule update --init packages/browser/test/ffe-response-signing-v1-data`.
 `rfc9421Conformance.spec.ts` runs all 264 response cases and pins the manifest hash; to

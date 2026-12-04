@@ -15,13 +15,14 @@ import { checkResponse, verifySignature } from '../../../src/transport/responseS
 
 const directory = join(__dirname, '../../ffe-response-signing-v1-data/response-signing/v1')
 /**
- * ffe-system-test-data#95 at 82c96bbd079e601c8019657ccb2aa2864770d58c. Update with the submodule pin, after a review of
+ * ffe-system-test-data#95 at 97dbcf6c9a042de4ab6740ee95daffdff44d10ab. Update with the submodule pin, after a review of
  * the corpus changes.
  */
-const MANIFEST_SHA256 = '59f47e2fb79d6f4ce898719ff9ebe1919e8b250ef2531688c9e28cc7149b2e5b'
+const MANIFEST_SHA256 = '9931ccf3228ee5731470a15118b9c6541762d43ea8596ea6723f4cb11931cfb2'
 /** The chain rules of PROFILE.md rule 8, which the caller checks after the RFC 9421 verifier. */
 const CHAIN_RULES = new Set([
   'certificate-encoding',
+  'certificate-serial',
   'certificate-time',
   'chain-link',
   'chain-name',

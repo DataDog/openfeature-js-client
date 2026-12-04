@@ -71,7 +71,7 @@ test('a byte sequence records whether its base64 is canonical', () => {
 })
 
 test('a long list of unique parameters parses in linear time', () => {
-  const input = `ffe=("@status")${Array.from({ length: 40000 }, (_, index) => `;k${index.toString(36)}`).join('')}`
+  const input = `feature-flags=("@status")${Array.from({ length: 40000 }, (_, index) => `;k${index.toString(36)}`).join('')}`
   const start = Date.now()
   expect(parseDictionary(input)).toHaveLength(1)
   expect(Date.now() - start).toBeLessThan(1000)

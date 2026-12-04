@@ -41,7 +41,7 @@ const sha = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).d
 export const digestOf = (bytes: Uint8Array | string) => `sha-256=:${sha(bytes).toString('base64')}:`
 
 export function acceptSignature(nonce = NONCE, components = PROFILE_COMPONENTS): string {
-  return `ffe=(${components.join(' ')});nonce="${nonce}";tag="${TAG}";alg="ecdsa-p256-sha256"`
+  return `feature-flags=(${components.join(' ')});nonce="${nonce}";tag="${TAG}";alg="ecdsa-p256-sha256"`
 }
 
 export type Lines = Array<[string, string]>
@@ -177,10 +177,10 @@ export function signResponse(request: SigningRequest, signer: Signer, options: S
   let raw: Buffer = sign('sha256', Buffer.from(text), { key: signer.privateKey, dsaEncoding: 'ieee-p1363' })
   if (isHighS(raw)) raw = flipS(raw)
   if (options.signature) raw = options.signature(raw)
-  const input = `ffe=(${components.join(' ')})${params}`
+  const input = `feature-flags=(${components.join(' ')})${params}`
   lines.push(
     ['signature-input', options.signatureInput ? options.signatureInput(input) : input],
-    ['signature', `ffe=:${raw.toString('base64')}:`]
+    ['signature', `feature-flags=:${raw.toString('base64')}:`]
   )
   if (options.after) lines = options.after(lines)
   // Fetch joins repeated field lines with ", ", as a browser does.

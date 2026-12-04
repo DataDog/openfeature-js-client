@@ -17,7 +17,7 @@ import {
  *
  * Internal: no entry point imports this module yet.
  */
-export const SIGNATURE_LABEL = 'ffe'
+export const SIGNATURE_LABEL = 'feature-flags'
 export const SIGNATURE_TAG = 'datadog.feature-flags.precomputed-assignments.v1'
 export const SIGNATURE_ALG = 'ecdsa-p256-sha256'
 export const ACCEPT_SIGNATURE_HEADER = 'accept-signature'
@@ -202,7 +202,7 @@ export interface ParsedProof {
   verifiedResponseHeaders: Record<string, string>
   /** The RFC 9421 signature base. Never log it: it holds the client token and authorization in clear text. */
   signatureBase: Uint8Array
-  /** The raw signature bytes of the `ffe` member. verifySignature checks their length and encoding. */
+  /** The raw signature bytes of the `feature-flags` member. verifySignature checks their length and encoding. */
   signature: Uint8Array
   /** The response digest header value. verifySignature checks it against `body`. */
   responseDigest: string
@@ -336,7 +336,7 @@ function validateSigningRequest(request: SigningRequest): CheckedRequest {
     return check(false, 'accept-signature') as never
   }
   const members = dictionary.filter(([label]) => label === SIGNATURE_LABEL)
-  // Exactly one member, label ffe.
+  // Exactly one member, label feature-flags.
   check(dictionary.length === 1 && members.length === 1 && isInnerList(members[0][1]), 'accept-signature')
   const list = members[0][1] as InnerList
   const requested = components(list, 'accept-signature')
@@ -404,10 +404,10 @@ function responseValue(headers: Headers, name: string): string {
   return value.trim()
 }
 
-/** Step 3: one field, a valid dictionary, and exactly one `ffe` member. */
+/** Step 3: one field, a valid dictionary, and exactly one `feature-flags` member. */
 function labelled(headers: Headers, name: string, syntaxRule: SignatureRule): Item | InnerList {
   const value = headers.get(name)
-  // RFC 8941 section 3.2: an empty dictionary is the same as an absent field, so it has no ffe member.
+  // RFC 8941 section 3.2: an empty dictionary is the same as an absent field, so it has no feature-flags member.
   check(value !== null && value !== '', 'missing-proof')
   let dictionary: Dictionary
   try {
