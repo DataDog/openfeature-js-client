@@ -8,7 +8,7 @@ import { chainTrustForEndpoint } from './endpoints'
  * INTERNAL: no package entry point exports or imports this module, so it is not in a published bundle.
  */
 export const SIGNING_HEADER = 'x-dd-feature-flags-signing'
-const PROFILES = ['ffe-v1']
+const PROFILES = ['feature-flags-v1']
 
 /**
  * The `x-dd-feature-flags-signing` value for `endpoint`, or undefined for an endpoint without trust or without a

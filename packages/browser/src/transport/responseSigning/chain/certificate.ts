@@ -13,14 +13,8 @@ import {
  */
 
 export const MAX_CERTIFICATE = 4096
-/**
- * FFE assignment-signing extended key usage (DER 06 0a 2b 06 01 04 01 86 8d 1f 01 01).
- * PLACEHOLDER: 1.3.6.1.4.1.99999 is not a Datadog-owned arc. Datadog must assign the
- * production OID before the verifier ships. Keep this the only definition of the OID in the SDK.
- */
-const FFE_ASSIGNMENT_SIGNING_EKU = '1.3.6.1.4.1.99999.1.1'
 const ANY_EXTENDED_KEY_USAGE = '2.5.29.37.0'
-/** The leaf and intermediate EKU contain codeSigning, as webpki `required_if_present(codeSigning)` checks it. */
+/** An EKU, when present, contains codeSigning, as libdd-rc `required_if_present(codeSigning)` checks it. */
 const CODE_SIGNING = '1.3.6.1.5.5.7.3.3'
 /** libdd-rc: an SKI and an AKI keyIdentifier have 16 to 64 bytes. */
 const MIN_KEY_IDENTIFIER = 16
@@ -39,7 +33,7 @@ export type ChainFailure =
   | 'expired-proof'
 
 /**
- * The rule codes of the ffe-v1 corpus (`rule_code`, PROFILE.md rule 8 with the RC certificate profile), as Android
+ * The rule codes of the feature-flags-v1 corpus (`rule_code`, PROFILE.md rule 8 with the RC certificate profile), as Android
  * reports them, and three browser codes: no endpoint entry, no bundled root that decodes, and no WebCrypto.
  */
 export type ChainRule =
@@ -458,7 +452,7 @@ export function checkProfile(decoded: DecodedCertificate, role: Role, index = 0)
     // An optional leaf basicConstraints is exactly the empty SEQUENCE (30 00): cA FALSE is the omitted default.
     requireCondition(!basic || equal(value(basic), new Uint8Array([48, 0])), 'leaf-basic-constraints')
     requireCondition(keyUsage([3, 2, 7, 128]), 'leaf-key-usage')
-    requireCondition(purposes?.includes(CODE_SIGNING), 'leaf-eku')
+    requireCondition(!purposes || purposes.includes(CODE_SIGNING), 'leaf-eku')
   } else if (role === 'intermediate') {
     requireCondition(basic, 'intermediate-basic-constraints')
     const decoded = parseBasicConstraints(value(basic), 'intermediate-basic-constraints')
@@ -484,12 +478,9 @@ export function checkProfile(decoded: DecodedCertificate, role: Role, index = 0)
       parseDer(value(usage), KeyUsage, 'certificate-encoding')
       encoding(minimalNamedBits(value(usage)))
     }
-    // webpki does not check the EKU of a trust anchor. The anchor keeps the earlier rule.
+    // webpki does not check the EKU of a trust anchor. The profile accepts codeSigning or anyExtendedKeyUsage.
     requireCondition(
-      !purposes ||
-        purposes.some((purpose) =>
-          [CODE_SIGNING, FFE_ASSIGNMENT_SIGNING_EKU, ANY_EXTENDED_KEY_USAGE].includes(purpose)
-        ),
+      !purposes || purposes.some((purpose) => [CODE_SIGNING, ANY_EXTENDED_KEY_USAGE].includes(purpose)),
       'root-eku'
     )
   }

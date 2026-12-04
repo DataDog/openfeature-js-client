@@ -1,6 +1,6 @@
 /** @jest-environment node */
 /**
- * The chain verifier with synthetic chains: each test re-signs the certificates of the ffe-v1 `rc_valid` case with
+ * The chain verifier with synthetic chains: each test re-signs the certificates of the feature-flags-v1 `rc_valid` case with
  * fresh keys and changes one certificate-profile rule. The verifier still parses every certificate from DER.
  */
 
@@ -46,7 +46,8 @@ const NOW = base.now
 /** A proof window of the instant `NOW`. */
 const AT_NOW = { created: NOW, expires: NOW }
 const HOST = `ff-cdn.${base.site}`
-const FFE_EKU = '1.3.6.1.4.1.99999.1.1'
+/** A private EKU OID that is not codeSigning: the corpus uses it for the retired FFE placeholder. */
+const PRIVATE_EKU = '1.3.6.1.4.1.99999.1.1'
 const ANY_EKU = '2.5.29.37.0'
 const CODE_SIGNING = '1.3.6.1.5.5.7.3.3'
 
@@ -194,7 +195,7 @@ test('the corpus base chain verifies, and returns the leaf and the root hash', a
 })
 
 test('the test EKU OIDs have the expected DER', () => {
-  expect(Buffer.from(AsnConvert.serialize(new ExtendedKeyUsage([FFE_EKU]))).toString('hex')).toBe(
+  expect(Buffer.from(AsnConvert.serialize(new ExtendedKeyUsage([PRIVATE_EKU]))).toString('hex')).toBe(
     '300c060a2b0601040186' + '8d1f0101'
   )
   expect(Buffer.from(AsnConvert.serialize(new ExtendedKeyUsage([ANY_EKU]))).toString('hex')).toBe(
@@ -287,37 +288,40 @@ describe('certificate profile', () => {
     rejects({ leaf: [eku(CODE_SIGNING), rawExtension('2.5.29.19', '3003010100')] }, 'leaf-basic-constraints'))
   test('nonminimal root KeyUsage (03 03 01 06 00) is rejected', () =>
     rejects({ root: [caBasic(2), rawExtension('2.5.29.15', '0303010600')] }, 'certificate-encoding'))
-  test('intermediate EKU with codeSigning and FFE is accepted', () =>
-    accepts({ intermediates: [[caBasic(0), eku(CODE_SIGNING, FFE_EKU)], [caBasic(1)]] }))
+  test('intermediate EKU with codeSigning and a private OID is accepted', () =>
+    accepts({ intermediates: [[caBasic(0), eku(CODE_SIGNING, PRIVATE_EKU)], [caBasic(1)]] }))
   // webpki checks the EKU of each certificate that has one, and anyExtendedKeyUsage is not a wildcard.
   test.each([
-    ['FFE', [FFE_EKU]],
+    ['private OID', [PRIVATE_EKU]],
     ['anyExtendedKeyUsage', [ANY_EKU]],
   ])('intermediate EKU %s without codeSigning is rejected', (_name, purposes) =>
     rejects({ intermediates: [[caBasic(0), eku(...purposes)], [caBasic(1)]] }, 'intermediate-eku')
   )
   test.each([
-    ['FFE', [FFE_EKU]],
+    ['private OID', [PRIVATE_EKU]],
     ['anyExtendedKeyUsage', [ANY_EKU]],
     ['serverAuth', ['1.3.6.1.5.5.7.3.1']],
   ])('leaf EKU %s without codeSigning is rejected', (_name, purposes) =>
     rejects({ leaf: [eku(...purposes)] }, 'leaf-eku')
   )
-  test('a leaf without an EKU is rejected', () => rejects({ leaf: [], leafRemove: ['2.5.29.37'] }, 'leaf-eku'))
+  // libdd-rc `required_if_present(codeSigning)`: a leaf without an EKU is accepted.
+  test('a leaf without an EKU is accepted', () => accepts({ leaf: [], leafRemove: ['2.5.29.37'] }))
   test.each([
-    ['codeSigning and FFE', [CODE_SIGNING, FFE_EKU]],
+    ['codeSigning and a private OID', [CODE_SIGNING, PRIVATE_EKU]],
     ['codeSigning and serverAuth', [CODE_SIGNING, '1.3.6.1.5.5.7.3.1']],
     ['codeSigning and anyExtendedKeyUsage', [CODE_SIGNING, ANY_EKU]],
   ])('leaf EKU %s is accepted: the leaf EKU contains codeSigning', (_name, purposes) =>
     accepts({ leaf: [eku(...purposes)] })
   )
-  // webpki does not check the EKU of a trust anchor, so the anchor keeps the earlier rule.
+  // webpki does not check the EKU of a trust anchor. The profile accepts codeSigning or anyExtendedKeyUsage.
   test.each([
-    ['FFE', [FFE_EKU]],
+    ['codeSigning', [CODE_SIGNING]],
     ['anyExtendedKeyUsage', [ANY_EKU]],
   ])('root EKU %s is accepted', (_name, purposes) => accepts({ root: [caBasic(2), eku(...purposes)] }))
-  test('root EKU of another product only is rejected', () =>
-    rejects({ root: [caBasic(2), eku('1.3.6.1.4.1.99999.1.2')] }, 'root-eku'))
+  test.each([
+    ['private OID', [PRIVATE_EKU]],
+    ['serverAuth', ['1.3.6.1.5.5.7.3.1']],
+  ])('root EKU %s only is rejected', (_name, purposes) => rejects({ root: [caBasic(2), eku(...purposes)] }, 'root-eku'))
   test('root without pathLen is accepted', () => accepts({ root: [caBasic()] }))
   // webpki reads a pathLenConstraint as one octet.
   test('intermediate pathLen 255 is accepted', () => accepts({ intermediates: [[caBasic(255)], [caBasic(255)]] }))
@@ -404,7 +408,7 @@ describe('certificate profile', () => {
   })
 })
 
-describe('ffe-v1 algorithm rules', () => {
+describe('feature-flags-v1 algorithm rules', () => {
   const root = forge(templates.root, 'self', [caBasic(2)], [], 40 * 24 * 3600)
   const upper = forge(templates.upper, root, [caBasic(1)], [], 30 * 24 * 3600)
   const lower = forge(templates.lower, upper, [caBasic(0)], [], 20 * 24 * 3600)
