@@ -739,6 +739,14 @@ import {
 
 `DatadogCoreProvider` is a minimal evaluation-only provider for applications that supply their own flags configuration, such as an SSR bootstrap or local init payload. The application controls configuration delivery through `setConfiguration()`; changing the OpenFeature context does not fetch or poll configuration, and the provider does not install tracking hooks or send telemetry.
 
+`setConfiguration()` returns `false` and logs a fixed warning when neither rules nor
+precomputed assignments decoded. Rejection preserves the active configuration,
+provider status, and exposure deduplication identity without emitting lifecycle
+events. It returns `true` when installed, including a valid snapshot for another
+context; normal context and experimentation opt-out checks still apply. A decoded
+capability remains usable when its sibling failed to parse. Rejected initial input
+leaves the provider unconfigured.
+
 For static initialization, a context-specific precomputed configuration must use the OpenFeature context for which it was computed. Use `getPrecomputedContext()` to access a detached copy through the supported API. An empty context (`{}`) is treated literally and does not select the embedded context.
 
 ```javascript

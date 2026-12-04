@@ -1,7 +1,14 @@
+import { display } from '@datadog/browser-core'
 import type { FlagsConfiguration } from '@datadog/flagging-core'
 import { configurationFromString } from '@datadog/flagging-core/rules-based'
 import type { EvaluationContext, Logger } from '@openfeature/core'
-import { InvalidContextError, OpenFeature, ProviderEvents, ProviderNotReadyError } from '@openfeature/web-sdk'
+import {
+  InvalidContextError,
+  OpenFeature,
+  ProviderEvents,
+  ProviderNotReadyError,
+  ProviderStatus,
+} from '@openfeature/web-sdk'
 import { DatadogCoreProvider } from '../../src/openfeature/core-provider'
 import precomputedWire from '../data/precomputed-v1-wire.json'
 import rulesWire from '../data/rules-v1-wire.json'
@@ -234,6 +241,8 @@ describe('DatadogCoreProvider', () => {
     provider.events.addHandler(ProviderEvents.Error, errorHandler)
 
     provider.setConfiguration(precomputedConfiguration)
+    expect(provider.setConfiguration({ precomputedError: 'Malformed precomputed data' })).toBe(false)
+    expect(provider.getConfiguration()).toBe(precomputedConfiguration)
 
     expect(errorHandler).not.toHaveBeenCalled()
     try {
@@ -279,42 +288,62 @@ describe('DatadogCoreProvider', () => {
     expect(changedHandler).toHaveBeenCalledTimes(1)
   })
 
-  it('emits Error when setConfiguration receives an invalid configuration', async () => {
+  it.each([
+    {},
+    configurationFromString('not-json'),
+    configurationFromString('{"version":999}'),
+    configurationFromString('{"version":1,"rules":{"response":"not-base64!"}}'),
+    configurationFromString('{"version":1,"precomputed":{"response":"not-json"}}'),
+    null,
+    undefined,
+  ])('retains the active configuration and lifecycle state after rejecting %p', async (invalid) => {
     const provider = providerWithConfiguration(rulesConfiguration)
-    const errorHandler = jest.fn()
-    await provider.initialize({})
-    provider.events.addHandler(ProviderEvents.Error, errorHandler)
-
-    provider.setConfiguration({})
-
-    expect(errorHandler).toHaveBeenCalledWith({
-      error: expect.objectContaining({
-        code: 'PARSE_ERROR',
-        message: 'Flags configuration contains no usable capability',
-      }),
-      message: 'Flags configuration contains no usable capability',
-      errorCode: 'PARSE_ERROR',
-    })
-    expect(provider.resolveBooleanEvaluation('missing-flag', true, {}, logger)).toMatchObject({
-      errorCode: 'PARSE_ERROR',
-      errorMessage: 'Flags configuration contains no usable capability',
-    })
+    const context = { targetingKey: 'user-1', country: 'US' }
+    const events = jest.fn()
+    await OpenFeature.setProviderAndWait('core-replacement', provider, context)
+    const client = OpenFeature.getClient('core-replacement')
+    const initial = client.getBooleanDetails('test-flag', false)
+    const warning = jest.spyOn(display, 'warn')
+    for (const type of [ProviderEvents.Error, ProviderEvents.Ready, ProviderEvents.ConfigurationChanged]) {
+      provider.events.addHandler(type, events)
+    }
+    try {
+      expect(provider.setConfiguration(invalid as FlagsConfiguration)).toBe(false)
+      expect(warning).toHaveBeenLastCalledWith(
+        'DatadogCoreProvider rejected a configuration with no decoded capability; active configuration unchanged'
+      )
+      expect(provider.getConfiguration()).toBe(rulesConfiguration)
+      expect(client.providerStatus).toBe(ProviderStatus.READY)
+      expect(events).not.toHaveBeenCalled()
+      expect(client.getBooleanDetails('test-flag', false)).toMatchObject({
+        value: true,
+        variant: initial.variant,
+        flagMetadata: { __dd_core_configuration_id: initial.flagMetadata?.__dd_core_configuration_id },
+      })
+      expect(provider.setConfiguration(precomputedConfiguration)).toBe(true)
+      expect(provider.getConfiguration()).toBe(precomputedConfiguration)
+    } finally {
+      warning.mockRestore()
+      await OpenFeature.clearProviders()
+      await OpenFeature.clearContext('core-replacement')
+    }
   })
 
-  it('uses parse errors for malformed configured capabilities', async () => {
+  it('rejects malformed initial configuration without installing it or emitting lifecycle events', async () => {
     const provider = new DatadogCoreProvider()
     const errorHandler = jest.fn()
     provider.events.addHandler(ProviderEvents.Error, errorHandler)
-    provider.setConfiguration({ rulesError: 'Malformed rules data' })
+    expect(provider.setConfiguration({ rulesError: 'Malformed rules data' })).toBe(false)
 
+    expect(provider.getConfiguration()).toBeUndefined()
     expect(errorHandler).not.toHaveBeenCalled()
-    await expect(provider.initialize({})).rejects.toMatchObject({ code: 'PARSE_ERROR' })
+    await expect(provider.initialize({})).rejects.toMatchObject({ code: 'PROVIDER_NOT_READY' })
     expect(provider.resolveBooleanEvaluation('missing-flag', true, {}, logger)).toEqual({
       flagMetadata: { __dd_eval_timestamp_ms: expect.any(Number), __dd_observe_full_evaluation_data: false },
       value: true,
       reason: 'ERROR',
-      errorCode: 'PARSE_ERROR',
-      errorMessage: 'Malformed rules data',
+      errorCode: 'PROVIDER_NOT_READY',
+      errorMessage: 'No flags configuration has been set',
     })
   })
 
