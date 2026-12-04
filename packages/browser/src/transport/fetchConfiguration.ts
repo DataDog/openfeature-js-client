@@ -37,7 +37,11 @@ import {
 import { buildConfigurationUrl } from './configurationEndpoint'
 import { debugFetch } from './debugFetch'
 
-import { reportDroppedFlagSelection, reportIgnoredFlagSelection } from './flagSelection'
+import {
+  reportDroppedFlagSelection,
+  reportIgnoredFlagSelection,
+  reportIgnoredFlagSelectionValue,
+} from './flagSelection'
 import { serializeRequestBody } from './requestDiagnostics'
 import { cloneSigningContext } from './responseSigning/context'
 import { type ResponseSigningController, ResponseVerificationError } from './responseSigning/controller'
@@ -365,7 +369,13 @@ async function requestPrecomputedConfiguration(
     },
   }
   signing?.admit(configuration, options.context, signedResponse?.proof, options.signal, debug)
-  if (flagSelection) reportIgnoredFlagSelection(response)
+  if (flagSelection) {
+    // A verified proof reports only its verified value: the raw header can differ from what the edge signed.
+    const proof = signedResponse?.proof as { verifiedResponseHeaders?: Record<string, string> } | undefined
+    if (proof?.verifiedResponseHeaders)
+      reportIgnoredFlagSelectionValue(proof.verifiedResponseHeaders['dd-flag-selection-ignored'])
+    else reportIgnoredFlagSelection(response)
+  }
   return configuration
 }
 
