@@ -40,9 +40,7 @@ import { debugFetch } from './debugFetch'
 import { reportDroppedFlagSelection, reportIgnoredFlagSelection } from './flagSelection'
 import { serializeRequestBody } from './requestDiagnostics'
 import { cloneSigningContext } from './responseSigning/context'
-import type { ResponseSigningController } from './responseSigning/controller'
-
-import { ResponseVerificationError } from './responseSigning/verification'
+import { type ResponseSigningController, ResponseVerificationError } from './responseSigning/controller'
 
 export { buildConfigurationUrl } from './configurationEndpoint'
 
