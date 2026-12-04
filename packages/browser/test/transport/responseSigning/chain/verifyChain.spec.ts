@@ -121,6 +121,11 @@ function forge(
   return { certificate: AsnConvert.parse(der, Certificate), der, privateKey, ski }
 }
 const b64 = (node: Node) => Buffer.from(node.der).toString('base64')
+/** The `pin-sha256` of a root, with node:crypto: base64 SHA-256 of its DER SPKI. */
+const pin = (der: Uint8Array) =>
+  createHash('sha256')
+    .update(new X509Certificate(der).publicKey.export({ type: 'spki', format: 'der' }))
+    .digest('base64')
 
 interface Shape {
   root?: Extension[]
@@ -183,7 +188,7 @@ test('the corpus base chain verifies, and returns the leaf and the root hash', a
   )
   expect(result).toMatchObject({
     ok: true,
-    anchorKey: createHash('sha256').update(Buffer.from(base.root_b64, 'base64')).digest('hex'),
+    anchorKey: pin(Buffer.from(base.root_b64, 'base64')),
   })
   expect(result.ok && result.leaf.names).toContain(HOST)
 })
@@ -382,7 +387,7 @@ describe('certificate profile', () => {
     )
     expect(result).toMatchObject({
       ok: true,
-      anchorKey: createHash('sha256').update(nodes.root.der).digest('hex'),
+      anchorKey: pin(nodes.root.der),
     })
   })
   test('a leaf without the endpoint host is leaf-site-host', async () => {

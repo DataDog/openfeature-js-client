@@ -509,6 +509,16 @@ export function validSerial({ certificate }: DecodedCertificate): boolean {
   return serial.length >= 1 && serial.length <= 20 && !(serial[0] & 0x80) && serial.some((byte) => byte !== 0)
 }
 
+/**
+ * The HPKP `pin-sha256` of a certificate (RFC 7469): base64 of the SHA-256 of its DER SubjectPublicKeyInfo.
+ * decodeCertificate has checked that the DER round trips, so the serialized SPKI is the certificate's own bytes.
+ */
+export async function spkiPin({ certificate }: DecodedCertificate): Promise<string> {
+  const spki = AsnConvert.serialize(certificate.tbsCertificate.subjectPublicKeyInfo)
+  const digest = new Uint8Array(await cryptoProvider().subtle.digest('SHA-256', spki))
+  return btoa(String.fromCharCode(...digest))
+}
+
 /** The P-256 key of a certificate. WebCrypto rejects a point that is not on the curve: that fails `rule`. */
 export async function importPublicKey(certificate: DecodedCertificate, rule: ChainRule): Promise<CryptoKey> {
   const subtle = cryptoProvider().subtle

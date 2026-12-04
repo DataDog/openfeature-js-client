@@ -10,6 +10,7 @@ import {
   importPublicKey,
   type ParsedCertificate,
   requireCondition,
+  spkiPin,
   validSerial,
   verifyChild,
 } from './certificate'
@@ -37,7 +38,7 @@ export type ChainResult =
       leaf: ParsedCertificate
       /** The P-256 key of the leaf, for the payload signature. */
       leafKey: CryptoKey
-      /** SHA-256 hex of the DER of the root that the chain ended at. */
+      /** The `pin-sha256` (base64 SHA-256 of the DER SPKI) of the root that the chain ended at, as in `dd-ffe-signing`. */
       anchorKey: string
     }
   | {
@@ -46,11 +47,6 @@ export type ChainResult =
       /** The code of the first rule that failed: the corpus `rule_code`, or a browser code. */
       rule: ChainRule
     }
-
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = new Uint8Array(await cryptoProvider().subtle.digest('SHA-256', new Uint8Array(bytes).buffer))
-  return Array.from(digest, (value) => value.toString(16).padStart(2, '0')).join('')
-}
 
 /**
  * Verify the chain of a response for `endpoint` at `now` (Unix seconds), with the roots and host of the endpoint
@@ -110,10 +106,8 @@ async function checkChain(
   let failure: ChainError | undefined
   for (const anchorDer of anchors) {
     try {
-      return {
-        ...(await checkPath(leafDer, intermediateDers, anchorDer, host, now, window)),
-        anchorKey: await sha256Hex(anchorDer),
-      }
+      const { leaf, leafKey, anchor } = await checkPath(leafDer, intermediateDers, anchorDer, host, now, window)
+      return { leaf, leafKey, anchorKey: await spkiPin(anchor) }
     } catch (error) {
       if (!(error instanceof ChainError)) throw error
       if (!failure || failure.rule === 'chain-root') failure = error
@@ -135,7 +129,7 @@ async function checkPath(
   host: string,
   now: number,
   { created, expires }: ProofWindow
-): Promise<{ leaf: ParsedCertificate; leafKey: CryptoKey }> {
+): Promise<{ leaf: ParsedCertificate; leafKey: CryptoKey; anchor: ParsedCertificate }> {
   const decoded = [leafDer, ...intermediateDers, anchorDer].map(decodeCertificate)
   const leaf = checkProfile(decoded[0], 'leaf')
   const intermediates = decoded
@@ -170,5 +164,5 @@ async function checkPath(
   )
   requireCondition(path.every(validSerial), 'certificate-serial')
   // WebCrypto rejects a leaf point that is not on the curve: a certificate failure, not a later signature failure.
-  return { leaf, leafKey: await importPublicKey(leaf, 'certificate-encoding') }
+  return { leaf, leafKey: await importPublicKey(leaf, 'certificate-encoding'), anchor: path[path.length - 1] }
 }
