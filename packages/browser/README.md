@@ -131,21 +131,27 @@ server. By default there is no limit.
 - The age counts from when the request for the flags was sent, the stored fetch time. This also applies to flags from
   the persisted cache or `initialFlagsConfiguration`, so after a reload the provider waits only for the rest of the
   limit. Flags without a stored fetch time count from when the provider first uses them.
-- After the provider installs flags, it detects the limit with a monotonic clock, so setting the device clock back
-  during the session does not extend it. The age of flags at installation, for example flags from the persisted cache
+- After the provider installs flags, its timer uses a monotonic clock. A device clock that is set back during the
+  session can still extend the limit when the provider reinstalls flags from memory, or when an evaluation runs
+  before a late timer. The age of flags at installation, for example flags from the persisted cache
   after a reload, comes from the device clock: a device clock that is set back before then can extend it. In some browsers the
   monotonic clock does not advance while the device sleeps. If the device clock was also set back during the session,
   the limit can then pass late, by up to the time the device slept.
 - When the flags are older than the limit, the provider changes to `ERROR`, emits `PROVIDER_ERROR`, and returns
   default values with reason `ERROR` and error code `GENERAL`. This also happens while a refresh is still in flight. A
-  new successful response restores `READY`.
+  new successful response that is younger than the limit restores `READY`.
+- After the provider has signaled the limit, a context change moves it to `RECONCILING`. If its request stalls, it
+  stays `RECONCILING`. Evaluations still return default values.
 - While the tab or device sleeps, timers can run late, so event handlers can receive `PROVIDER_ERROR` late. Evaluations
-  still return default values on time, because each evaluation checks the limit. Reaching the limit can produce more
+  still return default values on time, because each evaluation checks the limit, unless the device clock was set back
+  during the session. Reaching the limit can produce more
   than one `PROVIDER_ERROR` event, for example when a context change then fails.
 - Once the limit passes, a failed refresh for the same context reports the `maxStaleAge` error, except an assignment
   authorization rejection, which is reported as itself. A failure for another context reports its own error.
-- The provider does not install cached flags that are already older than the limit, or that have a stored fetch time
-  that is not a finite number. It returns default values until it receives new flags.
+- The provider does not install flags that are already at or past the limit when they arrive: cached flags, or a
+  network response whose stored fetch time is at least `maxStaleAge` old. It also does not install cached flags that
+  have a stored fetch time that is not a finite number. When such flags are the configuration to install, the
+  initialize or context change call rejects, and the provider returns default values until it receives new flags.
 - The provider fetches flags only at initialization and when the evaluation context changes. It does not refresh on
   its own. Call `OpenFeature.setContext(...)` more often than `maxStaleAge`, or every flag returns its default value
   once the limit passes.

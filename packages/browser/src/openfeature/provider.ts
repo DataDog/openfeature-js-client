@@ -266,6 +266,8 @@ export class DatadogProvider extends DatadogProviderBase {
     this.closed = true
     clearTimeout(this.staleAgeTimer)
     this.staleAgeTimer = undefined
+    // A new initialize starts a new episode, so its fresh flags do not emit a second PROVIDER_READY.
+    this.staleAgeExceeded = false
     this.debug.event('shutdown.started', () => ({ state: this.status, contextRevision: this.contextRevision }))
     try {
       this.lifecycleTelemetry?.stop()

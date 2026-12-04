@@ -486,4 +486,51 @@ describe('DatadogProvider maxStaleAge', () => {
       expect(client.getStringValue('string-flag', 'default')).toBe('red')
     })
   })
+
+  describe('installation and recovery', () => {
+    it('emits no provider READY after close and re-initialize', async () => {
+      const provider = create({ maxStaleAge: LIMIT })
+      await provider.initialize(context)
+      jest.advanceTimersByTime(LIMIT)
+      await provider.onClose()
+      const onReady = jest.fn()
+      provider.events.addHandler(ProviderEvents.Ready, onReady)
+      await provider.initialize(context)
+      expect(onReady).toHaveBeenCalledTimes(0)
+    })
+
+    it('rejects a network response whose stored fetch time is at least maxStaleAge old', async () => {
+      const provider = create({ maxStaleAge: LIMIT })
+      let release: () => void = () => undefined
+      const gate = new Promise<void>((r) => {
+        release = r
+      })
+      global.fetch = jest.fn().mockImplementation(async () => {
+        await gate
+        return {
+          ok: true,
+          headers: new Headers({ 'content-type': 'application/vnd.api+json' }),
+          text: async () => JSON.stringify(precomputedResponse),
+        }
+      })
+      const initialized = provider.initialize(context)
+      await jest.advanceTimersByTimeAsync(LIMIT)
+      release()
+      await expect(initialized).rejects.toThrow(STALE_AGE_MESSAGE)
+      expect(provider.status).toBe(ProviderStatus.ERROR)
+      expectDefault(provider)
+    })
+
+    it('stays RECONCILING while a refresh started after the limit stalls', async () => {
+      const provider = create({ maxStaleAge: LIMIT })
+      await provider.initialize(context)
+      jest.advanceTimersByTime(LIMIT)
+      expect(provider.status).toBe(ProviderStatus.ERROR)
+      global.fetch = jest.fn().mockImplementation(() => new Promise(() => {}))
+      void provider.onContextChange(context, context)
+      await jest.advanceTimersByTimeAsync(10 * LIMIT)
+      expectDefault(provider)
+      expect(provider.status).toBe(ProviderStatus.RECONCILING)
+    })
+  })
 })
