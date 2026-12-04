@@ -16,6 +16,7 @@ import {
   evaluateRulesBasedConfiguration,
   evaluateRulesBasedConfigurationWithTrace,
   type Flag,
+  rehydrateEvaluationDetails,
   type UniversalFlagConfigurationV1,
 } from '../../src/evaluation'
 import { evaluateProtobufConfiguration } from '../../src/evaluation/evaluateProtobufConfiguration'
@@ -96,6 +97,18 @@ describe('dependent flag evaluation', () => {
       },
     ])
     expect(trace.dependencyExposures).toEqual([])
+    expect(
+      rehydrateEvaluationDetails({
+        ...trace.details,
+        flagKey: 'root',
+        flagMetadata: trace.details.flagMetadata ?? {},
+      }).parentEvaluations[0]
+    ).toMatchObject({
+      flagKey: 'missing',
+      reason: 'ERROR',
+      errorCode: 'FLAG_NOT_FOUND',
+      errorMessage: 'prerequisite flag is missing',
+    })
   })
 
   it('does not read a memoized prerequisite configuration again', () => {

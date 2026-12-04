@@ -9,7 +9,12 @@ describe('createRumTrackingHook', () => {
   const mockHookContext = {} as HookContext
 
   const makeDetails = (flagKey: string, variantKey: string, variantValue: FlagValue): EvaluationDetails<FlagValue> =>
-    ({ flagKey, variant: variantKey, value: variantValue }) as EvaluationDetails<FlagValue>
+    ({
+      flagKey,
+      variant: variantKey,
+      value: variantValue,
+      flagMetadata: { __dd_observe_full_evaluation_data: true },
+    }) as EvaluationDetails<FlagValue>
 
   afterEach(() => {
     const globalObject = getGlobalObject<{ DD_RUM?: DDRum }>()
@@ -32,7 +37,7 @@ describe('createRumTrackingHook', () => {
     const mockAddFeatureFlagEvaluation = jest.fn()
     getGlobalObject<{ DD_RUM?: DDRum }>().DD_RUM = { addFeatureFlagEvaluation: mockAddFeatureFlagEvaluation }
     const details = makeDetails('root', 'root-on', true)
-    details.flagMetadata = {}
+    details.flagMetadata = { __dd_observe_full_evaluation_data: true }
     const flags = {
       selected: {
         allocationKey: 'selected-allocation',
@@ -74,7 +79,7 @@ describe('createRumTrackingHook', () => {
     })
     getGlobalObject<{ DD_RUM?: DDRum }>().DD_RUM = { addFeatureFlagEvaluation }
     const details = makeDetails('root', 'root-on', true)
-    details.flagMetadata = {}
+    details.flagMetadata = { __dd_observe_full_evaluation_data: true }
     bindPrecomputedDependencyEvaluations(
       details.flagMetadata,
       [
@@ -149,17 +154,35 @@ describe('createRumTrackingHook', () => {
   })
 
   it.each([{ errorCode: ErrorCode.GENERAL }, { reason: 'ERROR' }])(
-    'does not track errors even when a variant is present: %j',
+    'suppresses the entire dependency graph when the root is an error: %j',
     (errorDetails) => {
       const mockAddFeatureFlagEvaluation = jest.fn()
       getGlobalObject<{ DD_RUM?: DDRum }>().DD_RUM = {
         addFeatureFlagEvaluation: mockAddFeatureFlagEvaluation,
       }
 
-      createRumTrackingHook().finally!(mockHookContext, {
+      const flagMetadata = { __dd_observe_full_evaluation_data: true }
+      const details = {
         ...makeDetails('test-flag', 'variant-a', true),
+        flagMetadata,
         ...errorDetails,
-      })
+      }
+      bindPrecomputedDependencyEvaluations(
+        flagMetadata,
+        [{ flagKey: 'parent', isPresentInAssignment: true }],
+        {
+          parent: {
+            allocationKey: 'parent-allocation',
+            variationKey: 'parent-on',
+            variationType: 'boolean',
+            variationValue: true,
+            reason: 'TARGETING_MATCH',
+            doLog: true,
+          },
+        }
+      )
+
+      createRumTrackingHook().finally!(mockHookContext, details)
 
       expect(mockAddFeatureFlagEvaluation).not.toHaveBeenCalled()
     }

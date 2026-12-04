@@ -5,6 +5,11 @@ import type { FlagKeyObfuscation } from '../configuration/flag-key-obfuscation'
 import { encodePrecomputedFlagKey } from '../configuration/flag-key-obfuscation'
 import { INVALID_PRECOMPUTED_NUMBER } from '../configuration/precomputed-json'
 import { isDependencyEvaluations, isPrecomputedErrorFlag, precomputedFlagIssue } from '../configuration/wire-validation'
+import {
+  createParentEvaluationDetailsWire,
+  EXTENDED_EVALUATION_DETAILS_METADATA_KEY,
+  encodeExtendedEvaluationDetails,
+} from './extended-evaluation-details'
 import { getOwnProperty, hasOwnKey } from './getOwnProperty'
 import { createSplitFeatureMetadata, HAS_EVALUATION_FEATURES_METADATA_KEY } from './split-features'
 
@@ -67,6 +72,19 @@ export function bindPrecomputedDependencyEvaluations(
     value: Object.freeze(resolved),
     writable: false,
   })
+  const envelope = encodeExtendedEvaluationDetails({
+    version: 1,
+    parentEvaluations: resolved.map((details) =>
+      // Precomputed dependency errors are schema-validated output from the trusted UFC producer.
+      createParentEvaluationDetailsWire(
+        details.flagKey,
+        details,
+        details.isPresentInAssignment === true,
+        details.errorMessage
+      )
+    ),
+  })
+  if (envelope !== undefined) metadata[EXTENDED_EVALUATION_DETAILS_METADATA_KEY] = envelope
   return undefined
 }
 

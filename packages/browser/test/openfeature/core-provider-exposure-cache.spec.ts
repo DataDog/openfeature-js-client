@@ -238,7 +238,7 @@ describe('DatadogCoreProvider with a shared exposure cache', () => {
     ])
   })
 
-  it('finalizes selected dependencies without requiring a tracking hook', async () => {
+  it('does not mutate a selected dependency cache without a tracking hook', async () => {
     const tracking = createDatadogExposureLoggingHook(trackingConfig)
     await tracking.initialize()
     const provider = new DatadogCoreProvider({ exposureCache: tracking.exposureCache })
@@ -247,11 +247,11 @@ describe('DatadogCoreProvider with a shared exposure cache', () => {
     const client = OpenFeature.getClient(DOMAIN)
 
     expect(client.getBooleanDetails('root', false).flagMetadata?.__dd_exposure_cache_hit).toBeUndefined()
-    expect(client.getBooleanDetails('parent', false).flagMetadata?.__dd_exposure_cache_hit).toBe(true)
+    expect(client.getBooleanDetails('parent', false).flagMetadata?.__dd_exposure_cache_hit).toBe(false)
     await tracking.shutdown()
   })
 
-  it('scopes dependencies selected by a silent root to the active configuration', async () => {
+  it('leaves selected dependencies as misses without a tracking hook across configurations', async () => {
     const tracking = createDatadogExposureLoggingHook(trackingConfig)
     await tracking.initialize()
     const provider = new DatadogCoreProvider({ exposureCache: tracking.exposureCache })
@@ -260,7 +260,7 @@ describe('DatadogCoreProvider with a shared exposure cache', () => {
     const client = OpenFeature.getClient(DOMAIN)
 
     client.getBooleanDetails('root', false)
-    expect(client.getBooleanDetails('parent', false).flagMetadata?.__dd_exposure_cache_hit).toBe(true)
+    expect(client.getBooleanDetails('parent', false).flagMetadata?.__dd_exposure_cache_hit).toBe(false)
 
     provider.setConfiguration(precomputedDependentConfiguration({ rootAllocationKey: 'replacement-root-allocation' }))
     expect(client.getBooleanDetails('parent', false).flagMetadata?.__dd_exposure_cache_hit).toBe(false)
@@ -393,7 +393,7 @@ describe('DatadogCoreProvider with a shared exposure cache', () => {
     expect(exposureCalls(fetchMock)).toHaveLength(0)
   })
 
-  it('changes nothing without the shared cache option', async () => {
+  it('does not infer a cache miss without the shared cache option', async () => {
     const tracking = createDatadogExposureLoggingHook(trackingConfig)
     await tracking.initialize()
     const provider = new DatadogCoreProvider()
@@ -406,9 +406,10 @@ describe('DatadogCoreProvider with a shared exposure cache', () => {
     expect(first.flagMetadata?.__dd_exposure_cache_hit).toBeUndefined()
     expect(client.getBooleanDetails('holdout-flag', false).flagMetadata?.__dd_exposure_cache_hit).toBeUndefined()
 
-    // The controller still deduplicates its own Datadog send.
+    // An explicit provider-stamped miss is required; the final hook does not
+    // re-admit the evaluation against live cache state.
     jest.advanceTimersByTime(31000)
-    expect(exposureEvents(fetchMock)).toHaveLength(1)
+    expect(exposureEvents(fetchMock)).toHaveLength(0)
   })
 
   it('deduplicates a reentrant successful evaluation', async () => {

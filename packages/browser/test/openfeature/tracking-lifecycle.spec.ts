@@ -51,7 +51,7 @@ describe('tracking resource lifecycle', () => {
     const controller =
       kind === 'exposure' ? createDatadogExposureLoggingHook(options) : createDatadogEvaluationLoggingHook(options)
     controllers.push(controller)
-    const client = await createClient()
+    let client = await createClient()
     client.addHooks(...controller.hooks)
 
     client.getBooleanValue('test-flag', false)
@@ -61,6 +61,12 @@ describe('tracking resource lifecycle', () => {
 
     await Promise.all([controller.initialize(), controller.initialize()])
     expect(addListener).toHaveBeenCalledTimes(3)
+    if (kind === 'exposure') {
+      // Cache ownership begins with the initialized writer. The pre-init
+      // provider intentionally had no cache and cannot poison deduplication.
+      client = await createClient(controller.exposureCache)
+      client.addHooks(...controller.hooks)
+    }
     client.getBooleanValue('test-flag', false)
     expect(jest.getTimerCount()).toBeGreaterThan(0)
 
@@ -135,7 +141,7 @@ describe('tracking resource lifecycle', () => {
           ? createDatadogExposureLoggingHook(trackingOptions)
           : createDatadogEvaluationLoggingHook(trackingOptions)
       controllers.push(controller)
-      const client = await createClient()
+      const client = await createClient(kind === 'exposure' ? controller.exposureCache : undefined)
       client.addHooks(...controller.hooks)
 
       for (const lifecycleCount of [1, 2]) {
@@ -282,8 +288,8 @@ describe('tracking resource lifecycle', () => {
     )
   })
 
-  async function createClient() {
-    const provider = new DatadogCoreProvider()
+  async function createClient(exposureCache?: DatadogTrackingHooks['exposureCache']) {
+    const provider = new DatadogCoreProvider({ exposureCache })
     provider.setConfiguration(configurationFromString(JSON.stringify(rulesWire)))
     await OpenFeature.setProviderAndWait(domain, provider, { targetingKey: 'rules-user', country: 'US' })
     return OpenFeature.getClient(domain)

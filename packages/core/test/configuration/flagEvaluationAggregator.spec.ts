@@ -670,4 +670,47 @@ describe('evaluation features', () => {
     expect(onFlushSpy.mock.calls[0][0]).toHaveLength(1)
     expect(onFlushSpy.mock.calls[0][0][0]).not.toHaveProperty('features')
   })
+
+  it('suppresses NONE Datadog evaluation records', () => {
+    aggregator.addDatadogEvaluation(context, {
+      flagKey: 'test-flag',
+      value: true,
+      valueType: 'boolean',
+      variant: 'on',
+      reason: 'TARGETING_MATCH',
+      evaluatedAtMs: 123,
+      telemetryPolicy: { evaluations: 'NONE', exposures: 'FULL' },
+      allocationKey: 'allocation',
+      doLog: true,
+      isPresentInAssignment: true,
+    })
+    aggregator.flush()
+    expect(onFlushSpy).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { reason: 'TARGETING_MATCH' as const, errorCode: undefined, runtimeDefaultUsed: false },
+    { reason: 'ERROR' as const, errorCode: ErrorCode.GENERAL, runtimeDefaultUsed: true },
+  ])('emits anonymous $reason records without subject data', ({ reason, errorCode, runtimeDefaultUsed }) => {
+    aggregator.addDatadogEvaluation(context, {
+      flagKey: 'test-flag',
+      value: reason === 'ERROR' ? false : true,
+      valueType: 'boolean',
+      ...(reason === 'ERROR' ? {} : { variant: 'on' }),
+      reason,
+      ...(errorCode === undefined ? {} : { errorCode }),
+      evaluatedAtMs: 123,
+      telemetryPolicy: { evaluations: 'ANONYMOUS', exposures: 'FULL' },
+      doLog: true,
+      isPresentInAssignment: true,
+    })
+    aggregator.flush()
+
+    expect(onFlushSpy).toHaveBeenCalledTimes(1)
+    const event = onFlushSpy.mock.calls[0][0][0]
+    expect(event).not.toHaveProperty('targeting_key')
+    expect(event).not.toHaveProperty('context')
+    expect(event.runtime_default_used).toBe(runtimeDefaultUsed)
+    if (errorCode) expect(event.error).toEqual({ message: errorCode })
+  })
 })
