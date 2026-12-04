@@ -80,7 +80,6 @@ export class FlagEvaluationAggregator {
     const sanitizedError = sanitizeEvaluationError(
       error ?? details.errorCode ?? (details.reason === 'ERROR' ? 'GENERAL' : undefined)
     )
-    const runtimeDefaultUsed = isDatadogRuntimeDefaultUsed(details)
     const identity = {
       flagKey: details.flagKey,
       variantKey: details.variant,
@@ -127,6 +126,7 @@ export class FlagEvaluationAggregator {
     const sanitizedError = sanitizeEvaluationError(
       error ?? details.errorCode ?? (details.reason === 'ERROR' ? 'GENERAL' : undefined)
     )
+    const runtimeDefaultUsed = isDatadogRuntimeDefaultUsed(details)
     const identity = {
       flagKey: details.flagKey,
       variantKey: details.variant,
