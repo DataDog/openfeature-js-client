@@ -256,6 +256,16 @@ describe('DatadogProvider maxStaleAge', () => {
     expect(provider.status).toBe(ProviderStatus.ERROR)
   })
 
+  it('does not cache a response that is already past the limit', async () => {
+    const set = jest.spyOn(IndexedDBFlagsCache.prototype, 'set')
+    await expect(create({ maxStaleAge: 0 }).initialize(context)).rejects.toThrow(STALE_AGE_MESSAGE)
+    expect(set).not.toHaveBeenCalled()
+
+    await create({ maxStaleAge: LIMIT }).initialize(context)
+    expect(set).toHaveBeenCalledTimes(1)
+    set.mockRestore()
+  })
+
   it.each([-1, Number.NEGATIVE_INFINITY, Number.NaN])('treats %p as 0', async (maxStaleAge) => {
     const provider = create({ maxStaleAge })
 

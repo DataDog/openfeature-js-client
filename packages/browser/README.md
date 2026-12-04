@@ -152,6 +152,7 @@ server. By default there is no limit.
   network response whose stored fetch time is at least `maxStaleAge` old. It also does not install cached flags that
   have a stored fetch time that is not a finite number. When such flags are the configuration to install, the
   initialize or context change call rejects, and the provider returns default values until it receives new flags.
+- The provider does not write a network response that is already at or past the limit to the persisted cache.
 - The provider fetches flags only at initialization and when the evaluation context changes. It does not refresh on
   its own. Call `OpenFeature.setContext(...)` more often than `maxStaleAge`, or every flag returns its default value
   once the limit passes.

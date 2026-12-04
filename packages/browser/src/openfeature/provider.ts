@@ -567,7 +567,9 @@ export class DatadogProvider extends DatadogProviderBase {
       } else if (config.precomputedError) {
         this.lifecycleTelemetry?.providerError()
       }
-      this.flagsCache?.set(config, context, optedOut, signal, ...(debug.enabled ? ([debug] as const) : ([] as const)))
+      // A response already past maxStaleAge can never be served, so do not persist it.
+      if (this.staleAgeLeft(config) > 0)
+        this.flagsCache?.set(config, context, optedOut, signal, ...(debug.enabled ? ([debug] as const) : ([] as const)))
       return { config, fromCache: false, source: 'network' }
     } catch (err) {
       const rejected = err instanceof GeneralError && err.message === ASSIGNMENT_AUTHORIZATION_FAILED
