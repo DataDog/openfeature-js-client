@@ -9,7 +9,14 @@ import {
   timeStampNow,
   updateParentExposureCacheVerdicts,
 } from '@datadog/flagging-core'
-import type { EvaluationContext, EvaluationDetails, FlagMetadata, FlagValue, Hook, HookContext } from '@openfeature/server-sdk'
+import type {
+  EvaluationContext,
+  EvaluationDetails,
+  FlagMetadata,
+  FlagValue,
+  Hook,
+  HookContext,
+} from '@openfeature/server-sdk'
 
 export function stripAssignmentToken(context: EvaluationContext): EvaluationContext {
   if (!('dd_assignment_token' in context)) return context
@@ -71,10 +78,7 @@ export class ExposureLoggingHook implements Hook {
     private readonly exposureChannel: ExposureSink
   ) {}
 
-  finally(
-    hookContext: Readonly<HookContext<FlagValue>>,
-    evaluationDetails: EvaluationDetails<FlagValue>
-  ): void {
+  finally(hookContext: Readonly<HookContext<FlagValue>>, evaluationDetails: EvaluationDetails<FlagValue>): void {
     if (
       evaluationDetails == null ||
       evaluationDetails.errorCode !== undefined ||
@@ -98,10 +102,7 @@ export class ExposureLoggingHook implements Hook {
     if (rootExposureEvent !== undefined) this.completeExposure(extended, rootExposureEvent)
   }
 
-  private completeExposure(
-    details: DatadogFlagEvaluationDetails,
-    exposureEvent: ExposureEvent,
-  ): void {
+  private completeExposure(details: DatadogFlagEvaluationDetails, exposureEvent: ExposureEvent): void {
     try {
       if (details.telemetryPolicy.exposures !== 'FULL' || details.exposureCacheHit !== false) return
       if (this.exposureChannel.hasSubscribers) {

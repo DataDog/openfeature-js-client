@@ -61,9 +61,7 @@ describe.each(['core', 'online'] as const)('%s provider evaluation tracking', (k
       Object.assign(response.data.attributes, { observeFullEvaluationData: true })
       const provider = new DatadogProvider({
         ...options,
-        flagConfigurationFetch: jest
-          .fn()
-          .mockResolvedValue({ ok: true, text: async () => JSON.stringify(response) }),
+        flagConfigurationFetch: jest.fn().mockResolvedValue({ ok: true, text: async () => JSON.stringify(response) }),
       })
       await OpenFeature.setProviderAndWait(domain, provider, { country: 'US' })
     }

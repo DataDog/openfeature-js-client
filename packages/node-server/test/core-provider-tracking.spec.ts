@@ -324,36 +324,36 @@ describe('DatadogCoreProvider optional tracking', () => {
   )
 
   it('carries dependency evaluations alongside explicit exposures without sidecar state', async () => {
-      const tracking = createExposureTracking()
-      const sink = channel()
-      const provider = new DatadogCoreProvider({ configuration: dependentRules(), ...tracking.providerOptions })
-      provider.hooks.push(tracking.createHook(sink))
-      const client = clientFor(provider)
-      const evaluations: string[] = []
-      client.addHooks({
-        finally: (_hookContext, details: EvaluationDetails<FlagValue>) => {
-          evaluations.push(...rehydrateEvaluationDetails(details).parentEvaluations.map(({ flagKey }) => flagKey))
-        },
-      })
-      await expect(client.getBooleanValue('test-flag', false, context)).resolves.toBe(true)
-      expect(evaluations).toEqual(['prerequisite'])
-      expect(sink.publish.mock.calls.map(([event]) => (event as ExposureEvent).flag.key)).toEqual([
-        'prerequisite',
-        'test-flag',
-      ])
-      await expect(
-        client.getBooleanDetails('test-flag', false, context, {
-          hooks: [
-            {
-              after: () => {
-                throw new Error('late hook failure')
-              },
+    const tracking = createExposureTracking()
+    const sink = channel()
+    const provider = new DatadogCoreProvider({ configuration: dependentRules(), ...tracking.providerOptions })
+    provider.hooks.push(tracking.createHook(sink))
+    const client = clientFor(provider)
+    const evaluations: string[] = []
+    client.addHooks({
+      finally: (_hookContext, details: EvaluationDetails<FlagValue>) => {
+        evaluations.push(...rehydrateEvaluationDetails(details).parentEvaluations.map(({ flagKey }) => flagKey))
+      },
+    })
+    await expect(client.getBooleanValue('test-flag', false, context)).resolves.toBe(true)
+    expect(evaluations).toEqual(['prerequisite'])
+    expect(sink.publish.mock.calls.map(([event]) => (event as ExposureEvent).flag.key)).toEqual([
+      'prerequisite',
+      'test-flag',
+    ])
+    await expect(
+      client.getBooleanDetails('test-flag', false, context, {
+        hooks: [
+          {
+            after: () => {
+              throw new Error('late hook failure')
             },
-          ],
-        })
-      ).resolves.toMatchObject({ errorCode: 'GENERAL' })
-      expect(evaluations).toEqual(['prerequisite'])
-      expect(sink.publish).toHaveBeenCalledTimes(2)
+          },
+        ],
+      })
+    ).resolves.toMatchObject({ errorCode: 'GENERAL' })
+    expect(evaluations).toEqual(['prerequisite'])
+    expect(sink.publish).toHaveBeenCalledTimes(2)
   })
 
   it('uses a supplied cache with the implicit exposure channel', async () => {

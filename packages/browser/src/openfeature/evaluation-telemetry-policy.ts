@@ -167,11 +167,12 @@ export function withEvaluationTelemetryPolicy<T extends Hook>(
         detailLevel: detailLevel ?? 'FULL',
         context: context.context,
         details,
-        reason: detailLevel === undefined
-          ? 'admitted'
-          : detailLevel === 'NONE'
-            ? 'track_evaluations_disabled'
-            : 'evaluation_telemetry_opt_out',
+        reason:
+          detailLevel === undefined
+            ? 'admitted'
+            : detailLevel === 'NONE'
+              ? 'track_evaluations_disabled'
+              : 'evaluation_telemetry_opt_out',
       }))
       if (detailLevel === 'NONE') return
       if (detailLevel === 'ANONYMOUS') {

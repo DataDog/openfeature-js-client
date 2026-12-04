@@ -101,10 +101,12 @@ export function getPrecomputedDependencyEvaluations(details: {
       ...(typeof observeFullEvaluationData === 'boolean'
         ? { __dd_observe_full_evaluation_data: observeFullEvaluationData }
         : {}),
-      ...(parent.allocationKey === undefined ? {} : {
-        __dd_allocation_key: parent.allocationKey,
-        allocationKey: parent.allocationKey,
-      }),
+      ...(parent.allocationKey === undefined
+        ? {}
+        : {
+            __dd_allocation_key: parent.allocationKey,
+            allocationKey: parent.allocationKey,
+          }),
       ...(parent.serialId === undefined ? {} : { __dd_split_serial_id: parent.serialId }),
       ...(parent.reason === 'ERROR' ? {} : { __dd_do_log: parent.doLog, doLog: parent.doLog }),
       ...featureMetadata(parent.features),

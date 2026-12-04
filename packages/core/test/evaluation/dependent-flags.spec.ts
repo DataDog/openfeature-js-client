@@ -70,16 +70,18 @@ describe('dependent flag evaluation', () => {
       logger
     )
     const precomputedMetadata: FlagMetadata = {}
-    expect(bindPrecomputedDependencyEvaluations(
-      precomputedMetadata,
-      [{ flagKey: 'parent', isPresentInAssignment: true }],
-      {
+    expect(
+      bindPrecomputedDependencyEvaluations(precomputedMetadata, [{ flagKey: 'parent', isPresentInAssignment: true }], {
         parent: {
-          allocationKey: 'default', variationKey: 'on', variationType: 'boolean', variationValue: true,
-          reason: 'STATIC', doLog: true,
+          allocationKey: 'default',
+          variationKey: 'on',
+          variationType: 'boolean',
+          variationValue: true,
+          reason: 'STATIC',
+          doLog: true,
         },
-      }
-    )).toBeUndefined()
+      })
+    ).toBeUndefined()
 
     expect(precomputedMetadata[EXTENDED_EVALUATION_DETAILS_METADATA_KEY]).toBe(
       rules.details.flagMetadata?.[EXTENDED_EVALUATION_DETAILS_METADATA_KEY]

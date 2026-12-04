@@ -22,11 +22,7 @@ import { type ExperimentationOptOutMode, resolveExperimentationOptOutMode } from
 import { InitializationController } from './initialization-controller'
 import { NodeProviderEventEmitter } from './provider-event-emitter'
 import { type SDKDiagnostic, SDKDiagnostics } from './sdk-diagnostics'
-import {
-  ExposureLoggingHook,
-  prepareExposure,
-  prepareParentExposureDecisions,
-} from './tracking'
+import { ExposureLoggingHook, prepareExposure, prepareParentExposureDecisions } from './tracking'
 
 const PROVIDER_EVENTS = {
   ConfigurationChanged: 'PROVIDER_CONFIGURATION_CHANGED' as ServerProviderEvents.ConfigurationChanged,

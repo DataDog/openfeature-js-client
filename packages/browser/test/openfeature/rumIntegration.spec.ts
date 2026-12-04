@@ -167,20 +167,16 @@ describe('createRumTrackingHook', () => {
         flagMetadata,
         ...errorDetails,
       }
-      bindPrecomputedDependencyEvaluations(
-        flagMetadata,
-        [{ flagKey: 'parent', isPresentInAssignment: true }],
-        {
-          parent: {
-            allocationKey: 'parent-allocation',
-            variationKey: 'parent-on',
-            variationType: 'boolean',
-            variationValue: true,
-            reason: 'TARGETING_MATCH',
-            doLog: true,
-          },
-        }
-      )
+      bindPrecomputedDependencyEvaluations(flagMetadata, [{ flagKey: 'parent', isPresentInAssignment: true }], {
+        parent: {
+          allocationKey: 'parent-allocation',
+          variationKey: 'parent-on',
+          variationType: 'boolean',
+          variationValue: true,
+          reason: 'TARGETING_MATCH',
+          doLog: true,
+        },
+      })
 
       createRumTrackingHook().finally!(mockHookContext, details)
 

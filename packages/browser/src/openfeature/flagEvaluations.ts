@@ -119,15 +119,12 @@ export function createFlagEvalEVPHook(
           const parents = extended.parentEvaluations.map((parent) =>
             Object.freeze({ ...parent, telemetryPolicy: Object.freeze({ ...parent.telemetryPolicy }) })
           )
-          hookContext.hookData?.set(
-            RETAINED_PARENT_EVALUATIONS,
-            {
-              context: Object.freeze({ ...context }),
-              evaluatedAtMs: extended.evaluatedAtMs,
-              parents: Object.freeze(parents),
-              telemetryPolicy: Object.freeze({ ...extended.telemetryPolicy }),
-            } satisfies RetainedParentEvaluations
-          )
+          hookContext.hookData?.set(RETAINED_PARENT_EVALUATIONS, {
+            context: Object.freeze({ ...context }),
+            evaluatedAtMs: extended.evaluatedAtMs,
+            parents: Object.freeze(parents),
+            telemetryPolicy: Object.freeze({ ...extended.telemetryPolicy }),
+          } satisfies RetainedParentEvaluations)
         } catch {
           // Retention must not turn a successful evaluation into an error.
         }
@@ -137,17 +134,14 @@ export function createFlagEvalEVPHook(
         const evaluation = evaluationDebug(hookContext.context, debug)
         try {
           const retained = hookContext.hookData?.get(RETAINED_PARENT_EVALUATIONS) as
-            | RetainedParentEvaluations
-            | undefined
+            RetainedParentEvaluations | undefined
           hookContext.hookData?.delete(RETAINED_PARENT_EVALUATIONS)
           const context =
             retained?.context ?? getEvaluationTrackingContext(details, () => getEvaluationContext(hookContext.context))
           const extended = rehydrateEvaluationDetails(details)
           const { parentEvaluations: finalParents, ...finalRoot } = extended
           const retainedEvaluationPolicy =
-            finalRoot.telemetryPolicy.evaluations === 'ANONYMOUS'
-              ? 'ANONYMOUS'
-              : retained?.telemetryPolicy.evaluations
+            finalRoot.telemetryPolicy.evaluations === 'ANONYMOUS' ? 'ANONYMOUS' : retained?.telemetryPolicy.evaluations
           const parentEvaluations = retained
             ? retained.parents.map((parent) => ({
                 ...parent,

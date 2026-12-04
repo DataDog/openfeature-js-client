@@ -25,12 +25,7 @@ import type {
 import { evaluateWithTrace } from './configuration/evaluation'
 import { type ExperimentationOptOutMode, resolveExperimentationOptOutMode } from './experimentation-opt-out'
 import { NodeProviderEventEmitter } from './provider-event-emitter'
-import {
-  ExposureLoggingHook,
-  prepareExposure,
-  prepareParentExposureDecisions,
-  stripAssignmentToken,
-} from './tracking'
+import { ExposureLoggingHook, prepareExposure, prepareParentExposureDecisions, stripAssignmentToken } from './tracking'
 
 export interface DatadogCoreProviderOptions {
   /** Initial locally supplied configuration. No configuration requests are made. */
@@ -74,9 +69,7 @@ export class DatadogCoreProvider implements Provider {
     this.ownsExposureCache = options.exposureCache === undefined && options.exposureChannel !== undefined
     if (options.exposureChannel) {
       this.exposureCache ??= new LRUInMemoryAssignmentCache(50_000)
-      this.hooks.push(
-        new ExposureLoggingHook(this.exposureCache, options.exposureChannel)
-      )
+      this.hooks.push(new ExposureLoggingHook(this.exposureCache, options.exposureChannel))
     }
   }
 

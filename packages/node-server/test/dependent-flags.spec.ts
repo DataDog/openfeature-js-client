@@ -34,20 +34,27 @@ describe('dependent flag exposures', () => {
     const hook = new ExposureLoggingHook(undefined, exposureChannel)
     const envelope = encodeExtendedEvaluationDetails({
       version: 1,
-      parentEvaluations: [{
-        flagKey: 'parent', value: true, valueType: 'boolean', variant: 'on', reason: 'TARGETING_MATCH',
-        doLog: true, isPresentInAssignment: true, exposureCacheHit: false,
-      }],
+      parentEvaluations: [
+        {
+          flagKey: 'parent',
+          value: true,
+          valueType: 'boolean',
+          variant: 'on',
+          reason: 'TARGETING_MATCH',
+          doLog: true,
+          isPresentInAssignment: true,
+          exposureCacheHit: false,
+        },
+      ],
     })
     expect(envelope).toBeDefined()
 
-    hook.finally(
-      { flagKey: 'root', context: { targetingKey: 'subject' } } as never,
-      {
-        flagKey: 'root', value: false, reason: 'ERROR',
-        flagMetadata: { __dd_extended_evaluation_details: envelope! },
-      }
-    )
+    hook.finally({ flagKey: 'root', context: { targetingKey: 'subject' } } as never, {
+      flagKey: 'root',
+      value: false,
+      reason: 'ERROR',
+      flagMetadata: { __dd_extended_evaluation_details: envelope! },
+    })
 
     expect(exposureChannel.publish).not.toHaveBeenCalled()
   })
