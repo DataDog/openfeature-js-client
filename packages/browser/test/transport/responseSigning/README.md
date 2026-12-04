@@ -30,7 +30,7 @@ signature with the chain credentials above. Its signatures are low-s.
   `verifyResponse` with a malformed chain certificate. Every failure must be a
   `ResponseVerificationError`. Set `FUZZ_SEED` and `FUZZ_RUNS` for a longer run.
 - `ffeV1Chain.spec.ts` runs the 988 chain-only ffe-v1 cases of
-  `response-signing/rc-detached/ffe-v1/` in the `ffe-v1-chain-data` submodule
+  `response-signing/rc-detached/feature-flags-v1/` in the `ffe-v1-chain-data` submodule
   (DataDog/ffe-system-test-data#95). Each case goes through `proofCertificates`,
   `verifyChain` without the proof window, and `verifyLeafSignature`. The verdict
   must match. The browser reports the rule 8 certificate codes as `chain`. The

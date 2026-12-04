@@ -1,6 +1,6 @@
 /** @jest-environment node */
 /**
- * The chain-only ffe-v1 cases (`response-signing/rc-detached/ffe-v1/` of the ffe-v1-chain-data submodule,
+ * The chain-only feature-flags-v1 cases (`response-signing/rc-detached/feature-flags-v1/` of the ffe-v1-chain-data submodule,
  * DataDog/ffe-system-test-data#95). Each case runs through the production step 6 parser (`proofCertificates`), the
  * chain verifier (`verifyChain`, without the proof window) and, when the case has one, the step 11 leaf signature check
  * (`verifyLeafSignature`). The verdict is normative. The browser reports one rule code, `chain`, for the rule 8
@@ -14,20 +14,20 @@ import { proofCertificates, verifyLeafSignature } from '../../../src/transport/r
 import { verifyChain } from '../../../src/transport/responseSigning/verification'
 import { useNodeWebCrypto } from './webcrypto'
 
-const directory = join(__dirname, '../../ffe-v1-chain-data/response-signing/rc-detached/ffe-v1')
+const directory = join(__dirname, '../../ffe-v1-chain-data/response-signing/rc-detached/feature-flags-v1')
 /** SHA-256 of each case file at the pinned commit. Update with the submodule, after a review of the changes. */
 const FILES: Record<string, { sha256: string; cases: number }> = {
-  'v1-alg-mixed.json': { sha256: '2058362b4ca58feaf5f9c062865cb28e07f79bb2d4b9bd53c691bd1af09c6e26', cases: 81 },
-  'v1-cert-ecdsa.json': { sha256: '4743f85dae294d92c28cc6c9cf0c8fabd18500d1c23995e823c7dfdb9bdf8808', cases: 11 },
-  'v1-der.json': { sha256: 'cdcdce665986ba63b8155dc2352d02e6bf51d010e9036f56abd3398697359b73', cases: 97 },
-  'v1-fuzz-regressions.json': { sha256: '1e5a111c6f6d35fe0340eef215f1cfddfb92dcdbf54b49dcad0ce56b5380961d', cases: 83 },
-  'v1-integers.json': { sha256: 'aadf3c1feaf302197c0cd8ec3334f62b8d351f20993e18f20e66cb2ae22425e6', cases: 58 },
-  'v1-limbo.json': { sha256: '84ff884ebad128aa0b3bdf0fbba22321b790ed6628f29c0f5cff9cc302fc4893', cases: 297 },
-  'v1-rc-profile.json': { sha256: '396a9741e8fbd48caf315ef91ac00053f150a7ade07275ad0bb31d4e375b7031', cases: 131 },
-  'v1-rules.json': { sha256: '79d58071412822f241fe42d17c3105f0a21463b0e094d184bf5065783941415c', cases: 83 },
-  'v1-validity.json': { sha256: '9c91a13c7efca3ae5a3b6959cf210e99b1ca19f1ed829ecb66dfd9b8c39c1589', cases: 32 },
+  'v1-alg-mixed.json': { sha256: '295c6425484a2c857096c1d91add09ac8abe97410c62b14c3e2b3e4a87b7b48e', cases: 81 },
+  'v1-cert-ecdsa.json': { sha256: '969f011dd13a22102f67223dec24d8f2315512b22de00874ebda607b80f8485b', cases: 11 },
+  'v1-der.json': { sha256: '5346fad154a96df36a9f06f87beb37b32c709ba2ec5be622fc07a7f665fcd197', cases: 97 },
+  'v1-fuzz-regressions.json': { sha256: '2770352ca7f7ed9cffdefb4023fc290c69869709398594f12b3b8912b45331fb', cases: 83 },
+  'v1-integers.json': { sha256: '4c4165aab1539e2f22f1916e0b741a72fddc2bcc6932d92d5b26eeebb2c003fc', cases: 58 },
+  'v1-limbo.json': { sha256: '88426134267af31abd28fff71a1834a3a7d4b26d5b18ff846de7f759ab606fc8', cases: 297 },
+  'v1-rc-profile.json': { sha256: '78e03ad3cea48d15555b63979e9764119368ac1a64bf469749e4829667a40263', cases: 131 },
+  'v1-rules.json': { sha256: '28bcf6c927cc3e976a2164f1c668886a5f732d8b10c502070e3739fdb0c477fe', cases: 83 },
+  'v1-validity.json': { sha256: '61e495ffba9e6c32dfe875b44391222804187b6226530d7161a8a12f2ea28083', cases: 32 },
   'v1-wycheproof-p1363.json': {
-    sha256: 'f5cbcee0997aeb504e1b8a23e4f4b13efbc3ebbd0240ff7c3bdbb52898b33ba4',
+    sha256: 'db437ab9399e92e1d70e3199dc1c80d92e219f3823d0e23fd05c59cd8ebf1871',
     cases: 262,
   },
 }
@@ -81,7 +81,7 @@ interface Case {
   created: number
   expires: number
   leaf_signature?: { message_b64: string; signature_b64: string }
-  expected: { 'ffe-v1': { verdict: 'accept' | 'reject'; rule_code: string | null } }
+  expected: { 'feature-flags-v1': { verdict: 'accept' | 'reject'; rule_code: string | null } }
 }
 
 useNodeWebCrypto()
@@ -140,7 +140,7 @@ test('the case files match the pinned hashes and counts', () => {
 describe.each(Object.keys(FILES))('%s', (name) => {
   const { cases } = JSON.parse(readFileSync(join(directory, name), 'utf8')) as { cases: Case[] }
   test.each(cases.map((vector) => [vector.name, vector] as const))('%s', async (_, vector) => {
-    const expected = vector.expected['ffe-v1']
+    const expected = vector.expected['feature-flags-v1']
     const actual = await run(vector)
     expect(actual.verdict).toBe(expected.verdict)
     if (actual.verdict === 'reject') expect(actual.reason).toBe(sdkReason(expected.rule_code!))

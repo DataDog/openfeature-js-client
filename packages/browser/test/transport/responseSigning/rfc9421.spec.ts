@@ -184,8 +184,11 @@ describe('step 1: the SDK request (unsupported-request)', () => {
   ]
   test.each([
     ['absent', [] as Lines],
-    ['malformed', [['accept-signature', 'ffe=("@status"']] as Lines],
-    ['without member ffe', [['accept-signature', acceptSignature().replace(/^ffe=/, 'sig=')]] as Lines],
+    ['malformed', [['accept-signature', 'feature-flags=("@status"']] as Lines],
+    [
+      'without member feature-flags',
+      [['accept-signature', acceptSignature().replace(/^feature-flags=/, 'sig=')]] as Lines,
+    ],
     ['with a short list', [['accept-signature', acceptSignature(NONCE, withoutComponent('"@query";req'))]] as Lines],
     [
       'with a component outside the allowed set',
@@ -282,7 +285,7 @@ describe('signedRequest', () => {
   })
   test('sends the x-dd-feature-flags-signing hint with the pin of the staging root, outside the signature', async () => {
     // openssl x509 -pubkey | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | base64
-    const value = 'profiles=("ffe-v1"), anchors=(:3ujO5rUEw4vgI4KKr00NYc9q4ZJJszrtzCNUt9HQzQc=:)'
+    const value = 'profiles=("feature-flags-v1"), anchors=(:3ujO5rUEw4vgI4KKr00NYc9q4ZJJszrtzCNUt9HQzQc=:)'
     await expect(signingHint([stagingRoot.certificateDerBase64])).resolves.toBe(value)
     const request = await signedRequest(
       'https://preview.ff-cdn.datad0g.com/precompute-assignments',
@@ -321,9 +324,9 @@ describe('signedRequest', () => {
 describe('steps 2 and 3: status and proof syntax', () => {
   test('a status other than 200 is response-status', () => rejectsResponse({ status: 500 }, 'response-status'))
   test.each([
-    ['garbage', () => 'ffe=(', 'signature-input-syntax'],
+    ['garbage', () => 'feature-flags=(', 'signature-input-syntax'],
     ['a duplicate parameter key', (value: string) => `${value};alg="ecdsa-p256-sha256"`, 'signature-input-syntax'],
-    ['an ffe member that is not an inner list', () => 'ffe="x"', 'signature-input-syntax'],
+    ['a feature-flags member that is not an inner list', () => 'feature-flags="x"', 'signature-input-syntax'],
     [
       'a component that is not a string',
       (value: string) => value.replace('"@status"', 'status'),
@@ -331,16 +334,16 @@ describe('steps 2 and 3: status and proof syntax', () => {
     ],
     ['an RFC 9651 date', (value: string) => `${value};d=@1`, 'signature-input-syntax'],
     ['a trailing comma', (value: string) => `${value},`, 'signature-input-syntax'],
-    ['only another label', (value: string) => value.replace(/^ffe=/, 'sig1='), 'missing-proof'],
+    ['only another label', (value: string) => value.replace(/^feature-flags=/, 'sig1='), 'missing-proof'],
     ['two ffe members', (value: string) => `${value}, ${value}`, 'duplicate-proof'],
   ])('Signature-Input with %s', (_, signatureInput, rule) =>
     rejectsResponse({ signatureInput }, rule, rule === 'missing-proof' ? 'missing-proof' : 'invalid-proof')
   )
   test.each([
-    ['a token', 'ffe=abc', 'signature-syntax'],
-    ['non-canonical base64', 'ffe=:AB:', 'signature-syntax'],
-    ['an inner list', 'ffe=(:AAAA:)', 'signature-syntax'],
-    ['a parameter', 'ffe=:AAAA:;key=1', 'signature-syntax'],
+    ['a token', 'feature-flags=abc', 'signature-syntax'],
+    ['non-canonical base64', 'feature-flags=:AB:', 'signature-syntax'],
+    ['an inner list', 'feature-flags=(:AAAA:)', 'signature-syntax'],
+    ['a parameter', 'feature-flags=:AAAA:;key=1', 'signature-syntax'],
     ['only another label', 'sig1=:AAAA:', 'missing-proof'],
   ])('Signature with %s', (_, value, rule) =>
     rejectsResponse(
@@ -359,7 +362,7 @@ describe('steps 2 and 3: status and proof syntax', () => {
     rejectsResponse({ after: replace(name, null) }, 'missing-proof', 'missing-proof')
   )
   test('a second ffe member on another line is duplicate-proof, and joined proof header lines fail their encoding', async () => {
-    await rejectsResponse({ after: add('signature', 'ffe=:AAAA:') }, 'duplicate-proof')
+    await rejectsResponse({ after: add('signature', 'feature-flags=:AAAA:') }, 'duplicate-proof')
     await rejectsResponse(
       { after: add('x-datadog-feature-flags-signing-certificate', credential.leafBase64) },
       'certificate-base64'
@@ -385,7 +388,9 @@ describe('step 4: covered components (rules 1, 2 and 3)', () => {
     const response = signResponse(request, credential)
     response.headers.set(
       'signature-input',
-      response.headers.get('signature-input')!.replace(/^ffe=\([^)]*\)/, `ffe=(${components.join(' ')})`)
+      response.headers
+        .get('signature-input')!
+        .replace(/^feature-flags=\([^)]*\)/, `feature-flags=(${components.join(' ')})`)
     )
     await expectRule(verify(request, response), 'component-not-allowed', 'invalid-proof')
   })
@@ -586,7 +591,9 @@ describe('steps 10 and 11: body digest and signature (rules 11 and 12)', () => {
   })
   test('the other encoding of a valid signature, s > n / 2, is signature-high-s', async () => {
     const { request, response } = signed({ signature: flipS })
-    expect(isHighS(Buffer.from(/ffe=:([^:]+):/.exec(response.headers.get('signature')!)![1], 'base64'))).toBe(true)
+    expect(isHighS(Buffer.from(/feature-flags=:([^:]+):/.exec(response.headers.get('signature')!)![1], 'base64'))).toBe(
+      true
+    )
     await expectRule(verify(request, response), 'signature-high-s', 'invalid-proof')
   })
   test('s = floor(n / 2) is low-s, and s = floor(n / 2) + 1 is high-s', async () => {

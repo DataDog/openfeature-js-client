@@ -292,11 +292,15 @@ describe('certificate profile (synthetic re-signed chains)', () => {
   ])('leaf EKU %s is accepted: the leaf EKU contains codeSigning', (_name, purposes) =>
     accepts({ leaf: [eku(...purposes)] })
   )
-  // webpki does not check the EKU of a trust anchor, so the anchor keeps the earlier rule.
+  // webpki does not check the EKU of a trust anchor. The profile keeps a rule for it: codeSigning or
+  // anyExtendedKeyUsage. The profile has no FFE EKU.
   test.each([
-    ['FFE', [FFE_EKU]],
+    ['codeSigning', [CODE_SIGNING]],
     ['anyExtendedKeyUsage', [ANY_EKU]],
   ])('pinned root EKU %s is accepted', (_name, purposes) => accepts({ root: [caBasic(2), eku(...purposes)] }))
+  test('pinned root EKU with the sample FFE OID only is rejected', () => rejects({ root: [caBasic(2), eku(FFE_EKU)] }))
+  // libdd-rc `required_if_present(codeSigning)`: a leaf without an EKU is accepted.
+  test('leaf without an EKU is accepted', () => accepts({ leaf: [], leafRemove: ['2.5.29.37'] }))
   test('root without pathLen is accepted', () => accepts({ root: [caBasic()] }))
   // webpki reads a pathLenConstraint as one octet.
   test('intermediate pathLen 255 is accepted', () => accepts({ intermediates: [[caBasic(255)], [caBasic(255)]] }))

@@ -41,7 +41,7 @@ import {
  * `response-signing/v1/PROFILE.md`). This is response signing v1. The chain and time rules are
  * in `verification.ts`. This module is part of the verifier chunk.
  */
-export const SIGNATURE_LABEL = 'ffe'
+export const SIGNATURE_LABEL = 'feature-flags'
 export const SIGNATURE_TAG = 'datadog.feature-flags.precomputed-assignments.v1'
 export const SIGNATURE_ALG = 'ecdsa-p256-sha256'
 export const ACCEPT_SIGNATURE_HEADER = 'accept-signature'
@@ -546,7 +546,7 @@ export function acceptSignature(nonce: string): string {
 }
 
 /** The profile tags that the client can verify, for the `x-dd-feature-flags-signing` hint. */
-export const SIGNING_PROFILES = ['ffe-v1'] as const
+export const SIGNING_PROFILES = ['feature-flags-v1'] as const
 const pins = new WeakMap<readonly string[], Promise<string[]>>()
 
 /**

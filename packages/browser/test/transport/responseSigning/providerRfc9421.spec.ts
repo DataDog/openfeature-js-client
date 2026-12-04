@@ -118,7 +118,7 @@ test('the request has Accept-Signature and Content-Digest, and no transcript hea
   const [[, init]] = assignmentCalls()
   const headers = new Headers(init.headers)
   expect(headers.get('accept-signature')).toMatch(
-    /^ffe=\("@status" .*;nonce="[0-9a-f]{32}";tag="datadog\.feature-flags\.precomputed-assignments\.v1";alg="ecdsa-p256-sha256"$/
+    /^feature-flags=\("@status" .*;nonce="[0-9a-f]{32}";tag="datadog\.feature-flags\.precomputed-assignments\.v1";alg="ecdsa-p256-sha256"$/
   )
   expect(headers.get('content-digest')).toMatch(/^sha-256=:[A-Za-z0-9+/]{43}=:$/)
 })

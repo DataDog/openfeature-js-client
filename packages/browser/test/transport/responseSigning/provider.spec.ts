@@ -232,7 +232,9 @@ test.each(['provider', 'fetch', 'factory'] as const)(
     else if (entry === 'factory') await createFlagsConfigurationFetcher(options)(context)
     else await fetchPrecomputedConfiguration({ ...options, context })
     expect(assignmentRequests()).toHaveLength(1)
-    expect(new Headers((global.fetch as jest.Mock).mock.calls[0][1].headers).get(SIGNING_HEADER)).toMatch(/^ffe=\(/)
+    expect(new Headers((global.fetch as jest.Mock).mock.calls[0][1].headers).get(SIGNING_HEADER)).toMatch(
+      /^feature-flags=\(/
+    )
   }
 )
 describe('staging site gate', () => {
@@ -417,7 +419,7 @@ describe('staging site gate', () => {
         experimentalResponseSigning: { mode, trustedRootCertificates: roots },
       }).catch(() => ({ init: (global.fetch as jest.Mock).mock.calls[0][1] as RequestInit }))
       const headers = new Headers(init.headers)
-      expect(headers.get(SIGNING_HEADER)).toMatch(/^ffe=\(/)
+      expect(headers.get(SIGNING_HEADER)).toMatch(/^feature-flags=\(/)
       expect(headers.has('x-stream')).toBe(false)
       expect(Object.keys(init.headers ?? {}).some((key) => key.toLowerCase() === 'x-stream')).toBe(false)
     }
@@ -446,7 +448,7 @@ describe('staging site gate', () => {
     })
     expect(String(url)).toContain('https://preview.ff-cdn.datad0g.com/precompute-assignments')
     const headers = new Headers(init.headers)
-    expect(headers.get(SIGNING_HEADER)).toMatch(/^ffe=\(/)
+    expect(headers.get(SIGNING_HEADER)).toMatch(/^feature-flags=\(/)
     expect(nonceOf(headers)).toMatch(/^[0-9a-f]{32}$/)
     expect(headers.get('x-stream')).toBeNull()
     expect(init.redirect).toBe('error')
@@ -477,7 +479,7 @@ test.each(['observe', 'required'] as const)(
     expect(url).toContain('dd_env=production')
     expect(new Headers(init.headers).get('dd-client-token')).toBe('effective-token')
     expect(nonceOf(new Headers(init.headers))).toMatch(/^[0-9a-f]{32}$/)
-    expect(new Headers(init.headers).get(SIGNING_HEADER)).toMatch(/^ffe=\(/)
+    expect(new Headers(init.headers).get(SIGNING_HEADER)).toMatch(/^feature-flags=\(/)
     expect(new Headers(init.headers).get('x-stream')).toBeNull()
     expect(new Headers(init.headers).get('x-dd-feature-flags-capabilities') ?? '').not.toContain('response-signing-v1')
     expect(assignmentRequests()).toHaveLength(1)
@@ -1335,7 +1337,7 @@ test('direct fetch combines flag selection with required response signing', asyn
       tags: ['beta'],
       key_patterns: ['critical*'],
     })
-    expect(new Headers(init?.headers).get(SIGNING_HEADER)).toMatch(/^ffe=\(/)
+    expect(new Headers(init?.headers).get(SIGNING_HEADER)).toMatch(/^feature-flags=\(/)
     expect(init?.redirect).toBe('error')
     return signed(url, init)
   })
@@ -1366,7 +1368,7 @@ test('the signature must cover each allowed request header that the SDK sends', 
     service: 'checkout',
     experimentalResponseSigning: { mode: 'required', trustedRootCertificates: roots },
   })
-  expect(sent!.get(SIGNING_HEADER)).toMatch(/^ffe=\(/)
+  expect(sent!.get(SIGNING_HEADER)).toMatch(/^feature-flags=\(/)
   expect(sent!.get('dd-application-id')).toBe('rum-application')
   // dd-service is an allowed request header: the signer covers it with ;req, and the verifier requires that.
   expect(sent!.get('dd-service')).toBe('checkout')
