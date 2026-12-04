@@ -8,6 +8,9 @@
  */
 
 const diagnostics_channel = require('node:diagnostics_channel')
+const { loadOpenFeature } = require('./openfeature.cjs')
+
+const OpenFeature = loadOpenFeature(require)
 
 const results = []
 
@@ -50,13 +53,17 @@ async function runTests() {
   // Scenario 2: Try to use OpenFeature SDK
   console.log('\n--- Scenario 2: OpenFeature SDK availability ---')
 
-  test('Require @openfeature/server-sdk', () => {
-    require('@openfeature/server-sdk')
-  })
+  if (OpenFeature) {
+    test('Require @openfeature/server-sdk', () => {
+      require('@openfeature/server-sdk')
+    })
 
-  test('Require @openfeature/core', () => {
-    require('@openfeature/core')
-  })
+    test('Require @openfeature/core', () => {
+      require('@openfeature/core')
+    })
+  } else {
+    console.log('Verified OpenFeature dependencies are absent')
+  }
 
   // Scenario 3: Datadog OpenFeature provider
   console.log('\n--- Scenario 3: Datadog OpenFeature Provider ---')
@@ -71,24 +78,26 @@ async function runTests() {
     new DatadogNodeServerProvider({ exposureChannel })
   })
 
-  await testAsync('Register provider with OpenFeature', async () => {
-    const { DatadogNodeServerProvider } = require('@datadog/openfeature-node-server')
-    const { OpenFeature } = require('@openfeature/server-sdk')
-    const exposureChannel = diagnostics_channel.channel('dd-trace:openfeature:exposure')
-    const provider = new DatadogNodeServerProvider({ exposureChannel })
-    // Set a dummy configuration so initialization completes immediately
-    provider.setConfiguration({ createdAt: Date.now(), flags: {} })
-    await OpenFeature.setProviderAndWait(provider)
-  })
+  if (OpenFeature) {
+    await testAsync('Register provider with OpenFeature', async () => {
+      const { DatadogNodeServerProvider } = require('@datadog/openfeature-node-server')
+      const { OpenFeature } = require('@openfeature/server-sdk')
+      const exposureChannel = diagnostics_channel.channel('dd-trace:openfeature:exposure')
+      const provider = new DatadogNodeServerProvider({ exposureChannel })
+      // Set a dummy configuration so initialization completes immediately
+      provider.setConfiguration({ createdAt: Date.now(), flags: {} })
+      await OpenFeature.setProviderAndWait(provider)
+    })
 
-  await testAsync('Evaluate a flag', async () => {
-    const { OpenFeature } = require('@openfeature/server-sdk')
-    const client = OpenFeature.getClient()
-    const details = await client.getBooleanDetails('test-flag', false)
-    if (details.flagKey !== 'test-flag') {
-      throw new Error(`Expected flagKey 'test-flag', got '${details.flagKey}'`)
-    }
-  })
+    await testAsync('Evaluate a flag', async () => {
+      const { OpenFeature } = require('@openfeature/server-sdk')
+      const client = OpenFeature.getClient()
+      const details = await client.getBooleanDetails('test-flag', false)
+      if (details.flagKey !== 'test-flag') {
+        throw new Error(`Expected flagKey 'test-flag', got '${details.flagKey}'`)
+      }
+    })
+  }
 
   const consentTestPassed = await testAsync('Preserve evaluation consent in the installed provider', async () => {
     const assert = require('node:assert/strict')
@@ -111,16 +120,11 @@ async function runTests() {
     }
   })
 
-  let openFeatureAvailable = true
-  try {
-    require.resolve('@openfeature/server-sdk')
-  } catch (error) {
-    if (error.code !== 'MODULE_NOT_FOUND') throw error
-    openFeatureAvailable = false
+  if (!OpenFeature) {
     console.log('SKIP: Exposure lifecycle requires an installed OpenFeature SDK')
   }
   const exposureTestPassed =
-    !openFeatureAvailable ||
+    !OpenFeature ||
     (await testAsync('Finalize exposures with the installed OpenFeature SDK', async () => {
       const assert = require('node:assert/strict')
       const { DatadogNodeServerProvider } = require('@datadog/openfeature-node-server')
@@ -200,7 +204,7 @@ async function runTests() {
   const failed = results.filter((r) => r.status === 'fail').length
   console.log(`Passed: ${passed}/${results.length}`)
   console.log(`Failed: ${failed}/${results.length}`)
-  if (!consentTestPassed || !exposureTestPassed) process.exitCode = 1
+  if (failed > 0 || !consentTestPassed || !exposureTestPassed) process.exitCode = 1
 }
 
 runTests().catch((e) => {

@@ -18,7 +18,7 @@ import {
 } from '@datadog/openfeature-node-server/rules-based'
 
 const configuration = configurationFromString(readFileSync('flags.json', 'utf8'))
-const provider = new DatadogCoreProvider(configuration)
+const provider = new DatadogCoreProvider({ configuration })
 OpenFeature.setProvider(provider)
 const client = OpenFeature.getClient()
 
@@ -32,20 +32,27 @@ const next = await fetchRulesConfiguration({ apiKey: process.env.DD_API_KEY, env
 provider.setConfiguration(next)
 ```
 
-Unlike the browser provider, Node requires a valid configuration at construction, throws `TypeError` for invalid replacements, and returns a full detached copy from `getConfiguration()`. Construction, `setConfiguration()`, and `getConfiguration()` synchronously copy the configuration and can block the event loop for large snapshots; keep them outside the per-request evaluation path. Failed fetches or invalid replacements leave the active configuration and provider status unchanged; handle refresh errors in the calling application. Mixed configurations retain only their rules. Applications own refresh timing and ordering; snapshots do not expire automatically. Evaluation errors use the caller's default.
+Unlike the browser provider, Node requires a valid configuration at construction, throws `TypeError` for invalid replacements, and returns a full detached copy from `getConfiguration()`. Construction, `setConfiguration()`, and `getConfiguration()` synchronously copy the configuration and can block the event loop for large snapshots; keep them outside the per-request evaluation path. Failed fetches or invalid replacements leave the active configuration and provider status unchanged; handle refresh errors in the calling application. Mixed configurations prefer precomputed assignments when their context and experimentation opt-out policy match; otherwise, they use valid rules. Applications own refresh timing and ordering; snapshots do not expire automatically. Evaluation errors use the caller's default.
 
-To use a [locally precomputed snapshot](#local-precomputation) instead:
+For a provider dedicated to one subject, such as a single-subject worker, use a [locally precomputed snapshot](#local-precomputation):
 
 ```javascript
 import { precomputeConfiguration } from '@datadog/openfeature-node-server/rules-based'
 
 const context = { targetingKey: 'user-123' }
-provider.setConfiguration(precomputeConfiguration(configuration, context))
+const subjectProvider = new DatadogCoreProvider({ configuration: precomputeConfiguration(configuration, context) })
+OpenFeature.setProvider('single-subject', subjectProvider)
+const subjectClient = OpenFeature.getClient('single-subject')
+const subjectEnabled = await subjectClient.getBooleanValue('checkout-enabled', false, context)
 ```
 
 Helper-generated snapshots require the same evaluation context; a mismatch returns the caller's default with `INVALID_CONTEXT`. External snapshots without a stored context apply to every request, so retain the context for subject-specific assignments. Use rules for a shared provider serving multiple users, not per-user snapshot swaps. Keep server-distributed rules and their precomputed results on the server.
 
-Tracking is off by default. Internal tracer integrations can use `createExposureTracking({ collectDependencyEvaluations: true })` and spread its `providerOptions` into the provider options without replacing the cache or sidecar. Attach `createHook(sink)` with `provider.hooks.push()` or, for a single client, `client.addHooks()`. Do not use global `OpenFeature.addHooks()`: the hook would also receive unrelated providers' evaluations. Dependency evaluation collection defaults to false and requires rules; precomputed snapshots track only the requested root flag. Alternatively, `exposureChannel` installs a hook; do not register the same sink twice. Shared tracking state shares deduplication and configuration-generation resets. Supplied caches must invalidate their lookup state synchronously when cleared; deferred persistence must preserve later admissions. The integration owns telemetry opt-out, delivery, writer cleanup, and clearing supplied caches; provider shutdown clears only its own cache.
+Tracking is off by default. Internal tracer integrations can use `createExposureTracking({ collectDependencyEvaluations: true })` and spread its `providerOptions` into the provider options without replacing the cache or sidecar. Attach `createHook(sink)` with `provider.hooks.push()` or, for a single client, `client.addHooks()`. Do not use global `OpenFeature.addHooks()`: the hook would also receive unrelated providers' evaluations. Dependency evaluation collection defaults to false and requires rules; precomputed snapshots track only the requested root flag. Alternatively, `exposureChannel` installs a hook. Use one sink per shared tracking state, registered once; dependency exposures go only to the first hook that finalizes them. Shared tracking state shares deduplication and configuration-generation resets. Initialize persistent supplied caches before constructing the provider. Supplied caches must invalidate their lookup state synchronously when cleared; deferred persistence must preserve later admissions. The integration owns telemetry opt-out, delivery, writer cleanup, and clearing supplied caches; provider shutdown clears only its own cache.
+
+Both Node providers exclude `dd_assignment_token` from exposure attributes and exposure deduplication. Targeting in `DatadogNodeServerProvider` is unchanged.
+
+Deduplication resets when the configuration kind or either capability's `createdAt` changes; rules without `createdAt` share one generation. Within a generation, value-only changes remain deduplicated, while changes to allocation key, variant key, or split serial ID are new exposures.
 
 ## Standalone Configuration Helpers
 
@@ -81,7 +88,7 @@ provider.setConfiguration(configurationFromString(wire))
 await OpenFeature.setProviderAndWait(provider, context)
 ```
 
-The returned `FlagsConfiguration` is **not** the legacy UFC JSON accepted by `DatadogNodeServerProvider.setConfiguration()`. The existing Node provider is unchanged, and importing it from the root entrypoint does not load the protobuf decoder.
+The returned `FlagsConfiguration` is **not** the legacy UFC JSON accepted by `DatadogNodeServerProvider.setConfiguration()`. Importing that provider from the root entrypoint does not load the protobuf decoder.
 
 ### Precomputed Fetching
 

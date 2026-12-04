@@ -1319,6 +1319,8 @@ type PrecomputedConfiguration = {
 	etag?: string;
 	/** Parsing errors for malformed flags, retained by flag key. */
 	flagErrors?: Record<string, string>;
+	/** Rejected JSON number tokens by flag key. Their variationValue is only a placeholder, not an evaluable value. */
+	invalidNumericSources?: Record<string, string>;
 };
 type RulesConfiguration = {
 	response: PreparedRulesResponse;
@@ -1657,17 +1659,23 @@ interface ExposureSink {
 	publish(event: ExposureEvent): void;
 }
 export interface DatadogCoreProviderOptions {
+	/** Initial locally supplied configuration. No configuration requests are made. */
+	configuration: FlagsConfiguration$1;
 	/** Receives diagnostic observations during construction without awaiting delivery. Omit to disable measurement. */
 	onDiagnostic?: (diagnostic: SDKDiagnostic) => void | Promise<void>;
 	/** Experiment exclusion policy. Defaults to Disabled. */
 	experimentationOptOutMode?: ExperimentationOptOutMode;
 	/**
-	 * Caller-owned cache; generation changes call clear() without awaiting it, but onClose() does not.
+	 * Caller-owned cache. Generation changes call clear() without awaiting it; onClose() never clears it.
+	 * The provider never calls init(); initialize persistent caches before constructing the provider.
 	 * clear() must synchronously invalidate has(); deferred persistence must preserve later admissions.
 	 * Installs no hook or uploader. @internal
 	 */
 	exposureCache?: AssignmentCache;
-	/** Optional exposure sink owned by the tracer integration. Does not initialize an uploader. @internal */
+	/**
+	 * Tracer-owned exposure sink. Installs a hook on provider.hooks; without exposureCache, the provider
+	 * creates its own cache and clears it in onClose(). Does not initialize an uploader. @internal
+	 */
 	exposureChannel?: Channel<ExposureEvent>;
 	/** Consumed by the integration's root evaluation hook. @internal */
 	dependencyTelemetrySidecar?: DependencyTelemetrySidecarApi;
@@ -1686,7 +1694,7 @@ export declare class DatadogCoreProvider implements Provider {
 	private readonly exposureCache;
 	private readonly ownsExposureCache;
 	private readonly dependencyTelemetrySidecar;
-	constructor(configuration: FlagsConfiguration$1, options?: DatadogCoreProviderOptions);
+	constructor(options: DatadogCoreProviderOptions);
 	/** Allocate a full validated, detached copy. Use outside the evaluation path; apply changes with setConfiguration(). */
 	getConfiguration(): FlagsConfiguration$1;
 	/** Validate and copy before replacement. Invalid input throws TypeError and leaves the active snapshot unchanged. */
@@ -1705,9 +1713,10 @@ export declare class DatadogCoreProvider implements Provider {
 }
 /**
  * Shared provider/hook state for the tracer integration. Creates no uploader and installs no hooks.
- * Pass providerOptions without replacing its cache or sidecar. Register each sink only once,
- * through either createHook() or exposureChannel. Sharing this state also shares deduplication
- * and configuration-generation resets; the integration owns clear() at shutdown.
+ * Pass providerOptions without replacing its cache or sidecar. Use one sink per tracking state,
+ * registered once through either createHook() or exposureChannel. Dependency exposures go only to
+ * the first hook that finalizes them. Sharing this state also shares deduplication and
+ * configuration-generation resets; the integration owns clear() at shutdown.
  * @internal
  */
 export declare function createExposureTracking(options?: {

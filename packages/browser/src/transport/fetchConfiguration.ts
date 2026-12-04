@@ -7,6 +7,7 @@ import {
   type FlagSelection,
   type FlagsConfiguration,
   INVALID_EXPERIMENTATION_OPT_OUT,
+  parsePrecomputedConfigurationJson,
   parsePrecomputedConfigurationResponse,
 } from '@datadog/flagging-core'
 import { timeStampNow } from '@datadog/js-core/time'
@@ -39,11 +40,7 @@ import { debugFetch } from './debugFetch'
 import { reportDroppedFlagSelection, reportIgnoredFlagSelection } from './flagSelection'
 import { serializeRequestBody } from './requestDiagnostics'
 import { cloneSigningContext } from './responseSigning/context'
-import {
-  createResponseSigningController,
-  type ResponseSigningConfiguration,
-  type ResponseSigningController,
-} from './responseSigning/controller'
+import type { ResponseSigningController } from './responseSigning/controller'
 
 import { ResponseVerificationError } from './responseSigning/verification'
 
@@ -64,6 +61,7 @@ type JSONAPIError = {
 interface ConfigurationRequestOptions {
   clientToken: string
   applicationId?: string
+  service?: string | null
   env?: string | null
   site?: string
   customHeaders?: Record<string, string>
@@ -76,6 +74,8 @@ interface ConfigurationRequestOptions {
 interface ConfigurationFetchOptions extends DebugConfiguration {
   clientToken: string
   env: string
+  /** The service name. It is sent as `dd-service` as fetch sends it, so usage can be split by service. */
+  service?: string | null
   site?: string
   fetch?: typeof globalThis.fetch
   signal?: AbortSignal
@@ -90,7 +90,6 @@ export interface PrecomputedConfigurationFetchOptions
    * A selection over a limit is not sent, and the full configuration is loaded.
    */
   flagSelection?: FlagSelection
-  responseSigning?: ResponseSigningConfiguration
 }
 
 export interface RulesConfigurationFetchOptions extends ConfigurationFetchOptions {
@@ -124,6 +123,9 @@ export function buildConfigurationHeaders(
 ): Record<string, string> {
   // Fetch joins case-distinct keys into one value, so a custom header replaces the SDK header in any letter case.
   const customHeaderNames = new Set(Object.keys(options.customHeaders ?? {}).map((name) => name.toLowerCase()))
+  // Customer proxies can opt in through customHeaders after allowing it in CORS.
+  const service =
+    options.flaggingProxy || customHeaderNames.has('dd-service') ? undefined : serviceHeaderValue(options.service)
   return {
     ...contentHeaders,
     ...(options.overwriteRequestHeaders
@@ -132,12 +134,24 @@ export function buildConfigurationHeaders(
           'dd-client-token': options.clientToken,
           ...(options.applicationId &&
             !customHeaderNames.has('dd-application-id') && { 'dd-application-id': options.applicationId }),
+          ...(service && { 'dd-service': service }),
           ...(endpoint === 'rules' && {
             'DD-Client-Library-Language': sourcePayload.sdk_name,
             'DD-Client-Library-Version': sourcePayload.sdk_version,
           }),
         }),
     ...options.customHeaders,
+  }
+}
+
+function serviceHeaderValue(service: string | null | undefined): string | undefined {
+  if (!service) return undefined
+  try {
+    // fetch's own header rule: Headers trims the value and throws where fetch would, for example on
+    // a line break or above U+00FF. Then only this header is dropped, and the request still goes out.
+    return new Headers({ 'dd-service': service }).get('dd-service') || undefined
+  } catch {
+    return undefined
   }
 }
 
@@ -148,21 +162,7 @@ export async function fetchPrecomputedConfiguration(
   const { selection, error } = canonicalizeFlagSelection(options.flagSelection)
   if (error) reportDroppedFlagSelection(error)
   debug.event('configuration.selection', () => ({ requested: options.flagSelection, effective: selection, error }))
-  const requestOptions: ConfigurationRequestOptions = options
-  return requestPrecomputedConfiguration(
-    options,
-    selection,
-    createResponseSigningController(
-      options.responseSigning,
-      {
-        site: requestOptions.site,
-        flaggingProxy: requestOptions.flaggingProxy,
-        env: requestOptions.env,
-      },
-      debug
-    ),
-    debug
-  )
+  return requestPrecomputedConfiguration(options, selection, undefined, debug)
 }
 
 async function requestPrecomputedConfiguration(
@@ -292,7 +292,7 @@ async function requestPrecomputedConfiguration(
   let responseBody: unknown
   try {
     signedResponse = signing ? await signing.read(response, signingRequest, debug) : undefined
-    responseBody = signedResponse ? signedResponse.json : await response.json()
+    responseBody = signedResponse ? signedResponse.json : parsePrecomputedConfigurationJson(await response.text())
   } catch (error) {
     debug.event('configuration.decode_failed', () => ({
       stage: error instanceof ResponseVerificationError ? 'signature_verification' : 'body_read_or_json_decode',
@@ -325,7 +325,10 @@ async function requestPrecomputedConfiguration(
     const raw = responseBody as { data?: { attributes?: { flags?: unknown } } } | null
     const receivedFlags = raw?.data?.attributes?.flags
     const receivedKeys = receivedFlags && typeof receivedFlags === 'object' ? Object.keys(receivedFlags) : []
-    const rejectedKeys = 'error' in parsed ? receivedKeys : Object.keys(parsed.flagErrors ?? {})
+    const rejectedKeys =
+      'error' in parsed
+        ? receivedKeys
+        : [...new Set([...Object.keys(parsed.flagErrors ?? {}), ...Object.keys(parsed.invalidNumericSources ?? {})])]
     const rejected = new Set(rejectedKeys)
     const acceptedKeys =
       'error' in parsed ? [] : Object.keys(parsed.response.data.attributes.flags).filter((key) => !rejected.has(key))
@@ -339,6 +342,7 @@ async function requestPrecomputedConfiguration(
       acceptedKeys,
       rejectedKeys,
       flagErrors: 'error' in parsed ? undefined : parsed.flagErrors,
+      invalidNumericSources: 'error' in parsed ? undefined : parsed.invalidNumericSources,
       rejectionScope: 'error' in parsed ? 'response' : 'individual_flags',
     }
   })
@@ -399,11 +403,8 @@ async function isAssignmentAuthorizationRejection(response: Response): Promise<b
 
 export function createFlagsConfigurationFetcher(
   initConfiguration: FlaggingInitConfiguration,
-  signing: ResponseSigningController | undefined = createResponseSigningController(initConfiguration.responseSigning, {
-    site: initConfiguration.site,
-    flaggingProxy: initConfiguration.flaggingProxy,
-    env: initConfiguration.env,
-  }),
+  // Internal: response signing has no public option yet. Only tests pass a controller.
+  signing?: ResponseSigningController,
   debug: DebugLogger = NO_DEBUG
 ) {
   if (signing) initConfiguration = { ...initConfiguration, customHeaders: { ...initConfiguration.customHeaders } }

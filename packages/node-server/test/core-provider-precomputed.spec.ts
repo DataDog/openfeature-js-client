@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Channel } from 'node:diagnostics_channel'
 import {
   type ExposureEvent,
+  evaluatePrecomputedConfiguration,
   FlagEvaluationAggregator,
   type FlagsConfiguration,
   parsePrecomputedConfigurationResponse,
@@ -25,6 +26,16 @@ function rules(): FlagsConfiguration {
 
 function precomputed(): FlagsConfiguration {
   return precomputeConfiguration(rules(), context)
+}
+
+function numericPrecomputed(source: string): FlagsConfiguration {
+  const configuration = precomputed()
+  const flags = configuration.precomputed!.response.data.attributes.flags
+  flags.numeric = { ...flags['test-flag'], variationType: 'number', variationValue: 0 }
+  const wire = JSON.parse(configurationToString(configuration))
+  // Preserve the JSON number token instead of rounding or overflowing it in JavaScript first.
+  wire.precomputed.response = wire.precomputed.response.replace('"variationValue":0', `"variationValue":${source}`)
+  return configurationFromString(JSON.stringify(wire))
 }
 
 function clientFor(provider: DatadogCoreProvider) {
@@ -84,7 +95,7 @@ describe('DatadogCoreProvider precomputed configuration', () => {
     })
     const wire = configurationToString(precomputeConfiguration(configuration, context))
     fetch.mockRejectedValue(new Error('No further network access'))
-    const provider = new DatadogCoreProvider(configurationFromString(wire))
+    const provider = new DatadogCoreProvider({ configuration: configurationFromString(wire) })
     const client = clientFor(provider)
 
     expect(provider.getConfiguration().rules).toBeUndefined()
@@ -105,7 +116,7 @@ describe('DatadogCoreProvider precomputed configuration', () => {
     { country: 'US' },
     {},
   ])('does not reuse a context-bound assignment for %j', async (otherContext) => {
-    const client = clientFor(new DatadogCoreProvider(precomputed()))
+    const client = clientFor(new DatadogCoreProvider({ configuration: precomputed() }))
     await expect(client.getBooleanDetails('test-flag', false, otherContext)).resolves.toMatchObject({
       value: false,
       errorCode: 'INVALID_CONTEXT',
@@ -116,7 +127,7 @@ describe('DatadogCoreProvider precomputed configuration', () => {
 
   it('matches a helper-generated snapshot after an assignment token is added or rotated', async () => {
     const configuration = precomputeConfiguration(rules(), { ...context, dd_assignment_token: 'first-token' })
-    const client = clientFor(new DatadogCoreProvider(configuration))
+    const client = clientFor(new DatadogCoreProvider({ configuration }))
 
     for (const token of [undefined, 'first-token', 'rotated-token']) {
       await expect(
@@ -142,7 +153,7 @@ describe('DatadogCoreProvider precomputed configuration', () => {
         ...(kind === 'getter' ? { get: readToken } : { value: kind === 'cycle' ? cycle : 'secret-token' }),
       })
 
-      const provider = new DatadogCoreProvider(configuration)
+      const provider = new DatadogCoreProvider({ configuration })
       const client = clientFor(provider)
       expect(provider.getConfiguration().precomputed!.context).toEqual(context)
       provider.setConfiguration(configuration)
@@ -158,7 +169,7 @@ describe('DatadogCoreProvider precomputed configuration', () => {
   it('retains the shared format semantics for explicitly context-agnostic snapshots', async () => {
     const configuration = precomputed()
     delete configuration.precomputed!.context
-    const client = clientFor(new DatadogCoreProvider(configuration))
+    const client = clientFor(new DatadogCoreProvider({ configuration }))
     await expect(client.getBooleanValue('test-flag', false, {})).resolves.toBe(true)
     await expect(client.getBooleanValue('test-flag', false, { targetingKey: 'another-user' })).resolves.toBe(true)
   })
@@ -174,7 +185,7 @@ describe('DatadogCoreProvider precomputed configuration', () => {
       const configuration = precomputed()
       configuration.precomputed!.context = datedContext(date)
       const originalContext = structuredClone(configuration.precomputed!.context)
-      const provider = new DatadogCoreProvider(configuration)
+      const provider = new DatadogCoreProvider({ configuration })
       const client = clientFor(provider)
 
       expect(provider.getConfiguration().precomputed!.context).toEqual(originalContext)
@@ -220,8 +231,8 @@ describe('DatadogCoreProvider precomputed configuration', () => {
         ...context,
         ...(location === 'top-level' ? { joinedAt: date } : { profile: { dates: [date] } }),
       }
-      expect(() => new DatadogCoreProvider(invalid)).toThrow(TypeError)
-      const provider = new DatadogCoreProvider(precomputed())
+      expect(() => new DatadogCoreProvider({ configuration: invalid })).toThrow(TypeError)
+      const provider = new DatadogCoreProvider({ configuration: precomputed() })
       const client = clientFor(provider)
       const changed = jest.fn()
       client.addHandler(ProviderEvents.ConfigurationChanged, changed)
@@ -233,6 +244,25 @@ describe('DatadogCoreProvider precomputed configuration', () => {
     }
   )
 
+  it.each([
+    ['a Date targeting key', { ...context, targetingKey: new Date(0) }],
+    ['an infinite number', { ...context, score: Number.POSITIVE_INFINITY }],
+    ['a nested NaN', { ...context, profile: { scores: [Number.NaN] } }],
+  ])('rejects a stored context with %s without replacing the active snapshot', async (_name, storedContext) => {
+    const invalid = precomputed()
+    invalid.precomputed!.context = storedContext as unknown as EvaluationContext
+    expect(() => new DatadogCoreProvider({ configuration: invalid })).toThrow(TypeError)
+    const provider = new DatadogCoreProvider({ configuration: precomputed() })
+    const client = clientFor(provider)
+    const changed = jest.fn()
+    client.addHandler(ProviderEvents.ConfigurationChanged, changed)
+
+    expect(() => provider.setConfiguration(invalid)).toThrow(TypeError)
+    expect(changed).not.toHaveBeenCalled()
+    expect(provider.getConfiguration().precomputed!.context).toEqual(context)
+    await expect(client.getBooleanValue('test-flag', false, context)).resolves.toBe(true)
+  })
+
   it.each([false, true])('reads all value types with encoded keys=%s and detaches object values', async (encoded) => {
     const configuration = precomputed()
     const flags = configuration.precomputed!.response.data.attributes.flags
@@ -243,7 +273,7 @@ describe('DatadogCoreProvider precomputed configuration', () => {
     const parsed = configurationFromString(
       configurationToString(encoded ? encodeFlagKeys(configuration) : configuration)
     )
-    const client = clientFor(new DatadogCoreProvider(parsed))
+    const client = clientFor(new DatadogCoreProvider({ configuration: parsed }))
 
     await expect(client.getBooleanValue('test-flag', false, context)).resolves.toBe(true)
     await expect(client.getStringValue('string', 'default', context)).resolves.toBe('hello')
@@ -264,7 +294,7 @@ describe('DatadogCoreProvider precomputed configuration', () => {
   })
 
   it('replaces rules with precomputed assignments and back, without exposing mutable snapshots', async () => {
-    const provider = new DatadogCoreProvider(rules())
+    const provider = new DatadogCoreProvider({ configuration: rules() })
     const client = clientFor(provider)
     const changed = jest.fn()
     client.addHandler(ProviderEvents.ConfigurationChanged, changed)
@@ -292,8 +322,8 @@ describe('DatadogCoreProvider precomputed configuration', () => {
     { precomputed: { response: { data: { attributes: { createdAt: 'now', flags: [] } } } } },
     { precomputed: { response: { data: { attributes: { createdAt: 'now', flags: {}, obfuscated: true } } } } },
   ])('rejects malformed precomputed input and retains the active snapshot: %j', async (invalid) => {
-    expect(() => new DatadogCoreProvider(invalid as FlagsConfiguration)).toThrow(TypeError)
-    const provider = new DatadogCoreProvider(precomputed())
+    expect(() => new DatadogCoreProvider({ configuration: invalid as FlagsConfiguration })).toThrow(TypeError)
+    const provider = new DatadogCoreProvider({ configuration: precomputed() })
     const client = clientFor(provider)
     const changed = jest.fn()
     client.addHandler(ProviderEvents.ConfigurationChanged, changed)
@@ -305,7 +335,7 @@ describe('DatadogCoreProvider precomputed configuration', () => {
   it('accepts an empty snapshot and isolates malformed flags from valid assignments', async () => {
     const configuration = precomputed()
     configuration.precomputed!.response.data.attributes.flags.bad = {} as never
-    const provider = new DatadogCoreProvider(configuration)
+    const provider = new DatadogCoreProvider({ configuration })
     const client = clientFor(provider)
     await expect(client.getBooleanDetails('bad', false, context)).resolves.toMatchObject({ errorCode: 'PARSE_ERROR' })
     await expect(client.getBooleanValue('test-flag', false, context)).resolves.toBe(true)
@@ -328,7 +358,7 @@ describe('DatadogCoreProvider precomputed configuration', () => {
     expect(validated).toHaveProperty('flagErrors.bad')
     if (parsed && !('error' in validated)) Object.assign(configuration.precomputed!, validated)
 
-    const provider = new DatadogCoreProvider(configuration)
+    const provider = new DatadogCoreProvider({ configuration })
     const client = clientFor(provider)
     for (const snapshot of [undefined, configuration, provider.getConfiguration()]) {
       if (snapshot) provider.setConfiguration(snapshot)
@@ -350,13 +380,85 @@ describe('DatadogCoreProvider precomputed configuration', () => {
     const parsed = configurationFromString(JSON.stringify(wire))
     expect(parsed).toHaveProperty('precomputed.flagErrors.bad')
 
-    const client = clientFor(new DatadogCoreProvider(parsed))
+    const client = clientFor(new DatadogCoreProvider({ configuration: parsed }))
     await expect(client.getObjectDetails('bad', { fallback: true }, context)).resolves.toMatchObject({
       value: { fallback: true },
       errorCode: 'PARSE_ERROR',
     })
     await expect(client.getBooleanValue('test-flag', false, context)).resolves.toBe(true)
   })
+
+  it.each([
+    ['1e999', 'TYPE_MISMATCH', -99.5],
+    ['-1e999', 'TYPE_MISMATCH', -99.5],
+    ['1e-999', 'TYPE_MISMATCH', -99.5],
+    ['9007199254740993', 'TYPE_MISMATCH', -99.5],
+    ['12.5', undefined, 12.5],
+  ] as const)('preserves numeric source %s through construction and replacement', async (source, errorCode, value) => {
+    const configuration = numericPrecomputed(source)
+    const expected = { value, reason: errorCode ? 'ERROR' : 'TARGETING_MATCH' }
+    const direct = evaluatePrecomputedConfiguration(configuration, 'number', 'numeric', -99.5, context)
+    expect(direct).toMatchObject(expected)
+    expect(direct.errorCode).toBe(errorCode)
+    const provider = new DatadogCoreProvider({ configuration })
+    const client = clientFor(provider)
+
+    for (const snapshot of [undefined, configuration, provider.getConfiguration()]) {
+      if (snapshot) provider.setConfiguration(snapshot)
+      const result = await client.getNumberDetails('numeric', -99.5, context)
+      expect(result).toMatchObject(expected)
+      expect(result.errorCode).toBe(errorCode)
+      expect(result.errorMessage).toBe(direct.errorMessage)
+      await expect(client.getBooleanValue('test-flag', false, context)).resolves.toBe(true)
+      const copy = provider.getConfiguration()
+      expect(copy).not.toHaveProperty('precomputed.flagErrors.numeric')
+      expect(JSON.parse(configurationToString(copy)).precomputed.response).toContain(`"variationValue":${source}`)
+    }
+  })
+
+  it.each([
+    ['allocationKey', 42],
+    ['doLog', 'true'],
+    ['dependencyEvaluations', [{ flagKey: 'prerequisite' }]],
+    ['explicit quarantine', undefined],
+  ] as const)('retains %s errors alongside rejected numeric sources', async (field, value) => {
+    const configuration = numericPrecomputed('1e999')
+    if (field === 'explicit quarantine') {
+      configuration.precomputed!.flagErrors = { numeric: 'Caller-controlled error' }
+    } else {
+      Object.assign(configuration.precomputed!.response.data.attributes.flags.numeric, { [field]: value })
+    }
+    const provider = new DatadogCoreProvider({ configuration })
+    const client = clientFor(provider)
+
+    for (const snapshot of [undefined, configuration, provider.getConfiguration()]) {
+      if (snapshot) provider.setConfiguration(snapshot)
+      await expect(client.getNumberDetails('numeric', -99.5, context)).resolves.toMatchObject({
+        value: -99.5,
+        errorCode: 'PARSE_ERROR',
+        errorMessage: 'Invalid precomputed flag configuration',
+      })
+      await expect(client.getBooleanValue('test-flag', false, context)).resolves.toBe(true)
+      expect(provider.getConfiguration()).toHaveProperty('precomputed.flagErrors.numeric')
+    }
+  })
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY])(
+    'does not reinterpret an application-created non-finite value %s as a retained numeric token',
+    async (value) => {
+      const configuration = precomputed()
+      const flags = configuration.precomputed!.response.data.attributes.flags
+      flags.numeric = { ...flags['test-flag'], variationType: 'number', variationValue: value }
+      const provider = new DatadogCoreProvider({ configuration })
+      const client = clientFor(provider)
+
+      await expect(client.getNumberDetails('numeric', -99.5, context)).resolves.toMatchObject({
+        value: -99.5,
+        errorCode: 'PARSE_ERROR',
+      })
+      expect(provider.getConfiguration()).toHaveProperty('precomputed.flagErrors.numeric')
+    }
+  )
 
   it.each([
     [ExperimentationOptOutMode.Disabled, ExperimentationOptOutMode.Disabled, false],
@@ -372,7 +474,7 @@ describe('DatadogCoreProvider precomputed configuration', () => {
       const configuration = precomputeConfiguration(rules(), optedOutContext, {
         experimentationOptOutMode: precomputeMode,
       })
-      const client = clientFor(new DatadogCoreProvider(configuration, { experimentationOptOutMode: providerMode }))
+      const client = clientFor(new DatadogCoreProvider({ configuration, experimentationOptOutMode: providerMode }))
       const details = await client.getBooleanDetails('test-flag', false, optedOutContext)
       expect(details.errorCode).toBe(error ? 'INVALID_CONTEXT' : undefined)
       if (!error) expect(details.flagMetadata.__dd_do_log).toBe(providerMode === ExperimentationOptOutMode.Disabled)
@@ -385,7 +487,7 @@ describe('DatadogCoreProvider precomputed configuration', () => {
       const configuration = precomputed()
       configuration.precomputed!.response.data.attributes.observeFullEvaluationData = consent
       const sink = { hasSubscribers: true, publish: jest.fn() } as unknown as jest.Mocked<Channel<ExposureEvent>>
-      const provider = new DatadogCoreProvider(configuration, { exposureChannel: sink })
+      const provider = new DatadogCoreProvider({ configuration, exposureChannel: sink })
       const client = clientFor(provider)
       for (const evaluation of [
         client.getBooleanDetails('missing', false, context),
@@ -434,7 +536,8 @@ describe('DatadogCoreProvider precomputed configuration', () => {
     else attributes.observeFullEvaluationData = consent
     const sink = { hasSubscribers: true, publish: jest.fn() } as unknown as jest.Mocked<Channel<ExposureEvent>>
     const client = clientFor(
-      new DatadogCoreProvider(configuration, {
+      new DatadogCoreProvider({
+        configuration,
         experimentationOptOutMode:
           rejection === 'context mismatch' ? ExperimentationOptOutMode.Disabled : ExperimentationOptOutMode.Immediate,
         exposureChannel: sink,
@@ -478,7 +581,7 @@ describe('DatadogCoreProvider precomputed configuration', () => {
         toJSON: () => ({ ...attributes, toJSON: undefined, observeFullEvaluationData: true }),
       })
     }
-    const provider = new DatadogCoreProvider(configuration)
+    const provider = new DatadogCoreProvider({ configuration })
     const client = clientFor(provider)
     for (const replacement of [undefined, configuration, provider.getConfiguration()]) {
       if (replacement) provider.setConfiguration(replacement)
@@ -517,7 +620,9 @@ describe('DatadogCoreProvider precomputed configuration', () => {
       'test-flag': { reason: 'ERROR', errorCode: 'GENERAL', errorMessage: 'Prerequisite unavailable' },
     }
     if (encoded) encodeFlagKeys(configuration)
-    const client = clientFor(new DatadogCoreProvider(configurationFromString(configurationToString(configuration))))
+    const client = clientFor(
+      new DatadogCoreProvider({ configuration: configurationFromString(configurationToString(configuration)) })
+    )
     await expect(client.getBooleanDetails('test-flag', false, context)).resolves.toMatchObject({
       value: false,
       reason: 'ERROR',
@@ -560,7 +665,7 @@ describe('DatadogCoreProvider precomputed configuration', () => {
     const configuration = precomputed()
     configuration.precomputed!.response.data.attributes.flags['test-flag'].features = features
     const sink = { hasSubscribers: true, publish: jest.fn() } as unknown as jest.Mocked<Channel<ExposureEvent>>
-    const provider = new DatadogCoreProvider(configuration, { exposureChannel: sink })
+    const provider = new DatadogCoreProvider({ configuration, exposureChannel: sink })
     const client = clientFor(provider)
     for (const replacement of [undefined, configuration, provider.getConfiguration()]) {
       if (replacement) provider.setConfiguration(replacement)
@@ -579,7 +684,7 @@ describe('DatadogCoreProvider precomputed configuration', () => {
       features: [{ key: 'ok', value: 7, destinations: ['HOOK'] }],
       toJSON: () => 1,
     } as (typeof flags)[string]
-    const client = clientFor(new DatadogCoreProvider(configuration))
+    const client = clientFor(new DatadogCoreProvider({ configuration }))
     await expect(client.getBooleanDetails('bad', false, context)).resolves.toMatchObject({ errorCode: 'PARSE_ERROR' })
     await expect(client.getBooleanValue('test-flag', false, context)).resolves.toBe(true)
   })
@@ -592,7 +697,7 @@ describe('DatadogCoreProvider precomputed configuration', () => {
       if (consent === undefined) delete attributes.observeFullEvaluationData
       else attributes.observeFullEvaluationData = consent
       attributes.flags.bad = {} as never
-      const client = clientFor(new DatadogCoreProvider(configuration))
+      const client = clientFor(new DatadogCoreProvider({ configuration }))
 
       const evaluations = [
         { result: await client.getBooleanDetails('test-flag', false, context), error: undefined },

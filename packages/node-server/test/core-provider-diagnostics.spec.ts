@@ -60,8 +60,9 @@ describe('core provider SDK diagnostics', () => {
     return configurationFromString(JSON.stringify(rulesWire))
   }
 
-  function create(options: DatadogCoreProviderOptions = {}, input = configuration()) {
-    provider = new DatadogCoreProvider(input, {
+  function create(options: Omit<DatadogCoreProviderOptions, 'configuration'> = {}, input = configuration()) {
+    provider = new DatadogCoreProvider({
+      configuration: input,
       onDiagnostic: (observation) => {
         observations.push(observation)
       },
@@ -123,7 +124,7 @@ describe('core provider SDK diagnostics', () => {
     const onDiagnostic: DatadogNodeServerProviderOptions['onDiagnostic'] = (observation) => {
       observations.push(observation)
     }
-    expect(() => new DatadogCoreProvider({}, { onDiagnostic })).toThrow(
+    expect(() => new DatadogCoreProvider({ configuration: {}, onDiagnostic })).toThrow(
       new TypeError('DatadogCoreProvider requires a valid rules-based or precomputed configuration')
     )
     expect(observations).toEqual([
@@ -209,7 +210,7 @@ describe('core provider SDK diagnostics', () => {
       create({ onDiagnostic })
       expect(failFetch).not.toThrow()
       await expect(provider!.onClose()).resolves.toBeUndefined()
-      expect(() => new DatadogCoreProvider({}, { onDiagnostic })).toThrow(TypeError)
+      expect(() => new DatadogCoreProvider({ configuration: {}, onDiagnostic })).toThrow(TypeError)
       await advance(0)
       expect(onDiagnostic).toHaveBeenCalledTimes(3)
     }

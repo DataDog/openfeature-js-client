@@ -22,7 +22,13 @@ import { type ExperimentationOptOutMode, resolveExperimentationOptOutMode } from
 import { InitializationController } from './initialization-controller'
 import { NodeProviderEventEmitter } from './provider-event-emitter'
 import { type SDKDiagnostic, SDKDiagnostics } from './sdk-diagnostics'
-import { DependencyTelemetrySidecar, ExposureLoggingHook, prepareExposure, stageDependencyTelemetry } from './tracking'
+import {
+  DependencyTelemetrySidecar,
+  type DependencyTelemetrySidecarApi,
+  ExposureLoggingHook,
+  prepareExposure,
+  stageDependencyTelemetry,
+} from './tracking'
 
 export { DependencyTelemetrySidecar } from './tracking'
 
@@ -48,7 +54,7 @@ export interface DatadogNodeServerProviderOptions {
    * Internal sidecar consumed by the integration's root evaluation hook.
    * @internal
    */
-  dependencyTelemetrySidecar?: DependencyTelemetrySidecar
+  dependencyTelemetrySidecar?: DependencyTelemetrySidecarApi
   /**
    * Timeout in milliseconds for provider initialization.
    * If the configuration is not set within this time, initialization will fail.
@@ -71,7 +77,7 @@ export class DatadogNodeServerProvider implements Provider {
   private initialization?: Promise<void>
   readonly events: ProviderEventEmitter<ServerProviderEvents>
   private readonly exposureCache: AssignmentCache | undefined
-  private readonly dependencyTelemetrySidecar: DependencyTelemetrySidecar
+  private readonly dependencyTelemetrySidecar: DependencyTelemetrySidecarApi
 
   private configuration?: UniversalFlagConfigurationV1 | undefined
   private readonly experimentationOptOutMode: ExperimentationOptOutMode

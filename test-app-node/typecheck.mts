@@ -1,6 +1,7 @@
 import * as root from '@datadog/openfeature-node-server'
 import {
   DatadogNodeServerProvider,
+  type DatadogNodeServerProviderOptions,
   DependencyTelemetrySidecar,
   fetchPrecomputedConfiguration,
   type PrecomputedConfigurationFetchOptions,
@@ -32,8 +33,12 @@ export async function loadPrecomputed(options: PrecomputedConfigurationFetchOpti
   return serializePrecomputed(await fetchPrecomputedConfiguration(options))
 }
 
-export async function loadProvider(fetchOptions: RulesConfigurationFetchOptions, options?: DatadogCoreProviderOptions) {
-  return new DatadogCoreProvider(await fetchRulesConfiguration(fetchOptions), {
+export async function loadProvider(
+  fetchOptions: RulesConfigurationFetchOptions,
+  options?: Omit<DatadogCoreProviderOptions, 'configuration'>
+) {
+  return new DatadogCoreProvider({
+    configuration: await fetchRulesConfiguration(fetchOptions),
     dependencyTelemetrySidecar: new DependencyTelemetrySidecar(),
     ...options,
   })
@@ -41,8 +46,11 @@ export async function loadProvider(fetchOptions: RulesConfigurationFetchOptions,
 
 export async function loadTrackedProvider(fetchOptions: RulesConfigurationFetchOptions) {
   const tracking = createExposureTracking({ collectDependencyEvaluations: true })
-  const options: DatadogCoreProviderOptions = tracking.providerOptions
-  const provider = new DatadogCoreProvider(await fetchRulesConfiguration(fetchOptions), options)
+  const options: DatadogCoreProviderOptions = {
+    configuration: await fetchRulesConfiguration(fetchOptions),
+    ...tracking.providerOptions,
+  }
+  const provider = new DatadogCoreProvider(options)
   provider.hooks.push(
     tracking.createHook({
       hasSubscribers: true,
@@ -56,6 +64,14 @@ export async function loadTrackedProvider(fetchOptions: RulesConfigurationFetchO
   return provider
 }
 
+export function loadLegacyProviderWithTracking(exposureChannel: DatadogNodeServerProviderOptions['exposureChannel']) {
+  const tracking = createExposureTracking({ collectDependencyEvaluations: true })
+  return new DatadogNodeServerProvider({
+    exposureChannel,
+    dependencyTelemetrySidecar: tracking.providerOptions.dependencyTelemetrySidecar,
+  })
+}
+
 // @ts-expect-error: Rules fetching is only exported from the rules-based entrypoint.
 import { fetchRulesConfiguration as rootFetch } from '@datadog/openfeature-node-server'
 
@@ -65,11 +81,11 @@ void root.createExposureTracking
 void [DatadogNodeServerProvider, rootFetch]
 
 export function loadDiagnosticProvider(
-  configuration: ConstructorParameters<typeof DatadogCoreProvider>[0],
+  configuration: DatadogCoreProviderOptions['configuration'],
   onDiagnostic: (observation: RootSDKDiagnostic) => void | Promise<void>
 ) {
   const callback: (observation: SDKDiagnostic) => void | Promise<void> = onDiagnostic
-  const provider = new DatadogCoreProvider(configuration, { onDiagnostic: callback })
+  const provider = new DatadogCoreProvider({ configuration, onDiagnostic: callback })
   const reporter: Pick<DatadogNodeServerProvider, 'reportConfigurationFetchStart' | 'reportConfigurationFetchResult'> =
     provider
   reporter.reportConfigurationFetchStart()
