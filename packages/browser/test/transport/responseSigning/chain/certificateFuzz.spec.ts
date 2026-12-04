@@ -96,7 +96,8 @@ test('verifyChainWithTrust returns a result, and never throws, when one chain ce
       parts[0],
       parts.slice(1, 3),
       { roots: [root], host: `ff-cdn.${base.site}` },
-      base.now
+      base.now,
+      { created: base.created, expires: base.expires }
     )
     if (result.ok) accepted++
     else expect(['invalid-certificate', 'expired-proof']).toContain(result.reason)

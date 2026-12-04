@@ -31,32 +31,84 @@ const ECDSA_SHA256 = '1.2.840.10045.4.3.2'
 const P256_PARAMETERS = new Uint8Array([6, 8, 42, 134, 72, 206, 61, 3, 1, 7])
 
 export type ChainFailure =
-  'unavailable-crypto' | 'missing-anchor' | 'invalid-proof' | 'invalid-certificate' | 'expired-proof'
+  | 'unavailable-crypto'
+  | 'unsupported-site'
+  | 'missing-anchor'
+  | 'invalid-proof'
+  | 'invalid-certificate'
+  | 'expired-proof'
 
 /**
- * A chain rule failed. `rule` is the corpus `rule_code` where the browser reports one exactly
- * (`certificate-size`, `chain-count`, `certificate-time`), and `chain` for every other rule 8 code.
- * Errors contain only fixed codes, never certificate contents.
+ * The rule codes of the ffe-v1 corpus (`rule_code`, PROFILE.md rule 8 with the RC certificate profile), as Android
+ * reports them, and three browser codes: no endpoint entry, no bundled root that decodes, and no WebCrypto.
  */
-export class ChainError extends Error {
-  constructor(
-    readonly reason: ChainFailure,
-    readonly rule: string = 'chain'
-  ) {
-    super(`Response signing chain: ${reason} (${rule})`)
-    Object.setPrototypeOf(this, new.target.prototype)
-    this.name = 'ChainError'
+export type ChainRule =
+  | 'chain-count'
+  | 'certificate-size'
+  | 'certificate-encoding'
+  | 'certificate-serial'
+  | 'certificate-time'
+  | 'unsupported-constraint'
+  | 'critical-extension'
+  | 'key-identifier'
+  | 'name-constraints'
+  | 'name-constraints-permitted'
+  | 'leaf-san'
+  | 'leaf-site-host'
+  | 'leaf-eku'
+  | 'leaf-basic-constraints'
+  | 'leaf-key-usage'
+  | 'leaf-lifetime'
+  | 'intermediate-san'
+  | 'intermediate-eku'
+  | 'intermediate-basic-constraints'
+  | 'intermediate-path-length'
+  | 'intermediate-key-usage'
+  | 'root-eku'
+  | 'root-path-length'
+  | 'chain-link'
+  | 'chain-root'
+  | 'chain-name'
+  | 'validity-containment'
+  | 'unsupported-site'
+  | 'missing-anchor'
+  | 'unavailable-crypto'
+
+/** The SDK reason of a rule code (the table in `response-signing/v1/README.md` of the corpus). */
+function chainFailure(rule: ChainRule): ChainFailure {
+  switch (rule) {
+    case 'chain-count':
+    case 'certificate-size':
+      return 'invalid-proof'
+    case 'certificate-time':
+      return 'expired-proof'
+    case 'unsupported-site':
+    case 'missing-anchor':
+    case 'unavailable-crypto':
+      return rule
+    default:
+      return 'invalid-certificate'
   }
 }
-export function requireCondition(
-  condition: unknown,
-  reason: ChainFailure = 'invalid-certificate',
-  rule?: string
-): asserts condition {
-  if (!condition) throw new ChainError(reason, rule)
+
+/** A chain rule failed. `rule` is the code of the first rule that failed. Errors contain only fixed codes. */
+export class ChainError extends Error {
+  readonly reason: ChainFailure
+  constructor(readonly rule: ChainRule) {
+    super(`Response signing chain: ${chainFailure(rule)} (${rule})`)
+    Object.setPrototypeOf(this, new.target.prototype)
+    this.name = 'ChainError'
+    this.reason = chainFailure(rule)
+  }
+}
+export function requireCondition(condition: unknown, rule: ChainRule): asserts condition {
+  if (!condition) throw new ChainError(rule)
+}
+function encoding(condition: unknown): asserts condition {
+  requireCondition(condition, 'certificate-encoding')
 }
 export function cryptoProvider(): Crypto {
-  requireCondition(globalThis.crypto?.subtle, 'unavailable-crypto', 'unavailable-crypto')
+  requireCondition(globalThis.crypto?.subtle, 'unavailable-crypto')
   return globalThis.crypto
 }
 function buffer(bytes: Uint8Array): ArrayBuffer {
@@ -69,10 +121,10 @@ export function equal(a: ArrayBuffer | Uint8Array, b: ArrayBuffer | Uint8Array):
 }
 /** Canonical standard base64 of at most `maxBytes` decoded bytes. Used for the bundled roots. */
 export function decodeBase64(value: string, maxBytes: number): Uint8Array {
-  requireCondition(value.length > 0 && value.length <= 4 * Math.ceil(maxBytes / 3))
-  requireCondition(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value))
+  requireCondition(value.length > 0 && value.length <= 4 * Math.ceil(maxBytes / 3), 'missing-anchor')
+  requireCondition(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value), 'missing-anchor')
   const raw = atob(value)
-  requireCondition(raw.length <= maxBytes && btoa(raw) === value)
+  requireCondition(raw.length <= maxBytes && btoa(raw) === value, 'missing-anchor')
   return Uint8Array.from(raw, (char) => char.charCodeAt(0))
 }
 /** The [start, end) content bounds of the DER value at `offset`. checkDer has validated the encoding. */
@@ -93,51 +145,51 @@ const DNS_NAME = new RegExp(`^${DNS_LABEL}(?:\\.${DNS_LABEL})*$`)
  * The [2]-tagged dNSName strings of the SEQUENCE in `der`, lowercase. With `subtrees`, each item is a GeneralSubtree
  * with a base only, inside the [0] permitted subtrees of nameConstraints (critical, permitted only).
  */
-function dnsNames(der: Uint8Array, subtrees: boolean): string[] {
+function dnsNames(der: Uint8Array, subtrees: boolean, rule: ChainRule): string[] {
   let [offset, end] = content(der, 0)
-  requireCondition(der[0] === 48 && end === der.length)
+  requireCondition(der[0] === 48 && end === der.length, rule)
   if (subtrees) {
-    requireCondition(der[offset] === 160 && content(der, offset)[1] === end)
+    requireCondition(der[offset] === 160 && content(der, offset)[1] === end, rule)
     offset = content(der, offset)[0]
   }
   const names: string[] = []
   while (offset < end) {
     let [start, next] = content(der, offset)
     if (subtrees) {
-      requireCondition(der[offset] === 48 && content(der, start)[1] === next)
+      requireCondition(der[offset] === 48 && content(der, start)[1] === next, rule)
       offset = start
       start = content(der, offset)[0]
     }
-    requireCondition(der[offset] === 130)
+    requireCondition(der[offset] === 130, rule)
     const name = String.fromCharCode(...der.slice(start, next)).toLowerCase()
     // At most 253 octets. No wildcard and no `_`, in the SAN and in a subtree: stricter than webpki (`_`).
-    requireCondition(name.length <= 253 && DNS_NAME.test(name))
+    requireCondition(name.length <= 253 && DNS_NAME.test(name), rule)
     names.push(name)
     offset = next
   }
-  requireCondition(names.length > 0)
+  requireCondition(names.length > 0, rule)
   return names
 }
 /** Bounded DER validation before the standard X.509 schema parser. Reject BER and nonminimal primitives. */
 function checkDer(bytes: Uint8Array): void {
   let nodes = 0
   function read(start: number, limit: number, depth: number): number {
-    requireCondition(depth <= 24 && ++nodes <= 512 && start + 2 <= limit)
+    encoding(depth <= 24 && ++nodes <= 512 && start + 2 <= limit)
     const tag = bytes[start++]
-    requireCondition((tag & 31) !== 31)
+    encoding((tag & 31) !== 31)
     let length = bytes[start++]
     if (length & 128) {
       const count = length & 127
-      requireCondition(count > 0 && count <= 3 && start + count <= limit && bytes[start] !== 0)
+      encoding(count > 0 && count <= 3 && start + count <= limit && bytes[start] !== 0)
       length = 0
       for (let i = 0; i < count; i++) length = length * 256 + bytes[start++]
-      requireCondition(length >= 128)
+      encoding(length >= 128)
     }
     const end = start + length
-    requireCondition(end <= limit)
+    encoding(end <= limit)
     if (tag & 32) {
       // Only SEQUENCE/SET are constructed universal types in this restricted profile.
-      requireCondition((tag & 192) !== 0 || tag === 48 || tag === 49)
+      encoding((tag & 192) !== 0 || tag === 48 || tag === 49)
       let previous: Uint8Array | undefined
       while (start < end) {
         const next = read(start, end, depth + 1)
@@ -146,16 +198,16 @@ function checkDer(bytes: Uint8Array): void {
           if (previous) {
             let index = 0
             while (index < Math.min(previous.length, item.length) && previous[index] === item[index]) index++
-            requireCondition(index === previous.length || (index < item.length && previous[index] < item[index]))
+            encoding(index === previous.length || (index < item.length && previous[index] < item[index]))
           }
           previous = item
         }
         start = next
       }
     } else if (tag === 1) {
-      requireCondition(length === 1 && (bytes[start] === 0 || bytes[start] === 255))
+      encoding(length === 1 && (bytes[start] === 0 || bytes[start] === 255))
     } else if (tag === 2) {
-      requireCondition(
+      encoding(
         length > 0 &&
           !(
             length > 1 &&
@@ -164,59 +216,63 @@ function checkDer(bytes: Uint8Array): void {
       )
     } else if (tag === 3) {
       const unused = bytes[start]
-      requireCondition(
+      encoding(
         length > 0 && unused <= 7 && (length > 1 || unused === 0) && (bytes[end - 1] & ((1 << unused) - 1)) === 0
       )
     } else if (tag === 5) {
-      requireCondition(length === 0)
+      encoding(length === 0)
     } else if (tag === 6) {
-      requireCondition(length > 0 && !(bytes[end - 1] & 128))
-      for (let i = start; i < end; i++) requireCondition(bytes[i] !== 128 || (i > start && !!(bytes[i - 1] & 128)))
+      encoding(length > 0 && !(bytes[end - 1] & 128))
+      for (let i = start; i < end; i++) encoding(bytes[i] !== 128 || (i > start && !!(bytes[i - 1] & 128)))
     } else if (tag === 23 || tag === 24) {
       const value = String.fromCharCode(...bytes.slice(start, end))
-      requireCondition((tag === 23 ? /^[0-9]{12}Z$/ : /^[0-9]{14}Z$/).test(value))
+      encoding((tag === 23 ? /^[0-9]{12}Z$/ : /^[0-9]{14}Z$/).test(value))
       const full = tag === 23 ? (Number(value.slice(0, 2)) >= 50 ? '19' : '20') + value : value
       const date = new Date(
         `${full.slice(0, 4)}-${full.slice(4, 6)}-${full.slice(6, 8)}T${full.slice(8, 10)}:${full.slice(10, 12)}:${full.slice(12, 14)}Z`
       )
-      requireCondition(
+      encoding(
         // Not before 1970, as webpki.
         date.getTime() >= 0 && date.toISOString().replace(/[-:T]/g, '').slice(0, 14) === full.slice(0, 14)
       )
     }
     return end
   }
-  requireCondition(read(0, bytes.length, 0) === bytes.length)
+  encoding(read(0, bytes.length, 0) === bytes.length)
 }
-function parseDer<T>(bytes: Uint8Array, schema: new () => T): T {
-  checkDer(bytes)
-  const value = AsnConvert.parse(buffer(bytes), schema, {
-    berOptions: { maxDepth: 24, maxNodes: 512, maxContentLength: MAX_CERTIFICATE },
-  })
-  requireCondition(equal(bytes, AsnConvert.serialize(value)))
+/** An extension value that checkDer has accepted, as `schema`. A schema or round-trip failure is `rule`. */
+function parseDer<T>(bytes: Uint8Array, schema: new () => T, rule: ChainRule): T {
+  let value: T
+  try {
+    value = AsnConvert.parse(buffer(bytes), schema, {
+      berOptions: { maxDepth: 24, maxNodes: 512, maxContentLength: MAX_CERTIFICATE },
+    })
+  } catch {
+    throw new ChainError(rule)
+  }
+  requireCondition(equal(bytes, AsnConvert.serialize(value)), rule)
   return value
 }
 
-/** Convert strictly minimal, positive P-256 DER integers to WebCrypto's fixed-width signature. */
-export function ecdsaSignature(der: Uint8Array): Uint8Array {
-  requireCondition(der.length >= 8 && der.length <= 72 && der[0] === 48 && der[1] === der.length - 2)
+/** Convert strictly minimal, positive P-256 DER integers to WebCrypto's fixed-width signature, or undefined. */
+export function ecdsaSignature(der: Uint8Array): Uint8Array | undefined {
+  if (der.length < 8 || der.length > 72 || der[0] !== 48 || der[1] !== der.length - 2) return undefined
   const result = new Uint8Array(64)
   let offset = 2
   for (let part = 0; part < 2; part++) {
-    requireCondition(der[offset++] === 2)
+    if (der[offset++] !== 2) return undefined
     let length = der[offset++]
-    requireCondition(length >= 1 && length <= 33 && offset + length <= der.length && !(der[offset] & 128))
+    if (length < 1 || length > 33 || offset + length > der.length || der[offset] & 128) return undefined
     if (der[offset] === 0) {
-      requireCondition(length > 1 && !!(der[offset + 1] & 128))
+      if (length === 1 || !(der[offset + 1] & 128)) return undefined
       offset++
       length--
     }
-    requireCondition(length <= 32 && der.slice(offset, offset + length).some((value) => value !== 0))
+    if (length > 32 || der.slice(offset, offset + length).every((value) => value === 0)) return undefined
     result.set(der.slice(offset, offset + length), part * 32 + 32 - length)
     offset += length
   }
-  requireCondition(offset === der.length)
-  return result
+  return offset === der.length ? result : undefined
 }
 
 /**
@@ -234,43 +290,44 @@ function minimalNamedBits(der: Uint8Array): boolean {
 /**
  * basicConstraints: SEQUENCE { cA BOOLEAN DEFAULT FALSE, pathLenConstraint INTEGER OPTIONAL }, strict DER. The ASN.1
  * library gives a 4-byte or longer INTEGER as a string, and encodes 2^63 and more as an empty INTEGER, so its round
- * trip rejects valid large values. A non-negative pathLenConstraint above Number.MAX_SAFE_INTEGER becomes
- * Number.MAX_SAFE_INTEGER: the rules compare it only with the intermediate count and 255. A negative value is -1.
+ * trip rejects valid large values. A pathLenConstraint above Number.MAX_SAFE_INTEGER becomes Number.MAX_SAFE_INTEGER:
+ * the rules compare it only with the intermediate count and 255. A negative value fails `rule`.
  */
-function parseBasicConstraints(der: Uint8Array): { cA: boolean; pathLength?: number } {
-  checkDer(der)
-  // checkDer accepts only minimal lengths, and an extension value is far below 128 bytes here.
-  requireCondition(der[0] === 0x30 && der[1] === der.length - 2)
+function parseBasicConstraints(der: Uint8Array, rule: ChainRule): { cA: boolean; pathLength?: number } {
+  // checkDer has accepted the value: minimal lengths, and an extension value is far below 128 bytes here.
+  requireCondition(der[0] === 0x30 && der[1] === der.length - 2, rule)
   let offset = 2
   let cA = false
   // DER omits the DEFAULT FALSE value, so an encoded cA must be TRUE.
   if (der[offset] === 0x01) {
-    requireCondition(der[offset + 1] === 1 && der[offset + 2] === 0xff)
+    requireCondition(der[offset + 1] === 1 && der[offset + 2] === 0xff, rule)
     cA = true
     offset += 3
   }
   let pathLength: number | undefined
   if (offset < der.length) {
-    requireCondition(der[offset] === 0x02)
+    requireCondition(der[offset] === 0x02, rule)
     const length = der[offset + 1]
     const end = offset + 2 + length
-    requireCondition(length > 0 && end === der.length)
-    if (der[offset + 2] & 0x80) pathLength = -1
-    else {
-      pathLength = 0
-      for (let index = offset + 2; index < end && pathLength < Number.MAX_SAFE_INTEGER; index++)
-        pathLength = Math.min(pathLength * 256 + der[index], Number.MAX_SAFE_INTEGER)
-    }
+    requireCondition(length > 0 && end === der.length && !(der[offset + 2] & 0x80), rule)
+    pathLength = 0
+    for (let index = offset + 2; index < end && pathLength < Number.MAX_SAFE_INTEGER; index++)
+      pathLength = Math.min(pathLength * 256 + der[index], Number.MAX_SAFE_INTEGER)
     offset = end
   }
-  requireCondition(offset === der.length)
+  requireCondition(offset === der.length, rule)
   return { cA, pathLength }
 }
 
-export interface ParsedCertificate {
+type Extension = NonNullable<Certificate['tbsCertificate']['extensions']>[number]
+
+/** A certificate after the encoding rules (`certificate-size`, `certificate-encoding`); the profile rules come later. */
+export interface DecodedCertificate {
   certificate: Certificate
   notBefore: number
   notAfter: number
+}
+export interface ParsedCertificate extends DecodedCertificate {
   ski: Uint8Array
   /** Required on the leaf and each intermediate, optional on the anchor. */
   aki?: Uint8Array
@@ -281,19 +338,23 @@ export interface ParsedCertificate {
   /** Intermediate only: the lowercase permitted dNSName subtrees of nameConstraints. */
   permitted?: string[]
 }
-/** `index` is the intermediate position: 0 issued the leaf. It is ignored for other roles. */
-export function parseCertificate(
-  der: Uint8Array,
-  role: 'leaf' | 'intermediate' | 'anchor',
-  index = 0
-): ParsedCertificate {
+export type Role = 'leaf' | 'intermediate' | 'anchor'
+
+const KNOWN_EXTENSIONS = ['2.5.29.19', '2.5.29.15', '2.5.29.37', '2.5.29.14', '2.5.29.35', '2.5.29.17', '2.5.29.30']
+/** Policy mappings, policy constraints and inhibitAnyPolicy. */
+const FORBIDDEN_EXTENSIONS = ['2.5.29.33', '2.5.29.36', '2.5.29.54']
+
+/** The encoding rules: one strict-DER ECDSA P-256 SHA-256 X.509 v3 certificate with extensions. */
+export function decodeCertificate(der: Uint8Array): DecodedCertificate {
+  requireCondition(der.length > 0 && der.length <= MAX_CERTIFICATE, 'certificate-size')
+  checkDer(der)
+  let certificate: Certificate
   try {
-    checkDer(der)
-    const certificate = AsnConvert.parse(buffer(der), Certificate, {
+    certificate = AsnConvert.parse(buffer(der), Certificate, {
       berOptions: { maxDepth: 24, maxNodes: 512, maxContentLength: MAX_CERTIFICATE },
     })
     // The library preserves raw TBS bytes. Reconstruct without that shortcut so the full DER/schema is checked.
-    requireCondition(
+    encoding(
       equal(
         der,
         AsnConvert.serialize(
@@ -305,123 +366,151 @@ export function parseCertificate(
         )
       )
     )
-    const tbs = certificate.tbsCertificate
-    requireCondition(tbs.version === 2 && tbs.issuerUniqueID === undefined && tbs.subjectUniqueID === undefined)
-    // RFC 5280 section 4.1.2.2: a positive, non-zero serial of 1 to 20 content octets. checkDer has checked minimal DER.
-    const serial = new Uint8Array(tbs.serialNumber)
-    requireCondition(
-      serial.length >= 1 && serial.length <= 20 && !(serial[0] & 0x80) && serial.some((byte) => byte !== 0)
-    )
-    for (const algorithm of [tbs.signature, certificate.signatureAlgorithm]) {
-      requireCondition(algorithm.algorithm === ECDSA_SHA256 && algorithm.parameters === undefined)
-    }
-    const key = tbs.subjectPublicKeyInfo
-    requireCondition(
-      key.algorithm.algorithm === '1.2.840.10045.2.1' &&
-        key.algorithm.parameters instanceof ArrayBuffer &&
-        equal(key.algorithm.parameters, P256_PARAMETERS) &&
-        key.subjectPublicKey.byteLength === 65 &&
-        new Uint8Array(key.subjectPublicKey)[0] === 4
-    )
-    const notBefore = tbs.validity.notBefore.getTime().getTime() / 1000
-    const notAfter = tbs.validity.notAfter.getTime().getTime() / 1000
-    requireCondition(Number.isSafeInteger(notBefore) && Number.isSafeInteger(notAfter) && notBefore < notAfter)
-    const extensions = new Map<string, NonNullable<typeof tbs.extensions>[number]>()
-    for (const extension of tbs.extensions || []) {
-      checkDer(new Uint8Array(extension.extnValue.buffer))
-      requireCondition(!extensions.has(extension.extnID))
-      requireCondition(!['2.5.29.33', '2.5.29.36', '2.5.29.54'].includes(extension.extnID))
-      requireCondition(
-        !extension.critical ||
-          ['2.5.29.19', '2.5.29.15', '2.5.29.37', '2.5.29.14', '2.5.29.35', '2.5.29.17', '2.5.29.30'].includes(
-            extension.extnID
-          )
-      )
-      extensions.set(extension.extnID, extension)
-    }
-    const basic = extensions.get('2.5.29.19'),
-      usage = extensions.get('2.5.29.15'),
-      eku = extensions.get('2.5.29.37'),
-      constraints = extensions.get('2.5.29.30'),
-      san = extensions.get('2.5.29.17')
-    // RC profile: nameConstraints only on an intermediate, critical (RFC 5280 section 4.2.1.10). The leaf has a SAN.
-    requireCondition(!constraints || (role === 'intermediate' && constraints.critical))
-    const permitted = constraints && dnsNames(new Uint8Array(constraints.extnValue.buffer), true)
-    requireCondition(role !== 'leaf' || san)
-    const names = role === 'leaf' ? dnsNames(new Uint8Array(san!.extnValue.buffer), false) : undefined
-    // An intermediate has no SAN, critical or not (`intermediate-san`). The SAN of the pinned root is not checked.
-    requireCondition(role !== 'intermediate' || !san)
-    let pathLength: number | undefined
-    if (role === 'anchor') {
-      // The anchor pathLenConstraint is read for the chain-length check. Present values must be canonical DER.
-      if (basic) pathLength = parseBasicConstraints(new Uint8Array(basic.extnValue.buffer)).pathLength
-      if (usage) {
-        const keyUsageDer = new Uint8Array(usage.extnValue.buffer)
-        parseDer(keyUsageDer, KeyUsage)
-        requireCondition(minimalNamedBits(keyUsageDer))
-      }
-    }
-    if (role !== 'anchor') {
-      requireCondition(usage?.critical && (role === 'leaf' || basic?.critical))
-      // An optional leaf basicConstraints is exactly the empty SEQUENCE (30 00): cA FALSE is the omitted default.
-      const basicDer = new Uint8Array(basic ? basic.extnValue.buffer : [48, 0])
-      requireCondition(role !== 'leaf' || equal(basicDer, new Uint8Array([48, 0])))
-      const decoded = parseBasicConstraints(basicDer)
-      pathLength = decoded.pathLength
-      // Decode pathLenConstraint; never compare fixed bytes. Intermediate i has i CAs below it, so pathLen >= i.
-      requireCondition(
-        role === 'leaf'
-          ? !decoded.cA && pathLength === undefined
-          : decoded.cA && pathLength !== undefined && pathLength >= index && pathLength <= MAX_PATH_LENGTH
-      )
-      const keyUsageDer = new Uint8Array(usage.extnValue.buffer)
-      // KeyUsage is a named-bit list: DER omits every trailing zero bit, not just zero padding within an octet.
-      requireCondition(equal(keyUsageDer, new Uint8Array(role === 'leaf' ? [3, 2, 7, 128] : [3, 2, 1, 6])))
-      const keyUsage = parseDer(keyUsageDer, KeyUsage)
-      requireCondition(keyUsage.toNumber() === (role === 'leaf' ? 1 : 96))
-      requireCondition(role !== 'leaf' || eku)
-    }
-    if (eku) {
-      const purposes = parseDer(new Uint8Array(eku.extnValue.buffer), ExtendedKeyUsage)
-      requireCondition(purposes.length > 0)
-      requireCondition(
-        role === 'anchor'
-          ? // webpki does not check the EKU of a trust anchor. The anchor keeps the earlier rule.
-            purposes.some((purpose) =>
-              [CODE_SIGNING, FFE_ASSIGNMENT_SIGNING_EKU, ANY_EXTENDED_KEY_USAGE].includes(purpose)
-            )
-          : purposes.includes(CODE_SIGNING)
-      )
-    }
-    const skiExtension = extensions.get('2.5.29.14'),
-      akiExtension = extensions.get('2.5.29.35')
-    const ski = skiExtension
-      ? new Uint8Array(parseDer(new Uint8Array(skiExtension.extnValue.buffer), SubjectKeyIdentifier).buffer)
-      : undefined
-    const keyIdentifier = (value?: Uint8Array) =>
-      value !== undefined && value.length >= MIN_KEY_IDENTIFIER && value.length <= MAX_KEY_IDENTIFIER
-    requireCondition(keyIdentifier(ski))
-    let aki: Uint8Array | undefined
-    if (akiExtension) {
-      const identifier = parseDer(new Uint8Array(akiExtension.extnValue.buffer), AuthorityKeyIdentifier)
-      requireCondition(
-        identifier.authorityCertIssuer === undefined && identifier.authorityCertSerialNumber === undefined
-      )
-      aki = identifier.keyIdentifier ? new Uint8Array(identifier.keyIdentifier.buffer) : undefined
-      requireCondition(keyIdentifier(aki))
-    }
-    // libdd-rc: the leaf and each intermediate have an SKI and an AKI. The anchor needs only an SKI.
-    requireCondition(role === 'anchor' || aki)
-    return { certificate, notBefore, notAfter, ski: ski!, aki, pathLength, names, permitted }
-  } catch {
-    throw new ChainError('invalid-certificate')
+  } catch (error) {
+    if (error instanceof ChainError) throw error
+    throw new ChainError('certificate-encoding')
   }
+  const tbs = certificate.tbsCertificate
+  encoding(
+    tbs.version === 2 &&
+      tbs.issuerUniqueID === undefined &&
+      tbs.subjectUniqueID === undefined &&
+      tbs.extensions !== undefined &&
+      certificate.tbsCertificateRaw !== undefined
+  )
+  for (const algorithm of [tbs.signature, certificate.signatureAlgorithm]) {
+    encoding(algorithm.algorithm === ECDSA_SHA256 && algorithm.parameters === undefined)
+  }
+  const key = tbs.subjectPublicKeyInfo
+  encoding(
+    key.algorithm.algorithm === '1.2.840.10045.2.1' &&
+      key.algorithm.parameters instanceof ArrayBuffer &&
+      equal(key.algorithm.parameters, P256_PARAMETERS) &&
+      key.subjectPublicKey.byteLength === 65 &&
+      new Uint8Array(key.subjectPublicKey)[0] === 4
+  )
+  const notBefore = tbs.validity.notBefore.getTime().getTime() / 1000
+  const notAfter = tbs.validity.notAfter.getTime().getTime() / 1000
+  encoding(Number.isSafeInteger(notBefore) && Number.isSafeInteger(notAfter) && notBefore < notAfter)
+  return { certificate, notBefore, notAfter }
 }
+
 /**
- * The P-256 key of a parsed certificate. WebCrypto rejects a point that is not on the curve with a DOMException; that is
- * a certificate failure, so it maps to `invalid-certificate`.
+ * The extension and role rules, in the corpus reference order. `index` is the intermediate position (0 issued the
+ * leaf); for the anchor, it is the intermediate count.
  */
-export async function importPublicKey(certificate: ParsedCertificate): Promise<CryptoKey> {
+export function checkProfile(decoded: DecodedCertificate, role: Role, index = 0): ParsedCertificate {
+  const extensions = new Map<string, Extension>()
+  for (const extension of decoded.certificate.tbsCertificate.extensions!) {
+    encoding(!extensions.has(extension.extnID))
+    checkDer(new Uint8Array(extension.extnValue.buffer))
+    requireCondition(!FORBIDDEN_EXTENSIONS.includes(extension.extnID), 'unsupported-constraint')
+    requireCondition(!extension.critical || KNOWN_EXTENSIONS.includes(extension.extnID), 'critical-extension')
+    extensions.set(extension.extnID, extension)
+  }
+  const value = (extension: Extension) => new Uint8Array(extension.extnValue.buffer)
+  const basic = extensions.get('2.5.29.19'),
+    usage = extensions.get('2.5.29.15'),
+    eku = extensions.get('2.5.29.37'),
+    skiExtension = extensions.get('2.5.29.14'),
+    akiExtension = extensions.get('2.5.29.35'),
+    san = extensions.get('2.5.29.17'),
+    constraints = extensions.get('2.5.29.30')
+  /** libdd-rc: an SKI and an AKI keyIdentifier have 16 to 64 bytes. */
+  const keyIdentifier = (identifier?: Uint8Array) =>
+    identifier !== undefined && identifier.length >= MIN_KEY_IDENTIFIER && identifier.length <= MAX_KEY_IDENTIFIER
+  let ski: Uint8Array | undefined
+  if (skiExtension) {
+    ski = new Uint8Array(parseDer(value(skiExtension), SubjectKeyIdentifier, 'key-identifier').buffer)
+    requireCondition(keyIdentifier(ski), 'key-identifier')
+  }
+  let aki: Uint8Array | undefined
+  if (akiExtension) {
+    const identifier = parseDer(value(akiExtension), AuthorityKeyIdentifier, 'key-identifier')
+    aki = identifier.keyIdentifier ? new Uint8Array(identifier.keyIdentifier.buffer) : undefined
+    requireCondition(
+      identifier.authorityCertIssuer === undefined &&
+        identifier.authorityCertSerialNumber === undefined &&
+        keyIdentifier(aki),
+      'key-identifier'
+    )
+  }
+  // RC profile: nameConstraints only on an intermediate, critical (RFC 5280 section 4.2.1.10), permitted only.
+  let permitted: string[] | undefined
+  if (constraints) {
+    requireCondition(role === 'intermediate' && constraints.critical, 'name-constraints')
+    permitted = dnsNames(value(constraints), true, 'name-constraints')
+  }
+  let names: string[] | undefined
+  if (role === 'leaf') {
+    requireCondition(san, 'leaf-san')
+    names = dnsNames(value(san), false, 'leaf-san')
+  }
+  // An intermediate has no SAN, critical or not. The SAN of the pinned root is not checked.
+  requireCondition(role !== 'intermediate' || !san, 'intermediate-san')
+  const ekuRule = role === 'leaf' ? 'leaf-eku' : role === 'intermediate' ? 'intermediate-eku' : 'root-eku'
+  const purposes = eku && parseDer(value(eku), ExtendedKeyUsage, ekuRule)
+  requireCondition(!purposes || purposes.length > 0, ekuRule)
+  // KeyUsage is a named-bit list: DER omits every trailing zero bit, so the value is fixed for each role.
+  const keyUsage = (bits: number[]) => usage?.critical && equal(value(usage), new Uint8Array(bits))
+  let pathLength: number | undefined
+  if (role === 'leaf') {
+    // An optional leaf basicConstraints is exactly the empty SEQUENCE (30 00): cA FALSE is the omitted default.
+    requireCondition(!basic || equal(value(basic), new Uint8Array([48, 0])), 'leaf-basic-constraints')
+    requireCondition(keyUsage([3, 2, 7, 128]), 'leaf-key-usage')
+    requireCondition(purposes?.includes(CODE_SIGNING), 'leaf-eku')
+  } else if (role === 'intermediate') {
+    requireCondition(basic, 'intermediate-basic-constraints')
+    const decoded = parseBasicConstraints(value(basic), 'intermediate-basic-constraints')
+    pathLength = decoded.pathLength
+    requireCondition(basic.critical && decoded.cA, 'intermediate-basic-constraints')
+    // Decode pathLenConstraint; never compare fixed bytes. Intermediate i has i CAs below it, so pathLen >= i.
+    requireCondition(
+      pathLength !== undefined && pathLength >= index && pathLength <= MAX_PATH_LENGTH,
+      'intermediate-path-length'
+    )
+    requireCondition(keyUsage([3, 2, 1, 6]), 'intermediate-key-usage')
+    requireCondition(!purposes || purposes.includes(CODE_SIGNING), 'intermediate-eku')
+  } else {
+    if (basic) {
+      pathLength = parseBasicConstraints(value(basic), 'root-path-length').pathLength
+      requireCondition(
+        pathLength === undefined || (pathLength >= index && pathLength <= MAX_PATH_LENGTH),
+        'root-path-length'
+      )
+    }
+    // The anchor keyUsage is not fixed, but it is a minimal named-bit list.
+    if (usage) {
+      parseDer(value(usage), KeyUsage, 'certificate-encoding')
+      encoding(minimalNamedBits(value(usage)))
+    }
+    // webpki does not check the EKU of a trust anchor. The anchor keeps the earlier rule.
+    requireCondition(
+      !purposes ||
+        purposes.some((purpose) =>
+          [CODE_SIGNING, FFE_ASSIGNMENT_SIGNING_EKU, ANY_EXTENDED_KEY_USAGE].includes(purpose)
+        ),
+      'root-eku'
+    )
+  }
+  // libdd-rc: the leaf and each intermediate have an SKI and an AKI. The anchor needs only an SKI.
+  requireCondition(ski && (role === 'anchor' || aki), 'key-identifier')
+  return { ...decoded, ski, aki, pathLength, names, permitted }
+}
+
+/** decodeCertificate, then checkProfile: the rules of one certificate on its own. */
+export function parseCertificate(der: Uint8Array, role: Role, index = 0): ParsedCertificate {
+  return checkProfile(decodeCertificate(der), role, index)
+}
+
+/** RFC 5280 section 4.1.2.2: a positive, non-zero serial of 1 to 20 content octets. checkDer has checked minimal DER. */
+export function validSerial({ certificate }: DecodedCertificate): boolean {
+  const serial = new Uint8Array(certificate.tbsCertificate.serialNumber)
+  return serial.length >= 1 && serial.length <= 20 && !(serial[0] & 0x80) && serial.some((byte) => byte !== 0)
+}
+
+/** The P-256 key of a certificate. WebCrypto rejects a point that is not on the curve: that fails `rule`. */
+export async function importPublicKey(certificate: DecodedCertificate, rule: ChainRule): Promise<CryptoKey> {
   const subtle = cryptoProvider().subtle
   try {
     return await subtle.importKey(
@@ -432,27 +521,39 @@ export async function importPublicKey(certificate: ParsedCertificate): Promise<C
       ['verify']
     )
   } catch {
-    throw new ChainError('invalid-certificate')
+    throw new ChainError(rule)
   }
 }
-/** The issuer name, AKI = issuer SKI, validity nesting, and the ECDSA P-256 SHA-256 signature of `parent` on `child`. */
-export async function verifyChild(child: ParsedCertificate, parent: ParsedCertificate): Promise<void> {
+
+/**
+ * One link, in the corpus order: the ECDSA P-256 SHA-256 signature of `parent` on `child` (`chain-link`, or
+ * `chain-root` for the bundled root), the issuer name (`chain-name`; `chain-root` for the root), AKI = issuer SKI
+ * (`key-identifier`), and the validity nesting (`validity-containment`).
+ */
+export async function verifyChild(
+  child: ParsedCertificate,
+  parent: ParsedCertificate,
+  rule: 'chain-link' | 'chain-root'
+): Promise<void> {
+  const signature = ecdsaSignature(new Uint8Array(child.certificate.signatureValue))
+  requireCondition(signature, rule)
+  const key = await importPublicKey(parent, rule)
+  requireCondition(
+    await cryptoProvider().subtle.verify(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      key,
+      buffer(signature),
+      buffer(new Uint8Array(child.certificate.tbsCertificateRaw!))
+    ),
+    rule
+  )
   requireCondition(
     equal(
       AsnConvert.serialize(child.certificate.tbsCertificate.issuer),
       AsnConvert.serialize(parent.certificate.tbsCertificate.subject)
-    )
+    ),
+    rule === 'chain-root' ? rule : 'chain-name'
   )
-  requireCondition(equal(child.aki!, parent.ski))
-  requireCondition(child.notBefore >= parent.notBefore && child.notAfter <= parent.notAfter)
-  const tbs = child.certificate.tbsCertificateRaw
-  requireCondition(tbs)
-  requireCondition(
-    await cryptoProvider().subtle.verify(
-      { name: 'ECDSA', hash: 'SHA-256' },
-      await importPublicKey(parent),
-      buffer(ecdsaSignature(new Uint8Array(child.certificate.signatureValue))),
-      buffer(new Uint8Array(tbs))
-    )
-  )
+  requireCondition(equal(child.aki!, parent.ski), 'key-identifier')
+  requireCondition(child.notBefore >= parent.notBefore && child.notAfter <= parent.notAfter, 'validity-containment')
 }

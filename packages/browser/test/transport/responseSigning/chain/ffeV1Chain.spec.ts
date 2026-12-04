@@ -1,9 +1,8 @@
 /** @jest-environment node */
 /**
  * The ffe-v1 chain-only conformance cases. Each case runs through the chain verifier (`verifyChainWithTrust`) with the
- * case root, the host `ff-cdn.` + the case site, the case time and proof window. The verdict is normative. The browser reports one
- * rule code, `chain`, for the rule 8 certificate codes, so a `chain` result matches any of them. Other rule codes must
- * be equal. The SDK reason of every rejected case must equal the reason of its rule code.
+ * case root, the host `ff-cdn.` + the case site, the case time and proof window. The verdict is normative. Every rejected
+ * case must give the case rule code, and the SDK reason of that code, as Android does: C sends both in telemetry.
  *
  * The 262 Wycheproof cases test the leaf payload signature (rule 11), which is not part of the chain verifier. For
  * them, the chain must verify; an accepted signature must verify with the leaf key, and a `signature-mismatch` must not.
@@ -31,33 +30,6 @@ const FILES: Record<string, { sha256: string; cases: number }> = {
     cases: 262,
   },
 }
-/** PROFILE.md rule 8 codes. The browser reports each of them as `chain`. */
-const CHAIN_RULES = new Set([
-  'chain-root',
-  'chain-link',
-  'chain-name',
-  'key-identifier',
-  'validity-containment',
-  'certificate-encoding',
-  'certificate-serial',
-  'critical-extension',
-  'unsupported-constraint',
-  'leaf-basic-constraints',
-  'leaf-key-usage',
-  'leaf-eku',
-  'leaf-lifetime',
-  'intermediate-basic-constraints',
-  'intermediate-path-length',
-  'intermediate-key-usage',
-  'intermediate-eku',
-  'root-eku',
-  'root-path-length',
-  'name-constraints',
-  'name-constraints-permitted',
-  'leaf-san',
-  'leaf-site-host',
-  'intermediate-san',
-])
 /** The SDK reason of a chain rule code (the table in `response-signing/v1/README.md`). The reason is normative. */
 function sdkReason(ruleCode: string): string {
   if (ruleCode === 'chain-count' || ruleCode === 'certificate-size') return 'invalid-proof'
@@ -110,8 +82,6 @@ describe.each(Object.keys(FILES))('%s', (name) => {
       return
     }
     expect(result.ok ? 'accept' : 'reject').toBe(expected.verdict)
-    if (!result.ok) expect(result.reason).toBe(sdkReason(expected.rule_code!))
-    if (!result.ok && !(result.rule === 'chain' && CHAIN_RULES.has(expected.rule_code!)))
-      expect(result.rule).toBe(expected.rule_code)
+    if (!result.ok) expect([result.rule, result.reason]).toEqual([expected.rule_code, sdkReason(expected.rule_code!)])
   })
 })
