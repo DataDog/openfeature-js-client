@@ -2,8 +2,8 @@ import type { Channel } from 'node:diagnostics_channel'
 import {
   type DatadogFlagEvaluationDetails,
   type ExposureEvent,
-  type Flag,
   encodeExtendedEvaluationDetails,
+  type Flag,
   OperatorType,
   rehydrateEvaluationDetails,
   type UniversalFlagConfigurationV1,

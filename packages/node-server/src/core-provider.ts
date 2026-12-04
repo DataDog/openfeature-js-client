@@ -27,8 +27,8 @@ import { type ExperimentationOptOutMode, resolveExperimentationOptOutMode } from
 import { NodeProviderEventEmitter } from './provider-event-emitter'
 import {
   ExposureLoggingHook,
-  prepareParentExposureDecisions,
   prepareExposure,
+  prepareParentExposureDecisions,
   stripAssignmentToken,
 } from './tracking'
 

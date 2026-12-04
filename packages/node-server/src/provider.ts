@@ -24,8 +24,8 @@ import { NodeProviderEventEmitter } from './provider-event-emitter'
 import { type SDKDiagnostic, SDKDiagnostics } from './sdk-diagnostics'
 import {
   ExposureLoggingHook,
-  prepareParentExposureDecisions,
   prepareExposure,
+  prepareParentExposureDecisions,
 } from './tracking'
 
 const PROVIDER_EVENTS = {

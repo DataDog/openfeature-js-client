@@ -20,10 +20,10 @@ import {
   type UniversalFlagConfigurationV1,
 } from '../../src/evaluation'
 import { evaluateProtobufConfiguration } from '../../src/evaluation/evaluateProtobufConfiguration'
-import { OperatorType } from '../../src/evaluation/rules'
-import { timeStampNow } from '../../src/time'
 import { EXTENDED_EVALUATION_DETAILS_METADATA_KEY } from '../../src/evaluation/extended-evaluation-details'
 import { bindPrecomputedDependencyEvaluations } from '../../src/evaluation/precomputed-dependencies'
+import { OperatorType } from '../../src/evaluation/rules'
+import { timeStampNow } from '../../src/time'
 
 const INVALID_DEPTH_DEBUG_MESSAGE = 'Invalid evaluatorParams.maxDependencyDepth; using default'
 
