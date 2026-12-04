@@ -43,14 +43,21 @@ async function run() {
       context,
       fetch: (_url, init) => fetch(new URL('/assignments', location.href), init),
     })
+  let tracking: DatadogTrackingHooks | undefined
+  if (mode !== 'online') {
+    tracking = composeDatadogTrackingHooks(
+      createDatadogEvaluationLoggingHook(options),
+      createDatadogExposureLoggingHook(options)
+    )
+    await tracking.initialize()
+  }
   const provider =
     mode === 'online'
       ? new DatadogProvider({
           ...options,
           flaggingProxy: new URL('/assignments', location.href).toString(),
         })
-      : new DatadogCoreProvider(options)
-  let tracking: DatadogTrackingHooks | undefined
+      : new DatadogCoreProvider({ ...options, exposureCache: tracking?.exposureCache })
   if (provider instanceof DatadogCoreProvider) {
     const rules = configurationFromString(JSON.stringify(rulesWire))
     rules.rules!.response.observeFullEvaluationData = parameters.get('consent') === 'true'
@@ -65,11 +72,6 @@ async function run() {
     provider.setConfiguration(
       configurationFromString(configurationToString(mode === 'rules' ? rules : await fetchConfig(initial)))
     )
-    tracking = composeDatadogTrackingHooks(
-      createDatadogEvaluationLoggingHook(options),
-      createDatadogExposureLoggingHook(options)
-    )
-    await tracking.initialize()
   }
   await OpenFeature.setProviderAndWait(provider, initial)
   const client = OpenFeature.getClient()
