@@ -10,6 +10,7 @@ import {
   ProviderStatus,
 } from '@openfeature/web-sdk'
 import { DatadogCoreProvider } from '../../src/openfeature/core-provider'
+import { ExperimentationOptOutMode } from '../../src/openfeature/experimentation-opt-out'
 import precomputedWire from '../data/precomputed-v1-wire.json'
 import rulesWire from '../data/rules-v1-wire.json'
 
@@ -239,8 +240,10 @@ describe('DatadogCoreProvider', () => {
     const provider = new DatadogCoreProvider()
     const errorHandler = jest.fn()
     provider.events.addHandler(ProviderEvents.Error, errorHandler)
+    provider.events.addHandler(ProviderEvents.Ready, errorHandler)
+    provider.events.addHandler(ProviderEvents.ConfigurationChanged, errorHandler)
 
-    provider.setConfiguration(precomputedConfiguration)
+    expect(provider.setConfiguration(precomputedConfiguration)).toBe(true)
     expect(provider.setConfiguration({ precomputedError: 'Malformed precomputed data' })).toBe(false)
     expect(provider.getConfiguration()).toBe(precomputedConfiguration)
 
@@ -347,6 +350,57 @@ describe('DatadogCoreProvider', () => {
     })
   })
 
+  it('includes the decode reasons and retention action in rejection diagnostics', () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      const provider = new DatadogCoreProvider({ debugMode: true })
+      const configuration = {
+        configurationError: 'Malformed configuration wire',
+        rulesError: 'Malformed rules data',
+        precomputedError: 'Malformed precomputed data',
+      }
+      expect(provider.setConfiguration(configuration)).toBe(false)
+      const records = log.mock.calls.map(([line]) => JSON.parse(String(line).slice('[Datadog Feature Flags] '.length)))
+      expect(records.find((record) => record.event === 'configuration.rejected')).toMatchObject({
+        details: {
+          reason: 'no_decoded_capability',
+          stage: 'installation',
+          action: 'retain_previous_configuration',
+          ...configuration,
+        },
+      })
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('retains a ready configuration when validating a hand-built replacement throws', async () => {
+    const provider = providerWithConfiguration(rulesConfiguration)
+    const context = { targetingKey: 'user-1', country: 'US' }
+    const events = jest.fn()
+    await OpenFeature.setProviderAndWait('core-throwing-replacement', provider, context)
+    const client = OpenFeature.getClient('core-throwing-replacement')
+    const initial = client.getBooleanDetails('test-flag', false)
+    for (const type of [ProviderEvents.Error, ProviderEvents.Ready, ProviderEvents.ConfigurationChanged]) {
+      provider.events.addHandler(type, events)
+    }
+    try {
+      expect(() => provider.setConfiguration({ precomputed: { response: {} } } as FlagsConfiguration)).toThrow(
+        TypeError
+      )
+      expect(provider.getConfiguration()).toBe(rulesConfiguration)
+      expect(events).not.toHaveBeenCalled()
+      expect(client.providerStatus).toBe(ProviderStatus.READY)
+      expect(client.getBooleanDetails('test-flag', false)).toMatchObject({
+        value: true,
+        flagMetadata: { __dd_core_configuration_id: initial.flagMetadata?.__dd_core_configuration_id },
+      })
+    } finally {
+      await OpenFeature.clearProviders()
+      await OpenFeature.clearContext('core-throwing-replacement')
+    }
+  })
+
   it('returns provider not ready when no evaluatable configuration is available', () => {
     const provider = new DatadogCoreProvider()
 
@@ -377,6 +431,61 @@ describe('DatadogCoreProvider precomputed lifecycle', () => {
     await OpenFeature.clearProviders()
     await OpenFeature.clearContext()
     OpenFeature.clearHandlers()
+  })
+
+  it('installs another-context snapshot, retains its error on rejection, and recovers on a usable replacement', async () => {
+    const provider = providerWithConfiguration(rulesConfiguration)
+    const context = { targetingKey: 'user-1', country: 'US' }
+    await OpenFeature.setProviderAndWait(provider, context)
+    const client = OpenFeature.getClient()
+    const events: ProviderEvents[] = []
+    for (const type of [ProviderEvents.Error, ProviderEvents.Ready, ProviderEvents.ConfigurationChanged]) {
+      provider.events.addHandler(type, () => events.push(type))
+    }
+
+    expect(provider.setConfiguration(precomputedConfiguration)).toBe(true)
+    expect(provider.getConfiguration()).toBe(precomputedConfiguration)
+    expect(client.providerStatus).toBe(ProviderStatus.ERROR)
+    expect(events).toEqual([ProviderEvents.Error])
+    expect(client.getStringDetails('static-flag', 'default')).toMatchObject({
+      value: 'default',
+      errorCode: 'INVALID_CONTEXT',
+    })
+
+    expect(provider.setConfiguration({})).toBe(false)
+    expect(provider.getConfiguration()).toBe(precomputedConfiguration)
+    expect(client.providerStatus).toBe(ProviderStatus.ERROR)
+    expect(events).toEqual([ProviderEvents.Error])
+
+    expect(provider.setConfiguration(rulesConfiguration)).toBe(true)
+    expect(events).toEqual([ProviderEvents.Error, ProviderEvents.Ready, ProviderEvents.ConfigurationChanged])
+    expect(client.providerStatus).toBe(ProviderStatus.READY)
+    expect(client.getBooleanValue('test-flag', false)).toBe(true)
+  })
+
+  it('installs an opt-out snapshot without acknowledgement but reports it as unusable', async () => {
+    const context = {
+      ...precomputedConfiguration.precomputed!.context,
+      dd_experimentation_opt_out_at: '2026-10-01T00:00:00Z',
+    }
+    const provider = new DatadogCoreProvider({ experimentationOptOutMode: ExperimentationOptOutMode.Immediate })
+    provider.setConfiguration(rulesConfiguration)
+    await OpenFeature.setProviderAndWait(provider, context)
+    const client = OpenFeature.getClient()
+    const events = jest.fn()
+    provider.events.addHandler(ProviderEvents.Error, events)
+    const unacknowledged = {
+      precomputed: { ...precomputedConfiguration.precomputed!, context },
+    }
+
+    expect(provider.setConfiguration(unacknowledged)).toBe(true)
+    expect(provider.getConfiguration()).toBe(unacknowledged)
+    expect(events).toHaveBeenCalledTimes(1)
+    expect(client.providerStatus).toBe(ProviderStatus.ERROR)
+    expect(client.getStringDetails('static-flag', 'default')).toMatchObject({
+      value: 'default',
+      errorCode: 'INVALID_CONTEXT',
+    })
   })
 
   it('treats a cleared OpenFeature context as an empty context', async () => {
