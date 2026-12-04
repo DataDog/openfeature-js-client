@@ -1,10 +1,12 @@
 /**
  * An independent response signer for tests (the RFC 9421 profile, public name v1). It is written from PROFILE.md and RFC 9421 only, and does not
- * call the SDK. It uses the test credentials of `chainFixtures.ts`.
+ * call the SDK. The RFC 9421 verifier does not parse certificates, so the signer sends fixed opaque bytes as the leaf
+ * and chain, and the tests pass its public key to the verifier.
  */
-import { createHash, type KeyObject, sign } from 'node:crypto'
-import type { SigningRequest } from '../../../src/transport/responseSigning/protocol'
-import { FIXTURE_NOW } from './chainFixtures'
+import { createHash, generateKeyPairSync, type KeyObject, randomBytes, sign } from 'node:crypto'
+import type { SigningRequest } from '../../../src/transport/responseSigning/rfc9421'
+
+export const FIXTURE_NOW = 1795089600
 
 export const TAG = 'datadog.feature-flags.precomputed-assignments.v1'
 export const NONCE = '00112233445566778899aabbccddeeff'
@@ -61,12 +63,9 @@ export function signingRequest(options: RequestOptions = {}): SigningRequest {
     ['content-digest', digestOf(body)],
     ...(options.extra ?? []),
   ]
-  const headers = new Headers()
-  for (const [name, value] of lines) headers.append(name, value)
   return {
     url: options.url ?? 'https://preview.ff-cdn.datad0g.com/precompute-assignments',
     method: 'POST',
-    headers,
     body: new Uint8Array(Buffer.from(body)),
     fieldLines: lines,
   }
@@ -74,8 +73,20 @@ export function signingRequest(options: RequestOptions = {}): SigningRequest {
 
 export interface Signer {
   privateKey: KeyObject
+  /** The SPKI DER of the signing key, as the caller would take it from the leaf. */
+  publicKeySpki: Buffer
   leafBase64: string
   intermediatesBase64: string[]
+}
+/** A P-256 signer with opaque leaf and intermediate bytes. */
+export function createSigner(intermediates = 2): Signer {
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+  return {
+    privateKey,
+    publicKeySpki: publicKey.export({ type: 'spki', format: 'der' }),
+    leafBase64: randomBytes(480).toString('base64'),
+    intermediatesBase64: Array.from({ length: intermediates }, () => randomBytes(540).toString('base64')),
+  }
 }
 export interface SignOptions {
   now?: number

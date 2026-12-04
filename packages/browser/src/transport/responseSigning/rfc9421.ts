@@ -1,23 +1,4 @@
 import {
-  type ClockFloors,
-  cryptoProvider,
-  hex,
-  MAX_SIGNED_REQUEST,
-  MAX_SIGNED_RESPONSE,
-  MINIMUM_LEAF_NOT_BEFORE_HEADER,
-  monotonicNow,
-  NO_CLOCK_FLOORS,
-  ResponseVerificationError,
-  SIGNING_CHAIN_HEADER,
-  SIGNING_HINT_HEADER,
-  type SigningRequest,
-  type SigningResponse,
-  sha256,
-  utf8,
-  type VerificationFailure,
-  type VerifiedResponse,
-} from './protocol'
-import {
   type BareItem,
   type Dictionary,
   type InnerList,
@@ -27,19 +8,14 @@ import {
   serializeInnerList,
   serializeItem,
 } from './structuredFields'
-import {
-  decodeBase64,
-  importPublicKey,
-  type ParsedCertificate,
-  parseCertificate,
-  spkiPin,
-  verifyChain,
-} from './verification'
 
 /**
- * Response signing: the FFE profile of RFC 9421 HTTP Message Signatures (ffe-system-test-data
- * `response-signing/v1/PROFILE.md`). This is response signing v1. The chain and time rules are
- * in `verification.ts`. This module is part of the verifier chunk.
+ * Response signing v1: the FFE profile of RFC 9421 HTTP Message Signatures (ffe-system-test-data
+ * `response-signing/v1/PROFILE.md`). This module checks the signature headers, the signature base, the digests, the
+ * proof window and the ECDSA P-256 signature with the leaf public key. It does not parse certificates and does not
+ * check the chain (PROFILE.md rule 8): the caller does that with the leaf and chain that this module returns.
+ *
+ * Internal: no entry point imports this module yet.
  */
 export const SIGNATURE_LABEL = 'feature-flags'
 export const SIGNATURE_TAG = 'datadog.feature-flags.precomputed-assignments.v1'
@@ -48,11 +24,20 @@ export const ACCEPT_SIGNATURE_HEADER = 'accept-signature'
 export const CONTENT_DIGEST_HEADER = 'content-digest'
 export const RESPONSE_DIGEST_HEADER = 'x-datadog-feature-flags-content-digest'
 export const SIGNING_CERTIFICATE_HEADER = 'x-datadog-feature-flags-signing-certificate'
+/** Intermediate certificates: 1 to 3 standard base64 DER entries joined by ',', index 0 issued the leaf. */
+export const SIGNING_CHAIN_HEADER = 'x-datadog-feature-flags-signing-chain'
+/** DRAFT wire, pending the edge. Unix seconds: the signed minimum not-before of a leaf for the trust anchor. */
+export const MINIMUM_LEAF_NOT_BEFORE_HEADER = 'x-datadog-feature-flags-minimum-leaf-not-before'
 const FLAG_SELECTION_IGNORED_HEADER = 'dd-flag-selection-ignored'
 const CAPABILITIES_HEADER = 'x-dd-feature-flags-capabilities'
+const MAX_SIGNED_REQUEST = 1024 * 1024
+const MAX_SIGNED_RESPONSE = 2 * 1024 * 1024
 const MAX_CERTIFICATE = 4096
 const MAX_INTERMEDIATES = 3
-const MAX_BASE64_CERTIFICATE = 4 * Math.ceil(MAX_CERTIFICATE / 3)
+/** Rule 9: a proof can be issued at most this far in the future. */
+const CLOCK_TOLERANCE_SECONDS = 30
+/** Rule 9: the longest proof window. */
+const MAX_PROOF_WINDOW_SECONDS = 300
 const bigEndian = (value: string) => Uint8Array.from(value.match(/../g)!, (pair) => parseInt(pair, 16))
 /** The P-256 group order n. */
 const P256_ORDER = bigEndian('ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551')
@@ -88,9 +73,9 @@ const ALLOWED_RESPONSE_COMPONENTS = new Set([
   MINIMUM_LEAF_NOT_BEFORE_HEADER,
   FLAG_SELECTION_IGNORED_HEADER,
 ])
-/** Rule 4: the response headers that the SDK acts on, only when the signature covers them. */
 /** Rule 6: the only signature parameters. */
 const SIGNATURE_PARAMETERS = ['created', 'expires', 'nonce', 'keyid', 'alg', 'tag']
+/** Rule 4: the response headers that the SDK acts on, only when the signature covers them. */
 const ACT_ON_HEADERS = [FLAG_SELECTION_IGNORED_HEADER, MINIMUM_LEAF_NOT_BEFORE_HEADER]
 
 interface Component {
@@ -115,11 +100,22 @@ export const REQUESTED_COMPONENTS: readonly Component[] = [
   { name: 'dd-client-token', req: true },
 ]
 
+/** The shared SDK reason codes that this module can report. */
+export type ResponseFailureReason =
+  | 'unsupported-request'
+  | 'unavailable-crypto'
+  | 'missing-proof'
+  | 'invalid-proof'
+  | 'response-too-large'
+  | 'invalid-signature'
+  | 'expired-proof'
+
 /**
  * The rule codes (the corpus `rejection_reason`) and the shared SDK reason code of each. Debug logs report the
  * rule code; errors and warnings report only the SDK reason code.
  */
 const RULES = {
+  'unavailable-crypto': 'unavailable-crypto',
   'accept-signature': 'unsupported-request',
   'request-digest': 'unsupported-request',
   'duplicate-request-header': 'unsupported-request',
@@ -158,18 +154,92 @@ const RULES = {
   'signature-encoding': 'invalid-proof',
   'signature-high-s': 'invalid-proof',
   'signature-mismatch': 'invalid-signature',
-} as const satisfies Record<string, VerificationFailure>
+} as const satisfies Record<string, ResponseFailureReason>
 export type SignatureRule = keyof typeof RULES
 
+/** A failed check. It holds only fixed codes, never request or response contents. */
+class RuleFailure extends Error {
+  constructor(readonly rule: SignatureRule) {
+    super(rule)
+  }
+}
 function check(condition: unknown, rule: SignatureRule): asserts condition {
-  if (!condition) throw new ResponseVerificationError(RULES[rule], undefined, rule)
+  if (!condition) throw new RuleFailure(rule)
 }
 
 /** One field line: a header name in lowercase and its value. The SDK's own request keeps its lines in order. */
 export type FieldLine = readonly [string, string]
+export interface SigningRequest {
+  url: string
+  method: string
+  body: Uint8Array
+  /** The SDK's own field lines (lowercase names, in order). The caller sends exactly these lines. */
+  fieldLines: readonly FieldLine[]
+}
+export interface SigningResponse {
+  status: number
+  headers: Headers
+  body: Uint8Array
+}
+
+/**
+ * A response that passed every check before the chain. Its values are not trusted until the chain check accepts
+ * `leafDer` and verifySignature accepts the signature with the key of that leaf.
+ */
+export interface ParsedProof {
+  /** `created`, unix seconds. */
+  issuedAt: number
+  /** `expires`, unix seconds. */
+  expiresAt: number
+  /** The leaf DER from the signing certificate header. `keyid` is its SHA-256. */
+  leafDer: Uint8Array
+  /** The intermediate DERs from the signing chain header, index 0 issued the leaf. */
+  intermediateDers: Uint8Array[]
+  /** DRAFT: the signed minimum leaf not-before value, when the signature covers it. */
+  minimumNotBefore?: number
+  /** Rule 4: only covered act-on headers and their values. */
+  verifiedResponseHeaders: Record<string, string>
+  /** The RFC 9421 signature base. Never log it: it holds the client token and authorization in clear text. */
+  signatureBase: Uint8Array
+  /** The raw signature bytes of the `feature-flags` member. verifySignature checks their length and encoding. */
+  signature: Uint8Array
+  /** The response digest header value. verifySignature checks it against `body`. */
+  responseDigest: string
+  /** The response body bytes, after content decoding. */
+  body: Uint8Array
+}
+export type RuleResult = { ok: false; reason: ResponseFailureReason; rule: SignatureRule }
+export type CheckResult = { ok: true; proof: ParsedProof } | RuleResult
+export type SignatureResult = { ok: true } | RuleResult
+
+/** Runs `step` and maps a failed rule to its result. An unexpected error still throws. */
+async function ruleResult<T>(step: () => Promise<T>): Promise<T | RuleResult> {
+  try {
+    return await step()
+  } catch (error) {
+    if (!(error instanceof RuleFailure)) throw error
+    return { ok: false, reason: RULES[error.rule], rule: error.rule }
+  }
+}
+
+function cryptoProvider(): Crypto {
+  check(globalThis.crypto?.subtle && globalThis.crypto?.getRandomValues, 'unavailable-crypto')
+  return globalThis.crypto
+}
+function utf8(value: string): Uint8Array {
+  return new TextEncoder().encode(value)
+}
+async function sha256(bytes: Uint8Array): Promise<Uint8Array> {
+  return new Uint8Array(await cryptoProvider().subtle.digest('SHA-256', new Uint8Array(bytes).buffer))
+}
+function hex(bytes: Uint8Array): string {
+  return Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('')
+}
 
 function requestValues(lines: readonly FieldLine[], name: string): string[] {
-  return lines.filter(([key]) => key.toLowerCase() === name).map(([, value]) => value.trim())
+  // RFC 9421 section 2.1 strips only SP and HTAB. String.prototype.trim also strips U+00A0, which would hide it from
+  // the printable ASCII check.
+  return lines.filter(([key]) => key.toLowerCase() === name).map(([, value]) => value.replace(/^[ \t]+|[ \t]+$/g, ''))
 }
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/
 
@@ -239,7 +309,7 @@ interface CheckedRequest {
 }
 
 /** Step 1: the SDK's own request. A failure here is the SDK's error, so it maps to `unsupported-request`. */
-export function validateSigningRequest(request: SigningRequest): CheckedRequest {
+async function validateSigningRequest(request: SigningRequest): Promise<CheckedRequest> {
   let url: URL
   try {
     url = new URL(request.url)
@@ -265,7 +335,7 @@ export function validateSigningRequest(request: SigningRequest): CheckedRequest 
     return check(false, 'accept-signature') as never
   }
   const members = dictionary.filter(([label]) => label === SIGNATURE_LABEL)
-  // Exactly one member, label ffe.
+  // Exactly one member, label feature-flags.
   check(dictionary.length === 1 && members.length === 1 && isInnerList(members[0][1]), 'accept-signature')
   const list = members[0][1] as InnerList
   const requested = components(list, 'accept-signature')
@@ -287,8 +357,7 @@ export function validateSigningRequest(request: SigningRequest): CheckedRequest 
 
   const digest = requestValues(lines, CONTENT_DIGEST_HEADER)
   check(digest.length === 1, 'request-digest')
-  // The hash comparison is asynchronous; see verifyResponse.
-  digestValue(digest[0], 'request-digest')
+  check(equalBytes(digestValue(digest[0], 'request-digest'), await sha256(request.body)), 'request-digest')
 
   for (const name of ALLOWED_REQUEST_HEADERS) {
     const values = requestValues(lines, name)
@@ -313,8 +382,11 @@ function derived(name: string, request: SigningRequest, url: URL): string {
     // RFC 9421 section 2.2.7: '?' alone when the query is empty or absent.
     case '@query':
       return url.search || '?'
-    default:
+    // The SDK verifies only responses with status 200.
+    case '@status':
       return '200'
+    default:
+      throw new Error(`no value for the derived component ${name}`)
   }
 }
 
@@ -330,10 +402,11 @@ function responseValue(headers: Headers, name: string): string {
   return value.trim()
 }
 
-/** Step 3: one field, a valid dictionary, and exactly one `ffe` member. */
+/** Step 3: one field, a valid dictionary, and exactly one `feature-flags` member. */
 function labelled(headers: Headers, name: string, syntaxRule: SignatureRule): Item | InnerList {
   const value = headers.get(name)
-  check(value !== null, 'missing-proof')
+  // RFC 8941 section 3.2: an empty dictionary is the same as an absent field, so it has no feature-flags member.
+  check(value !== null && value !== '', 'missing-proof')
   let dictionary: Dictionary
   try {
     dictionary = parseDictionary(value)
@@ -355,7 +428,7 @@ function signatureBase(lines: string[], list: InnerList): Uint8Array {
   return utf8([...lines, `"@signature-params": ${serializeInnerList(list)}`].join('\n'))
 }
 
-/** a < b, or a <= b when `orEqual`, for 32-byte big-endian integers. The bundle target has no BigInt. */
+/** a < b, or a <= b when `orEqual`, for 32-byte big-endian integers. ES2018 target: no bigint literals, and the SDK avoids BigInt for runtimes without it. */
 function below(a: Uint8Array, b: Uint8Array, orEqual: boolean): boolean {
   for (let index = 0; index < 32; index++) {
     if (a[index] !== b[index]) return a[index] < b[index]
@@ -368,62 +441,32 @@ function inScalarRange(value: Uint8Array): boolean {
 }
 
 /** Step 6: the leaf and 1 to 3 intermediates, canonical base64 DER of at most 4096 bytes each. */
-export function proofCertificates(
+function proofCertificates(
   certificateValue: string,
   chainValue: string
 ): { leafDer: Uint8Array; intermediateDers: Uint8Array[] } {
   const leafDer = base64(certificateValue, MAX_CERTIFICATE, 'certificate-base64', 'certificate-size')
-  check(chainValue.length <= MAX_INTERMEDIATES * (MAX_BASE64_CERTIFICATE + 1) - 1, 'chain-count')
-  // An empty value has no entries. verifyResponse reports an empty header earlier, as missing-proof.
-  const entries = chainValue === '' ? [] : chainValue.split(',')
+  // An empty value has no entries. checkResponse reports an empty header earlier, as missing-proof. The split stops
+  // after one entry more than the limit, so a long header costs no more than four entries.
+  const entries = chainValue === '' ? [] : chainValue.split(',', MAX_INTERMEDIATES + 1)
   check(entries.length >= 1 && entries.length <= MAX_INTERMEDIATES, 'chain-count')
   const intermediateDers = entries.map((entry) => base64(entry, MAX_CERTIFICATE, 'chain-encoding', 'certificate-size'))
   return { leafDer, intermediateDers }
 }
 
-/** Step 11 (rule 11): raw r || s, 64 bytes, 0 < r, s < n, low-s, then ECDSA P-256 SHA-256 with the leaf key. */
-export async function verifyLeafSignature(
-  leaf: ParsedCertificate,
-  signature: Uint8Array,
-  message: Uint8Array
-): Promise<void> {
+/** Rule 11, encoding: raw r || s, 64 bytes, 0 < r, s < n, and low-s. */
+function checkSignatureEncoding(signature: Uint8Array): void {
   check(signature.length === 64, 'signature-length')
   const s = signature.slice(32)
   check(inScalarRange(signature.slice(0, 32)) && inScalarRange(s), 'signature-encoding')
   // Low-s only: s and n - s both verify, so one signature would have two encodings.
   check(below(s, P256_HALF_ORDER, true), 'signature-high-s')
-  let key: CryptoKey
-  try {
-    key = await importPublicKey(leaf)
-  } catch (error) {
-    throw new ResponseVerificationError((error as ResponseVerificationError).reason, undefined, 'chain')
-  }
-  check(
-    await cryptoProvider().subtle.verify(
-      { name: 'ECDSA', hash: 'SHA-256' },
-      key,
-      new Uint8Array(signature).buffer,
-      new Uint8Array(message).buffer
-    ),
-    'signature-mismatch'
-  )
 }
 
-export async function verifyResponse(
-  request: SigningRequest,
-  response: SigningResponse,
-  trustedRoots: readonly string[],
-  host: string,
-  now = Date.now() / 1000,
-  storedMinimumNotBefore: (anchorKey: string) => number = () => 0,
-  floors: ClockFloors = NO_CLOCK_FLOORS
-): Promise<VerifiedResponse> {
+async function parseProof(request: SigningRequest, response: SigningResponse, now: number): Promise<ParsedProof> {
   cryptoProvider()
   // Step 1.
-  const { url, nonce, requested, lines } = validateSigningRequest(request)
-  const requestDigest = digestValue(requestValues(lines, CONTENT_DIGEST_HEADER)[0], 'request-digest')
-  check(equalBytes(requestDigest, await sha256(request.body)), 'request-digest')
-  if (!trustedRoots.length) throw new ResponseVerificationError('missing-anchor')
+  const { url, nonce, requested, lines } = await validateSigningRequest(request)
   check(response.body.length <= MAX_SIGNED_RESPONSE, 'response-too-large')
   // Step 2.
   check(response.status === 200, 'response-status')
@@ -451,11 +494,7 @@ export async function verifyResponse(
     if (requestValues(lines, name).length) check(coveredKeys.includes(`${name};req`), 'request-header-not-covered')
   }
 
-  // Step 5: rule 6. Only the six named parameters are allowed.
-  check(
-    input.params.every(([key]) => SIGNATURE_PARAMETERS.includes(key)),
-    'parameter-unknown'
-  )
+  // Step 5: rule 6. The six named parameters, then no other parameter.
   check(stringParameter(input, 'alg', 'parameter-alg') === SIGNATURE_ALG, 'parameter-alg')
   check(stringParameter(input, 'tag', 'parameter-tag') === SIGNATURE_TAG, 'parameter-tag')
   check(stringParameter(input, 'nonce', 'parameter-nonce') === nonce, 'parameter-nonce')
@@ -463,6 +502,10 @@ export async function verifyResponse(
   check(/^[0-9a-f]{64}$/.test(keyid), 'parameter-keyid')
   const created = integerParameter(input, 'created', 'parameter-created')
   const expires = integerParameter(input, 'expires', 'parameter-expires')
+  check(
+    input.params.every(([key]) => SIGNATURE_PARAMETERS.includes(key)),
+    'parameter-unknown'
+  )
 
   // Step 6.
   const { leafDer, intermediateDers } = proofCertificates(certificateValue, chainValue)
@@ -494,131 +537,61 @@ export async function verifyResponse(
     check(Number.isSafeInteger(minimumNotBefore), 'minimum-leaf-not-before-syntax')
   }
 
-  // Step 8: rule 9 at max(now, build floor). The high-water mark applies after the anchor is known.
-  const floorNow = Math.max(now, floors.build)
-  check(expires > floorNow && expires > created && expires - created <= 300, 'response-time')
-  // Step 9: rules 8, 9 and 10.
-  let chain: Awaited<ReturnType<typeof verifyChain>>
-  try {
-    chain = await verifyChain(
-      leafDer,
-      intermediateDers,
-      trustedRoots,
-      host,
-      created,
-      expires,
-      floorNow,
-      storedMinimumNotBefore,
-      floors
-    )
-  } catch (error) {
-    if (error instanceof ResponseVerificationError && !error.rule)
-      throw new ResponseVerificationError(error.reason, undefined, 'chain')
-    throw error
-  }
+  // Step 8: rule 9 at `now`. The caller applies its clock floors to `now`; the chain step checks the certificate times.
+  check(
+    expires > now &&
+      expires > created &&
+      expires - created <= MAX_PROOF_WINDOW_SECONDS &&
+      created <= now + CLOCK_TOLERANCE_SECONDS,
+    'response-time'
+  )
 
-  // Step 10: the response digest, over the application bytes after content decoding.
-  const responseDigest = digestValue(proofHeader(response.headers, RESPONSE_DIGEST_HEADER), 'response-digest-syntax')
-  check(equalBytes(responseDigest, await sha256(response.body)), 'response-digest')
-
-  // Step 11: rule 11. Never log the base: it holds the client token and authorization in clear text.
-  await verifyLeafSignature(chain.leaf, signatureItem.value, signatureBase(baseLines, input))
-  // Step 12 is the caller's: it parses these same bytes only after this function returns.
+  // Step 9 (the chain) is the caller's. Steps 10 and 11 are in verifySignature.
   return {
     issuedAt: created,
     expiresAt: expires,
-    verifiedAt: now,
-    effectiveVerifiedAt: chain.effectiveNow,
-    verifiedMonotonicMs: monotonicNow(),
-    anchorKey: chain.anchorKey,
-    anchorPin: chain.anchorPin,
-    leafNotBefore: chain.leaf.notBefore,
+    leafDer,
+    intermediateDers,
     minimumNotBefore,
-    // Rule 4: only covered act-on headers. A present header that is not covered is not a key.
     verifiedResponseHeaders: actOn,
+    signatureBase: signatureBase(baseLines, input),
+    signature: signatureItem.value,
+    responseDigest: proofHeader(response.headers, RESPONSE_DIGEST_HEADER),
+    body: response.body,
   }
-}
-
-/** The PROFILE.md Accept-Signature value for a nonce. */
-export function acceptSignature(nonce: string): string {
-  const list = REQUESTED_COMPONENTS.map(({ name, req }) => `"${name}"${req ? ';req' : ''}`).join(' ')
-  return `${SIGNATURE_LABEL}=(${list});nonce="${nonce}";tag="${SIGNATURE_TAG}";alg="${SIGNATURE_ALG}"`
-}
-
-/** The profile tags that the client can verify, for the `x-dd-feature-flags-signing` hint. */
-export const SIGNING_PROFILES = ['feature-flags-v1'] as const
-const pins = new WeakMap<readonly string[], Promise<string[]>>()
-
-/**
- * The pin of each pinned root, in pin order. A root that does not parse as a trust anchor cannot verify a chain, so it
- * has no pin. The result is the same for every install of one build and configuration.
- */
-export function anchorPins(roots: readonly string[]): Promise<string[]> {
-  let result = pins.get(roots)
-  if (!result) {
-    result = Promise.all(
-      roots.map(async (root) => {
-        try {
-          return await spkiPin(parseCertificate(decodeBase64(root, 4096), 'anchor'))
-        } catch {
-          return undefined
-        }
-      })
-    ).then((values) => values.filter((value): value is string => value !== undefined))
-    pins.set(roots, result)
-  }
-  return result
 }
 
 /**
- * The `x-dd-feature-flags-signing` value, an RFC 9651 dictionary: `profiles` lists the profile tags that the client verifies, and
- * `anchors` the pin-sha256 of each pinned root, in pin order. It has no device, user or app value.
+ * Steps 1 to 8, the RFC 9421 checks of a flags response that come before the chain (PROFILE.md rule 8): the request,
+ * the signature headers, the covered components and parameters, the certificate header encodings, and the proof window
+ * at `now` (unix seconds). The caller then checks `leafDer` and `intermediateDers` with the chain verifier, and calls
+ * verifySignature with the public key of that leaf.
  */
-export async function signingHint(roots: readonly string[]): Promise<string> {
-  const anchors = (await anchorPins(roots)).map((pin) => `:${pin}:`).join(' ')
-  return `profiles=(${SIGNING_PROFILES.map((tag) => `"${tag}"`).join(' ')}), anchors=(${anchors})`
-}
-
-/** RFC 9530 Content-Digest of the exact request body bytes. The SDK does not compress the request body. */
-export async function contentDigest(body: Uint8Array): Promise<string> {
-  return `sha-256=:${btoa(String.fromCharCode(...(await sha256(body))))}:`
+export function checkResponse(request: SigningRequest, response: SigningResponse, now: number): Promise<CheckResult> {
+  return ruleResult(async () => ({ ok: true as const, proof: await parseProof(request, response, now) }))
 }
 
 /**
- * The signed request. The SDK's own copy keeps each field line in lowercase, so that the verifier builds the base
- * from what the SDK sent.
+ * Steps 10 and 11, after the chain: the response digest over the body, then the signature encoding, then ECDSA P-256
+ * SHA-256 over the signature base with the leaf key. `leafPublicKey` must be the key of `proof.leafDer`, as the chain
+ * verifier parsed it. A key that cannot verify ECDSA makes WebCrypto throw.
  */
-export async function signedRequest(
-  url: string,
-  headers: Record<string, string>,
-  body: string,
-  /** The pinned roots. With none, the request has no `x-dd-feature-flags-signing` hint. */
-  roots: readonly string[] = []
-): Promise<SigningRequest> {
-  const lines: Array<[string, string]> = []
-  for (const [key, value] of Object.entries(headers)) {
-    const name = key.toLowerCase()
-    // Case-distinct object keys become duplicate HTTP fields, even if Headers later coalesces them.
-    if (lines.some(([existing]) => existing === name))
-      throw new ResponseVerificationError('unsupported-request', undefined, 'duplicate-request-header')
-    // The SDK sets these headers itself.
-    if (name === ACCEPT_SIGNATURE_HEADER || name === CONTENT_DIGEST_HEADER || name === SIGNING_HINT_HEADER)
-      throw new ResponseVerificationError('unsupported-request', undefined, 'accept-signature')
-    lines.push([name, value])
-  }
-  const bytes = utf8(body)
-  const nonce = hex(cryptoProvider().getRandomValues(new Uint8Array(16)))
-  lines.push([ACCEPT_SIGNATURE_HEADER, acceptSignature(nonce)], [CONTENT_DIGEST_HEADER, await contentDigest(bytes)])
-  // Not a covered component: the hint is not in Accept-Signature or the signature base.
-  if (roots.length) lines.push([SIGNING_HINT_HEADER, await signingHint(roots)])
-  // No transport override: the edge buffers a response that it signs, so the SDK never sends X-stream.
-  const request: SigningRequest = {
-    url,
-    method: 'POST',
-    headers: new Headers(lines),
-    body: bytes,
-    fieldLines: lines,
-  }
-  validateSigningRequest(request)
-  return request
+export function verifySignature(proof: ParsedProof, leafPublicKey: CryptoKey): Promise<SignatureResult> {
+  return ruleResult(async () => {
+    // Step 10: the response digest, over the application bytes after content decoding.
+    const digest = digestValue(proof.responseDigest, 'response-digest-syntax')
+    check(equalBytes(digest, await sha256(proof.body)), 'response-digest')
+    // Step 11.
+    checkSignatureEncoding(proof.signature)
+    check(
+      await cryptoProvider().subtle.verify(
+        { name: 'ECDSA', hash: 'SHA-256' },
+        leafPublicKey,
+        new Uint8Array(proof.signature).buffer,
+        new Uint8Array(proof.signatureBase).buffer
+      ),
+      'signature-mismatch'
+    )
+    return { ok: true as const }
+  })
 }

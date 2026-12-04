@@ -1,59 +1,17 @@
 # Response signing fixtures
 
-Response signing v1 is the FFE profile of RFC 9421 HTTP Message Signatures.
+The v1 profile corpus comes from the `../../ffe-response-signing-v1-data` submodule,
+pinned to DataDog/ffe-system-test-data#95 at `97dbcf6c9a042de4ab6740ee95daffdff44d10ab`.
+Initialize it with `git submodule update --init packages/browser/test/ffe-response-signing-v1-data`
+from the repository root.
 
-`../../ffe-response-signing-data/response-signing/chain/` holds test credentials issued by a local test CA (credential JSON `version` 1)
-and the public test roots `root-a.pem` and `root-b.pem`. The private keys are test-only.
-Leaves are valid for 72 hours, so the tests inject `now` (`FIXTURE_NOW` in `chainFixtures.ts`).
+- `rfc9421Conformance.spec.ts` runs all 264 response cases and pins the manifest hash.
+  To update, move the pin, review the corpus diff, and change `MANIFEST_SHA256`.
+- `chain/featureFlagsV1Chain.spec.ts` runs all 1,135 cases of
+  `response-signing/rc-detached/feature-flags-v1/` (873 chain cases and 262 Wycheproof leaf signature
+  cases) and pins the hash and the case count of each case file.
 
-`../../ffe-response-signing-data/response-signing/chain/staging-us1-dc-intermediate.pem` is the public us1.staging DC intermediate.
-A test checks that it links to the bundled staging root under the client profile.
+After #95 merges, move the pin to its merge commit.
 
 These files are test inputs and are not included in the published SDK. Loading
 them adds no runtime network requests, certificate fetches or trust anchors.
-
-## Test signer and tests
-
-`rfc9421Fixtures.ts` is an independent test signer. It is written from
-`response-signing/v1/PROFILE.md` and RFC 9421 only, and does not call the SDK.
-It builds the request field lines, the signature base and a raw `r || s`
-signature with the chain credentials above. Its signatures are low-s.
-`flipS` gives the high-s encoding of the same signature.
-
-- `verification.spec.ts` covers what the shared cases do not: more than one
-  pinned root, the bundled root, the leaf floor, the clock floors, rotation in
-  one controller, and synthetic chains for DER encodings that no case has.
-- `verification.spec.ts` also has the ffe-v1 algorithm rules: every certificate
-  signature is `ecdsa-with-SHA256` without parameters, and every certificate key
-  is an uncompressed P-256 point. Each case changes one field of one role.
-- `certificateFuzz.spec.ts` is a seeded fuzz test of `parseCertificate` and of
-  `verifyResponse` with a malformed chain certificate. Every failure must be a
-  `ResponseVerificationError`. Set `FUZZ_SEED` and `FUZZ_RUNS` for a longer run.
-- `ffeV1Chain.spec.ts` runs the 988 chain-only ffe-v1 cases of
-  `response-signing/rc-detached/feature-flags-v1/` in the `ffe-v1-chain-data` submodule
-  (DataDog/ffe-system-test-data#95). Each case goes through `proofCertificates`,
-  `verifyChain` without the proof window, and `verifyLeafSignature`. The verdict
-  must match. The browser reports the rule 8 certificate codes as `chain`. The
-  test pins the SHA-256 of each case file.
-- `rfc9421.spec.ts` covers the rules that the corpus does not assert: the
-  browser-only rule codes, the leaf floor and high-water mark, the `n / 2`
-  boundary, `signedRequest` and the act-on headers. The corpus covers every
-  other rule code.
-- `structuredFields.spec.ts` tests the strict RFC 8941 parser and serializer.
-- `provider.spec.ts` tests the provider states, including proof expiry and the
-  `maxStaleAge` provider option in all signing modes.
-- `providerRfc9421.spec.ts` tests the request headers, the debug rule codes and
-  the edge `x-datadog-feature-flags-signing-skipped` header through the provider.
-- `rfc9421Conformance.spec.ts` runs every response case of
-  `response-signing/v1/corpus.json` of the `ffe-response-signing-data` git
-  submodule (`ffe-system-test-data`), and pins the SHA-256 of
-  `v1/manifest.json`. To refresh, move the submodule to a new commit and update
-  the manifest hash in the same change.
-  The response headers go through `Headers.append`, so repeated field lines
-  arrive joined with `, `, as in a browser. For an accepted case, the test
-  compares the base of the last WebCrypto `verify` call with `signature_base`.
-  For a rejected case, it asserts `sdk_reason`. It also asserts the rule code,
-  except for a case with `rule_code_informative` and for the chain codes
-  (rule 8), which the browser reports as `chain` or `certificate-time`. For a case with
-  `platform_dependent`, it asserts only that the verifier rejects. It skips
-  `signing_cases`, because they apply only to signers.

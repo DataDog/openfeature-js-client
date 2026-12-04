@@ -1,31 +1,23 @@
 /** @jest-environment node */
 /**
- * Response signing (the FFE profile of RFC 9421, public name v1): one test group for each verifier step and rule of PROFILE.md.
- * The responses come from the independent test signer in `rfc9421Fixtures.ts`.
+ * Response signing (the FFE profile of RFC 9421, public name v1): one test group for each verifier step and rule of
+ * PROFILE.md, without the chain rules (rule 8). The responses come from the independent test signer in
+ * `rfc9421Fixtures.ts`.
  */
 import { createHash } from 'node:crypto'
-import { setBuildFloorForTests } from '../../../src/transport/responseSigning/exchange'
-import { forgetHighWaterMarks } from '../../../src/transport/responseSigning/minimumNotBefore'
 import {
-  BUILD_FLOOR,
-  ResponseVerificationError,
+  type CheckResult,
+  checkResponse,
+  type ResponseFailureReason,
   type SigningRequest,
   type SigningResponse,
-  type VerificationFailure,
-} from '../../../src/transport/responseSigning/protocol'
-import {
-  anchorPins,
-  acceptSignature as sdkAcceptSignature,
-  signedRequest,
-  signingHint,
-  verifyResponse,
+  verifySignature,
 } from '../../../src/transport/responseSigning/rfc9421'
-import stagingRoot from '../../../src/transport/responseSigning/staging-root.json'
-import { decodeBase64, parseCertificate } from '../../../src/transport/responseSigning/verification'
-import { FIXTURE_NOW, loadCredential, ROOT_A } from './chainFixtures'
 import {
   acceptSignature,
+  createSigner,
   digestOf,
+  FIXTURE_NOW,
   flipS,
   isHighS,
   type Lines,
@@ -37,42 +29,48 @@ import {
   signResponse,
   TAG,
 } from './rfc9421Fixtures'
-import { useNodeWebCrypto } from './webcrypto'
 
-beforeAll(() => setBuildFloorForTests(0))
-afterAll(() => setBuildFloorForTests(BUILD_FLOOR))
-beforeEach(() => forgetHighWaterMarks())
-useNodeWebCrypto()
-
-const credential = loadCredential('two-intermediates')
-const roots = [ROOT_A]
+const importKey = (spki: Buffer) =>
+  globalThis.crypto.subtle.importKey('spki', new Uint8Array(spki), { name: 'ECDSA', namedCurve: 'P-256' }, false, [
+    'verify',
+  ])
+const credential = createSigner()
+let publicKey: CryptoKey
+beforeAll(async () => {
+  publicKey = await importKey(credential.publicKeySpki)
+})
 const replace = (name: string, value: string | null) => (lines: Lines) => {
   const kept = lines.filter(([key]) => key !== name)
   return value === null ? kept : [...kept, [name, value] as [string, string]]
 }
 const add = (name: string, value: string) => (lines: Lines) => [...lines, [name, value] as [string, string]]
 
-function verify(request: SigningRequest, response: SigningResponse, now = FIXTURE_NOW, floor = () => 0) {
-  return verifyResponse(request, response, roots, 'ff-cdn.datad0g.com', now, floor)
+/** checkResponse, then verifySignature with the leaf key, as the caller runs them around the chain check. */
+async function verify(
+  request: SigningRequest,
+  response: SigningResponse,
+  now = FIXTURE_NOW,
+  key = publicKey
+): Promise<CheckResult> {
+  const checked = await checkResponse(request, response, now)
+  if (!checked.ok) return checked
+  const signature = await verifySignature(checked.proof, key)
+  return signature.ok ? checked : signature
+}
+async function verified(request: SigningRequest, response: SigningResponse, now = FIXTURE_NOW) {
+  const result = await verify(request, response, now)
+  if (!result.ok) throw new Error(`expected an accept, got ${result.reason} (${result.rule})`)
+  return result.proof
 }
 function signed(options: SignOptions = {}, requestOptions: RequestOptions = {}) {
   const request = signingRequest(requestOptions)
   return { request, response: signResponse(request, credential, options) }
 }
-async function rejection(promise: Promise<unknown>): Promise<ResponseVerificationError> {
-  try {
-    await promise
-  } catch (error) {
-    if (error instanceof ResponseVerificationError) return error
-    throw error
-  }
-  throw new Error('expected a rejection')
+async function expectRule(promise: ReturnType<typeof verify>, rule: string, reason: ResponseFailureReason) {
+  const result = await promise
+  expect(result.ok ? { accepted: true } : { rule: result.rule, reason: result.reason }).toEqual({ rule, reason })
 }
-async function expectRule(promise: Promise<unknown>, rule: string, reason: VerificationFailure) {
-  const error = await rejection(promise)
-  expect({ rule: error.rule, reason: error.reason }).toEqual({ rule, reason })
-}
-async function rejectsResponse(options: SignOptions, rule: string, reason: VerificationFailure = 'invalid-proof') {
+async function rejectsResponse(options: SignOptions, rule: string, reason: ResponseFailureReason = 'invalid-proof') {
   const { request, response } = signed(options)
   await expectRule(verify(request, response), rule, reason)
 }
@@ -89,10 +87,13 @@ const withoutComponent = (identifier: string) => PROFILE_COMPONENTS.filter((valu
 describe('accepted responses', () => {
   test('a response signed over the PROFILE components verifies, with created and expires as the proof times', async () => {
     const { request, response } = signed()
-    const proof = await verify(request, response)
+    const proof = await verified(request, response)
     expect(proof).toMatchObject({ issuedAt: FIXTURE_NOW, expiresAt: FIXTURE_NOW + 300, verifiedResponseHeaders: {} })
     expect(proof.minimumNotBefore).toBeUndefined()
-    expect(proof.anchorKey).toMatch(/^[0-9a-f]{64}$/)
+    expect(Buffer.from(proof.leafDer).toString('base64')).toBe(credential.leafBase64)
+    expect(proof.intermediateDers.map((der) => Buffer.from(der).toString('base64'))).toEqual(
+      credential.intermediatesBase64
+    )
   })
   test('the base is the RFC 9421 text of the PROFILE example', () => {
     const { response } = signed()
@@ -115,7 +116,7 @@ describe('accepted responses', () => {
     ]
     const request = signingRequest({ extra })
     const components = [...[...MINIMAL].reverse(), ...extra.map(([name]) => `"${name}";req`)]
-    await expect(verify(request, signResponse(request, credential, { components }))).resolves.toBeDefined()
+    await verified(request, signResponse(request, credential, { components }))
   })
   test('@query is "?" plus the raw query, and @authority keeps a port that is not the default', async () => {
     for (const url of [
@@ -126,7 +127,7 @@ describe('accepted responses', () => {
     ]) {
       const request = signingRequest({ url })
       const response = signResponse(request, credential)
-      await expect(verify(request, response)).resolves.toBeDefined()
+      await verified(request, response)
       if (url.includes('8443')) expect(response.base).toContain('"@authority";req: preview.ff-cdn.datad0g.com:8443')
       if (url.includes(':443')) expect(response.base).toContain('"@authority";req: preview.ff-cdn.datad0g.com\n')
       if (url.includes('dd_env')) expect(response.base).toContain('"@query";req: ?dd_env=prod&a=%20b')
@@ -139,22 +140,27 @@ describe('accepted responses', () => {
       await rejectsResponse({ params }, 'parameter-unknown')
     }
   })
+  test('rule 6: a wrong alg with an unknown parameter reports parameter-alg, the first failing rule', async () => {
+    const keyid = createHash('sha256').update(Buffer.from(credential.leafBase64, 'base64')).digest('hex')
+    const params = `;created=${FIXTURE_NOW};expires=${FIXTURE_NOW + 300};nonce="${NONCE}";keyid="${keyid}";alg="ed25519";tag="${TAG}";x=1`
+    await rejectsResponse({ params }, 'parameter-alg')
+  })
   test('rule 6: ;req=?1 is the same value as ;req, and the base serializes it as ;req', async () => {
     const { request, response } = signed({
       signatureInput: (value) => value.replace('"@method";req', '"@method";req=?1'),
     })
-    await expect(verify(request, response)).resolves.toBeDefined()
+    await verified(request, response)
     expect(response.base).toContain('"@method";req: POST')
   })
   test('RFC 8941 whitespace in Signature-Input does not change the base', async () => {
     const { request, response } = signed({
       signatureInput: (value) => `other=:AAAA:,   ${value.replace('("@status" ', '( "@status" ').replace('")', '" )')}`,
     })
-    await expect(verify(request, response)).resolves.toBeDefined()
+    await verified(request, response)
   })
   test('other labels are ignored', async () => {
     const { request, response } = signed({ after: (lines) => [...lines, ['signature', 'sig2=:AAAA:']] })
-    await expect(verify(request, response)).resolves.toBeDefined()
+    await verified(request, response)
   })
   test('rule 4: a covered act-on header is verified, and a present header that is not covered is not', async () => {
     const extra: Lines = [
@@ -162,14 +168,14 @@ describe('accepted responses', () => {
       ['x-datadog-feature-flags-minimum-leaf-not-before', '1000'],
     ]
     const covered = signed({ extra })
-    const proof = await verify(covered.request, covered.response)
+    const proof = await verified(covered.request, covered.response)
     expect(proof.verifiedResponseHeaders).toEqual({
       'dd-flag-selection-ignored': 'true',
       'x-datadog-feature-flags-minimum-leaf-not-before': '1000',
     })
     expect(proof.minimumNotBefore).toBe(1000)
     const uncovered = signed({ extra, components: MINIMAL })
-    const plain = await verify(uncovered.request, uncovered.response)
+    const plain = await verified(uncovered.request, uncovered.response)
     expect(plain.verifiedResponseHeaders).toEqual({})
     expect(plain.minimumNotBefore).toBeUndefined()
   })
@@ -242,82 +248,23 @@ describe('step 1: the SDK request (unsupported-request)', () => {
     await rejectsRequest({ extra: [['dd-service', 'a\tb']] }, 'request-header-not-ascii')
     await rejectsRequest({ extra: [['dd-application-id', 'a,b']] }, 'combined-semantic-header')
   })
+  test('the first failing rule wins: a changed body and a repeated header report request-digest', async () => {
+    const request = signingRequest({
+      extra: [
+        ['dd-service', 'a'],
+        ['dd-service', 'b'],
+      ],
+    })
+    const response = signResponse(signingRequest(), credential)
+    await expectRule(
+      verify({ ...request, body: new Uint8Array(Buffer.from('{}')) }, response),
+      'request-digest',
+      'unsupported-request'
+    )
+  })
   test('an http URL or a fragment is request-shape', async () => {
     await rejectsRequest({ url: 'http://preview.ff-cdn.datad0g.com/precompute-assignments' }, 'request-shape')
     await rejectsRequest({ url: 'https://preview.ff-cdn.datad0g.com/p#x' }, 'request-shape')
-  })
-})
-
-describe('signedRequest', () => {
-  test('sends Accept-Signature and Content-Digest, with a new nonce for each request', async () => {
-    const first = await signedRequest(
-      'https://preview.ff-cdn.datad0g.com/precompute-assignments',
-      { 'Content-Type': 'application/json', 'dd-client-token': 'pub' },
-      '{"a":1}'
-    )
-    const second = await signedRequest(
-      'https://preview.ff-cdn.datad0g.com/precompute-assignments',
-      { 'dd-client-token': 'pub' },
-      '{}'
-    )
-    expect(first.headers.get('content-digest')).toBe(digestOf('{"a":1}'))
-    const nonce = /nonce="([0-9a-f]{32})"/.exec(first.headers.get('accept-signature')!)![1]
-    expect(first.headers.get('accept-signature')).toBe(acceptSignature(nonce))
-    expect(second.headers.get('accept-signature')).not.toContain(nonce)
-    expect(sdkAcceptSignature(nonce)).toBe(acceptSignature(nonce))
-    expect(first.fieldLines).toContainEqual(['content-type', 'application/json'])
-    expect(first.headers.get('accept-signature')).toContain(';tag="datadog.feature-flags.precomputed-assignments.v1";')
-  })
-  test('rejects case-distinct duplicate headers and headers that the SDK sets itself', async () => {
-    const url = 'https://preview.ff-cdn.datad0g.com/p'
-    await expect(signedRequest(url, { 'dd-client-token': 'a', 'DD-Client-Token': 'b' }, '{}')).rejects.toThrow(
-      'unsupported-request'
-    )
-    await expect(signedRequest(url, { 'dd-client-token': 'a', 'Accept-Signature': 'x' }, '{}')).rejects.toThrow(
-      'unsupported-request'
-    )
-    await expect(signedRequest(url, { 'dd-client-token': 'a', 'dd-service': 'a,b' }, '{}')).rejects.toThrow(
-      'unsupported-request'
-    )
-    await expect(
-      signedRequest(url, { 'dd-client-token': 'a', 'X-DD-Feature-Flags-Signing': 'x' }, '{}')
-    ).rejects.toThrow('unsupported-request')
-  })
-  test('sends the x-dd-feature-flags-signing hint with the pin of the staging root, outside the signature', async () => {
-    // openssl x509 -pubkey | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | base64
-    const value = 'profiles=("feature-flags-v1"), anchors=(:3ujO5rUEw4vgI4KKr00NYc9q4ZJJszrtzCNUt9HQzQc=:)'
-    await expect(signingHint([stagingRoot.certificateDerBase64])).resolves.toBe(value)
-    const request = await signedRequest(
-      'https://preview.ff-cdn.datad0g.com/precompute-assignments',
-      { 'dd-client-token': 'pub' },
-      '{}',
-      [stagingRoot.certificateDerBase64]
-    )
-    expect(request.headers.get('x-dd-feature-flags-signing')).toBe(value)
-    expect(request.headers.get('accept-signature')).not.toContain('x-dd-feature-flags-signing')
-    expect(
-      (await signedRequest('https://preview.ff-cdn.datad0g.com/p', {}, '{}')).headers.has('x-dd-feature-flags-signing')
-    ).toBe(false)
-  })
-  test('a response to an SDK request verifies end to end', async () => {
-    const request = await signedRequest(
-      'https://preview.ff-cdn.datad0g.com/precompute-assignments',
-      { 'content-type': 'application/json', 'dd-client-token': 'pub', 'dd-application-id': 'app' },
-      '{}'
-    )
-    const nonce = /nonce="([0-9a-f]{32})"/.exec(request.headers.get('accept-signature')!)![1]
-    await expect(verify(request, signResponse(request, credential, { nonce }))).resolves.toBeDefined()
-  })
-  test('a request with the hint verifies, and the proof names the pin of the anchor', async () => {
-    const request = await signedRequest(
-      'https://preview.ff-cdn.datad0g.com/precompute-assignments',
-      { 'dd-client-token': 'pub' },
-      '{}',
-      roots
-    )
-    const nonce = /nonce="([0-9a-f]{32})"/.exec(request.headers.get('accept-signature')!)![1]
-    const proof = await verify(request, signResponse(request, credential, { nonce }))
-    expect([proof.anchorPin]).toEqual(await anchorPins(roots))
   })
 })
 
@@ -335,7 +282,7 @@ describe('steps 2 and 3: status and proof syntax', () => {
     ['an RFC 9651 date', (value: string) => `${value};d=@1`, 'signature-input-syntax'],
     ['a trailing comma', (value: string) => `${value},`, 'signature-input-syntax'],
     ['only another label', (value: string) => value.replace(/^feature-flags=/, 'sig1='), 'missing-proof'],
-    ['two ffe members', (value: string) => `${value}, ${value}`, 'duplicate-proof'],
+    ['two feature-flags members', (value: string) => `${value}, ${value}`, 'duplicate-proof'],
   ])('Signature-Input with %s', (_, signatureInput, rule) =>
     rejectsResponse({ signatureInput }, rule, rule === 'missing-proof' ? 'missing-proof' : 'invalid-proof')
   )
@@ -361,7 +308,7 @@ describe('steps 2 and 3: status and proof syntax', () => {
   ])('an absent %s is missing-proof', (name) =>
     rejectsResponse({ after: replace(name, null) }, 'missing-proof', 'missing-proof')
   )
-  test('a second ffe member on another line is duplicate-proof, and joined proof header lines fail their encoding', async () => {
+  test('a second feature-flags member on another line is duplicate-proof, and joined proof header lines fail their encoding', async () => {
     await rejectsResponse({ after: add('signature', 'feature-flags=:AAAA:') }, 'duplicate-proof')
     await rejectsResponse(
       { after: add('x-datadog-feature-flags-signing-certificate', credential.leafBase64) },
@@ -471,6 +418,20 @@ describe('steps 6 and 7: proof headers and covered values (rule 5)', () => {
       { after: replace('x-datadog-feature-flags-signing-certificate', 'A'.repeat(5500)) },
       'certificate-size'
     )
+    await rejectsResponse(
+      {
+        after: replace(
+          'x-datadog-feature-flags-signing-chain',
+          `${credential.intermediatesBase64[0]},${'A'.repeat(5500)}`
+        ),
+      },
+      'certificate-size'
+    )
+    // One entry over the size limit is certificate-size, not chain-count: the count is valid.
+    await rejectsResponse(
+      { after: replace('x-datadog-feature-flags-signing-chain', 'A'.repeat(17000)) },
+      'certificate-size'
+    )
     const four = [...credential.intermediatesBase64, ...credential.intermediatesBase64].slice(0, 4).join(',')
     await rejectsResponse({ after: replace('x-datadog-feature-flags-signing-chain', four) }, 'chain-count')
     await rejectsResponse(
@@ -479,9 +440,8 @@ describe('steps 6 and 7: proof headers and covered values (rule 5)', () => {
     )
   })
   test('another leaf than keyid is parameter-keyid', async () => {
-    const other = loadCredential('one-intermediate')
     await rejectsResponse(
-      { after: replace('x-datadog-feature-flags-signing-certificate', other.leafBase64) },
+      { after: replace('x-datadog-feature-flags-signing-certificate', createSigner().leafBase64) },
       'parameter-keyid'
     )
   })
@@ -508,7 +468,7 @@ describe('steps 6 and 7: proof headers and covered values (rule 5)', () => {
   })
 })
 
-describe('steps 8 and 9: time, chain and client state (rules 8, 9 and 10)', () => {
+describe('step 8: the proof window (rule 9)', () => {
   test.each([
     ['expired', { created: FIXTURE_NOW - 300, expires: FIXTURE_NOW }],
     ['created after now + 30', { created: FIXTURE_NOW + 31, expires: FIXTURE_NOW + 300 }],
@@ -517,36 +477,12 @@ describe('steps 8 and 9: time, chain and client state (rules 8, 9 and 10)', () =
   ])('%s is response-time', (_, times) => rejectsResponse(times, 'response-time', 'expired-proof'))
   test('created 30 s in the future is accepted', async () => {
     const { request, response } = signed({ created: FIXTURE_NOW + 30, expires: FIXTURE_NOW + 300 })
-    await expect(verify(request, response)).resolves.toBeDefined()
+    await verified(request, response)
   })
-  test('a chain to another root is a chain failure', async () => {
-    const request = signingRequest()
-    const response = signResponse(request, loadCredential('unrelated-root'))
-    await expectRule(verify(request, response), 'chain', 'invalid-certificate')
-  })
-  test('a root that issued the chain but is outside its validity is expired-proof (certificate-time)', async () => {
-    const rootNotBefore = parseCertificate(decodeBase64(ROOT_A, 4096), 'anchor').notBefore
-    const now = rootNotBefore - 100
-    const request = signingRequest()
-    const response = signResponse(request, credential, { now })
-    await expectRule(verify(request, response, now), 'certificate-time', 'expired-proof')
-  })
-  test('the leaf floor applies to the leaf', async () => {
+  test('the window uses the given now', async () => {
     const { request, response } = signed()
-    await expectRule(
-      verify(request, response, FIXTURE_NOW, () => Number.MAX_SAFE_INTEGER),
-      'leaf-floor',
-      'revoked-certificate'
-    )
-  })
-  test('the high-water mark applies to created', async () => {
-    const { request, response } = signed()
-    const floors = { build: 0, highWaterMark: () => FIXTURE_NOW + 400 }
-    await expectRule(
-      verifyResponse(request, response, roots, 'ff-cdn.datad0g.com', FIXTURE_NOW, () => 0, floors),
-      'response-time',
-      'expired-proof'
-    )
+    await expectRule(verify(request, response, FIXTURE_NOW + 300), 'response-time', 'expired-proof')
+    await verified(request, response, FIXTURE_NOW + 299)
   })
 })
 
@@ -606,6 +542,11 @@ describe('steps 10 and 11: body digest and signature (rules 11 and 12)', () => {
     )
     await rejectsResponse({ signature: (raw) => Buffer.concat([raw.subarray(0, 32), halfPlusOne]) }, 'signature-high-s')
   })
+  test('another public key is signature-mismatch', async () => {
+    const { request, response } = signed()
+    const other = await importKey(createSigner().publicKeySpki)
+    await expectRule(verify(request, response, FIXTURE_NOW, other), 'signature-mismatch', 'invalid-signature')
+  })
   test('a changed signature, covered value or request is signature-mismatch', async () => {
     await rejectsResponse(
       { signature: (raw) => Buffer.concat([raw.subarray(0, 63), Buffer.from([raw[63] ^ 1])]) },
@@ -640,6 +581,128 @@ describe('steps 10 and 11: body digest and signature (rules 11 and 12)', () => {
       extra: [['dd-flag-selection-ignored', 'true']],
       after: replace('dd-flag-selection-ignored', 'false'),
     })
-    await expect(verify(request, response)).resolves.toMatchObject({ verifiedResponseHeaders: {} })
+    await expect(verified(request, response)).resolves.toMatchObject({ verifiedResponseHeaders: {} })
   })
+})
+
+describe('the two steps around the chain check', () => {
+  test('checkResponse returns the signature base and the raw signature', async () => {
+    const { request, response } = signed()
+    const checked = await checkResponse(request, response, FIXTURE_NOW)
+    if (!checked.ok) throw new Error(checked.rule)
+    expect(new TextDecoder().decode(checked.proof.signatureBase)).toBe(response.base)
+    expect(checked.proof.signature).toHaveLength(64)
+  })
+  // Steps 10 and 11 come after the chain (step 9), so checkResponse accepts these responses and verifySignature
+  // rejects them.
+  test.each([
+    [
+      'a changed body',
+      { after: (lines: Lines) => lines },
+      { body: new Uint8Array(Buffer.from('{"data":{}}')) },
+      'response-digest',
+      'invalid-signature',
+    ],
+    [
+      'a digest of another algorithm',
+      {
+        after: replace('x-datadog-feature-flags-content-digest', `sha-512=:${Buffer.alloc(64).toString('base64')}:`),
+      },
+      {},
+      'response-digest-syntax',
+      'invalid-proof',
+    ],
+    [
+      'a signature of 63 bytes',
+      { signature: (raw: Buffer) => raw.subarray(0, 63) },
+      {},
+      'signature-length',
+      'invalid-proof',
+    ],
+    ['a high-s signature', { signature: flipS }, {}, 'signature-high-s', 'invalid-proof'],
+    [
+      'a changed signature',
+      { signature: (raw: Buffer) => Buffer.concat([raw.subarray(0, 63), Buffer.from([raw[63] ^ 1])]) },
+      {},
+      'signature-mismatch',
+      'invalid-signature',
+    ],
+  ] as const)('%s passes checkResponse and fails verifySignature', async (_, options, change, rule, reason) => {
+    const { request, response } = signed(options as SignOptions)
+    const checked = await checkResponse(request, { ...response, ...change }, FIXTURE_NOW)
+    if (!checked.ok) throw new Error(checked.rule)
+    expect(await verifySignature(checked.proof, publicKey)).toEqual({ ok: false, reason, rule })
+  })
+  test('verifySignature checks the digest before the signature', async () => {
+    const { request, response } = signed({ signature: flipS })
+    const checked = await checkResponse(request, { ...response, body: new Uint8Array(1) }, FIXTURE_NOW)
+    if (!checked.ok) throw new Error(checked.rule)
+    expect(await verifySignature(checked.proof, publicKey)).toMatchObject({ ok: false, rule: 'response-digest' })
+  })
+})
+
+describe('arms without a corpus case', () => {
+  test('a body of 2 MiB verifies, and one byte more is response-too-large', async () => {
+    const big = 'x'.repeat(2 * 1024 * 1024)
+    const fits = signed({ body: big })
+    await verified(fits.request, fits.response)
+    await rejectsResponse({ body: `${big}x` }, 'response-too-large', 'response-too-large')
+  })
+  test('no WebCrypto is unavailable-crypto, not a throw', async () => {
+    const { request, response } = signed()
+    const saved = Object.getOwnPropertyDescriptor(globalThis, 'crypto')!
+    Object.defineProperty(globalThis, 'crypto', { configurable: true, value: undefined })
+    try {
+      await expectRule(verify(request, response), 'unavailable-crypto', 'unavailable-crypto')
+    } finally {
+      Object.defineProperty(globalThis, 'crypto', saved)
+    }
+  })
+  test('credentials, another method, a large body or a bad URL is request-shape', async () => {
+    await rejectsRequest({ url: 'https://u@preview.ff-cdn.datad0g.com/precompute-assignments' }, 'request-shape')
+    await rejectsRequest({ url: 'https://:p@preview.ff-cdn.datad0g.com/precompute-assignments' }, 'request-shape')
+    await rejectsRequest({ url: 'not a url' }, 'request-shape')
+    await rejectsRequest({ body: 'x'.repeat(1024 * 1024 + 1) }, 'request-shape')
+    const response = signResponse(signingRequest(), credential)
+    await expectRule(verify({ ...signingRequest(), method: 'GET' }, response), 'request-shape', 'unsupported-request')
+  })
+  test('Accept-Signature with another alg is accept-signature', () =>
+    rejectsRequest(
+      {
+        lines: signingRequest().fieldLines.map(([name, value]) => [
+          name,
+          name === 'accept-signature' ? value.replace('ecdsa-p256-sha256', 'ed25519') : value,
+        ]),
+      },
+      'accept-signature'
+    ))
+  test('a minimum leaf not-before above 2^53 is a syntax error, and 0 is a value', async () => {
+    await rejectsResponse(
+      { extra: [['x-datadog-feature-flags-minimum-leaf-not-before', '9007199254740993']] },
+      'minimum-leaf-not-before-syntax'
+    )
+    const zero = signed({ extra: [['x-datadog-feature-flags-minimum-leaf-not-before', '0']] })
+    expect((await verified(zero.request, zero.response)).minimumNotBefore).toBe(0)
+  })
+  test.each([
+    'x-datadog-feature-flags-signing-certificate',
+    'x-datadog-feature-flags-signing-chain',
+    'x-datadog-feature-flags-content-digest',
+    'signature-input',
+    'signature',
+  ])('an empty %s is missing-proof', (name) =>
+    rejectsResponse({ after: replace(name, '') }, 'missing-proof', 'missing-proof')
+  )
+  test('a key that cannot verify ECDSA throws instead of returning a rule', async () => {
+    const { request, response } = signed()
+    const checked = await checkResponse(request, response, FIXTURE_NOW)
+    if (!checked.ok) throw new Error(checked.rule)
+    const hmac = await globalThis.crypto.subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, false, [
+      'sign',
+      'verify',
+    ])
+    await expect(verifySignature(checked.proof, hmac as CryptoKey)).rejects.toThrow()
+  })
+  test('rule 5: a no-break space at the edge of a request header is request-header-not-ascii', () =>
+    rejectsRequest({ extra: [['dd-service', ' svc']] }, 'request-header-not-ascii'))
 })

@@ -1,8 +1,9 @@
 /**
- * A strict RFC 8941 Structured Field Values parser and serializer for dictionaries, as response signing v2 needs.
+ * A strict RFC 8941 Structured Field Values parser and serializer for dictionaries, as response signing v1 needs.
  * It accepts only the RFC 8941 grammar: no RFC 9651 dates or display strings, and no lenient forms.
- * It differs from RFC 8941 in one point: a parameter key that occurs twice is a syntax error, not "last value wins".
- * A dictionary keeps every member in order, also a repeated key, so that the caller can reject a duplicate label.
+ * It differs from RFC 8941 in three points: a parameter key that occurs twice is a syntax error, not "last value wins";
+ * a dictionary keeps every member in order, also a repeated key, so that the caller can reject a duplicate label; and
+ * an empty field is a syntax error.
  */
 export type BareItem =
   | { type: 'integer'; value: number }
@@ -141,6 +142,7 @@ export function parseDictionary(input: string): Dictionary {
   }
   function parameters(): Parameters {
     const result: Parameters = []
+    const seen = new Set<string>()
     while (peek() === ';') {
       position++
       discardSpaces()
@@ -150,7 +152,9 @@ export function parseDictionary(input: string): Dictionary {
         position++
         value = bareItem()
       }
-      if (result.some(([existing]) => existing === name)) fail()
+      // A Set keeps a long parameter list linear: a header of many unique keys must not block the main thread.
+      if (seen.has(name)) fail()
+      seen.add(name)
       result.push([name, value])
     }
     return result

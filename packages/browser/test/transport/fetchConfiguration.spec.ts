@@ -10,9 +10,9 @@ import {
   fetchPrecomputedConfiguration,
 } from '../../src/transport/fetchConfiguration'
 import { fetchRulesConfiguration } from '../../src/transport/fetchRulesConfiguration'
-import { createResponseSigningController } from '../../src/transport/responseSigning/controller'
-import { ResponseVerificationError } from '../../src/transport/responseSigning/verification'
+import { ResponseVerificationError } from '../../src/transport/responseSigning/controller'
 import rulesWire from '../data/rules-v1-wire.json'
+import { fakeSigningController } from './responseSigning/fakeController'
 
 jest.mock('@datadog/js-core/time', () => ({
   timeStampNow: jest.fn(() => 1234567890),
@@ -1190,39 +1190,15 @@ describe('createFlagsConfigurationFetcher', () => {
       })
 
       const nowSeconds = () => Math.floor(Date.now() / 1000)
-      const proofScope = { anchorKey: '0'.repeat(64), anchorPin: '', leafNotBefore: 0, verifiedResponseHeaders: {} }
-      const proofAt = (verifiedAt: number, expiresAt: number) => ({
-        verifiedAt,
-        effectiveVerifiedAt: verifiedAt,
-        verifiedMonotonicMs: performance.now(),
-        issuedAt: verifiedAt,
-        expiresAt,
-        ...proofScope,
-      })
-      const validProof = () => proofAt(nowSeconds(), nowSeconds() + 300)
-      const expiredProof = () => proofAt(nowSeconds() - 600, nowSeconds() - 300)
+      const validProof = () => ({ verifiedAt: nowSeconds(), expiresAt: nowSeconds() + 300 })
+      const expiredProof = () => ({ verifiedAt: nowSeconds() - 600, expiresAt: nowSeconds() - 300 })
 
-      // jsdom lacks WebCrypto, so prepare and most reads are stubbed; admit, the gate under test, runs for real.
-      const requiredSigning = () => {
-        const signing = createResponseSigningController(
-          { mode: 'required', trustedRootCertificates: ['test-root'] },
-          { site: 'datad0g.com' }
-        )!
-        jest.spyOn(signing, 'prepare').mockResolvedValue({
-          url: '',
-          method: 'POST',
-          headers: new Headers(),
-          body: new Uint8Array(),
-          fieldLines: [],
-        })
-        return signing
-      }
+      // The fake controller does no cryptography: each test gives `read` the proof, and admit gates the result.
+      const requiredSigning = () => fakeSigningController('required')
 
       it('reports once when an opted-out subject receives an acknowledged, signed configuration', async () => {
         const signing = requiredSigning()
-        // The SDK reports the verified value from the proof, not the raw header.
-        const proof = { ...validProof(), verifiedResponseHeaders: { 'dd-flag-selection-ignored': 'invalid_tag' } }
-        jest.spyOn(signing, 'read').mockResolvedValue({ json: acknowledgedResponse, proof })
+        jest.spyOn(signing, 'read').mockResolvedValue({ json: acknowledgedResponse, proof: validProof() })
         mockFetch.mockResolvedValue({ ok: true, status: 200, redirected: false, headers: ignoredHeaders() })
         const fetcher = createFlagsConfigurationFetcher(
           { ...baseConfig, ...immediateOptOut, flagSelection: { tags: ['beta'] } },

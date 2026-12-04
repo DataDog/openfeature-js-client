@@ -7,8 +7,7 @@ import {
 } from '@datadog/flagging-core'
 import type { EvaluationContext } from '@openfeature/web-sdk'
 import { configurationDebugFields, type DebugLogger, NO_DEBUG } from '../debug'
-import { signingContextKey } from '../transport/responseSigning/context'
-import { hex, sha256, utf8 } from '../transport/responseSigning/protocol'
+import { signingContextKey } from '../transport/responseSigning/controller'
 import { openDB, STORE_NAME } from './indexeddb-store'
 
 type CacheVersion = 'v2' | 'v3' | 'v4'
@@ -19,6 +18,12 @@ function buildConfigKey(clientToken: string, context: EvaluationContext): string
   const sortedContext = JSON.stringify(context, Object.keys(context).sort())
   const contextHash = getMD5Hash(sortedContext)
   return `flags-config-${tokenSuffix}-${contextHash}`
+}
+
+/** The SHA-256 of a signing context key, as hex. A missing WebCrypto rejects, and the caller skips the cache. */
+async function sha256Hex(value: string): Promise<string> {
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)))
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
 export class IndexedDBFlagsCache {
@@ -169,7 +174,7 @@ export class IndexedDBFlagsCache {
     optedOut: ExperimentationOptOutPolicy,
     version: CacheVersion
   ): Promise<string> {
-    return `${namespace}-${policyPrefix(optedOut, version)}-${hex(await sha256(utf8(signingContextKey(context))))}${this.selectionSuffix}`
+    return `${namespace}-${policyPrefix(optedOut, version)}-${await sha256Hex(signingContextKey(context))}${this.selectionSuffix}`
   }
 
   private persist(

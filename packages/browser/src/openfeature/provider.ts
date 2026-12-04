@@ -48,7 +48,7 @@ import {
 } from '../domain/configuration'
 import { createRequestDiagnostics, type FetchTrigger } from '../transport/requestDiagnostics'
 import { cloneSigningContext } from '../transport/responseSigning/context'
-import { monotonicNow, ResponseVerificationError, signingFailureMessage } from '../transport/responseSigning/protocol'
+import { ResponseVerificationError } from '../transport/responseSigning/controller'
 import { toProviderErrorEvent } from './error-event'
 import {
   bindEvaluationTelemetryResult,
@@ -87,14 +87,10 @@ function waitWithAbort<T>(signal: AbortSignal, promise: PromiseLike<T> | T): Pro
   })
 }
 
-const STALE_AGE_MESSAGE = 'The flags are older than maxStaleAge.'
-
 // We need to use a class here to properly implement the OpenFeature Provider interface
 // which requires class methods and properties. This is a valid exception to the no-classes rule.
 /* eslint-disable-next-line no-restricted-syntax */
 export class DatadogProvider extends DatadogProviderBase {
-  /** Runtime feature detection for applications adopting the response-signing draft. */
-  static readonly responseSigningVersion = 1
   readonly metadata: ProviderMetadata = {
     name: 'datadog',
   }
@@ -110,16 +106,6 @@ export class DatadogProvider extends DatadogProviderBase {
   private initializationStarted = false
   private verificationError: ResponseVerificationError | undefined
   private proofExpirySignaled = false
-  private proofExpiryPreviousState?: ProviderStatus
-  private proofExpiryTimer: ReturnType<typeof setTimeout> | undefined
-  /** Set when the flags in use are older than maxStaleAge. A new configuration clears it. */
-  private staleAgeExceeded = false
-  private staleAgeTimer: ReturnType<typeof setTimeout> | undefined
-  /** The fetch time of each configuration, and the device and monotonic clocks when the provider first saw it. */
-  private readonly staleAgeBases = new WeakMap<
-    FlagsConfiguration,
-    { fetchedAt: number; wall: number; monotonic: number }
-  >()
 
   // TODO: Migrate this manual context plumbing to a provider `before` hook once
   // @openfeature/web-sdk supports returned EvaluationContext values for web hooks.
@@ -191,9 +177,7 @@ export class DatadogProvider extends DatadogProviderBase {
     this.hooks = this.tracking.hooks
     this.exposureCache = this.tracking.exposureCache
 
-    // A required-signing request keeps its fail-closed storage rules even when the ordinary configuration is invalid.
-    const requiredSigning = options.experimentalResponseSigning?.mode === 'required'
-    if (hasIndexedDB() && !requiredSigning) {
+    if (hasIndexedDB() && this.configuration?.responseSigning?.mode !== 'required') {
       this.flagsCache = new IndexedDBFlagsCache(
         options.clientToken,
         canonicalizeFlagSelection(options.flagSelection).selection,
@@ -202,7 +186,8 @@ export class DatadogProvider extends DatadogProviderBase {
       )
     }
 
-    this.flagsConfiguration = requiredSigning ? undefined : options.initialFlagsConfiguration
+    this.flagsConfiguration =
+      this.configuration?.responseSigning?.mode === 'required' ? undefined : options.initialFlagsConfiguration
     this.configurationSource = this.flagsConfiguration ? 'initial_configuration' : 'none'
     this.status = ProviderStatus.NOT_READY
     this.debug.event('cache.configured', () => ({
@@ -211,7 +196,10 @@ export class DatadogProvider extends DatadogProviderBase {
       initialConfiguration: options.initialFlagsConfiguration,
       initialConfigurationAccepted: !!this.flagsConfiguration,
       signingMode: this.configuration?.responseSigning?.mode ?? 'off',
-      persistence: requiredSigning ? 'stored_assignments_are_not_verified_proofs' : 'context_matched',
+      persistence:
+        this.configuration?.responseSigning?.mode === 'required'
+          ? 'stored_assignments_are_not_verified_proofs'
+          : 'context_matched',
     }))
   }
 
@@ -224,12 +212,7 @@ export class DatadogProvider extends DatadogProviderBase {
     return {
       ...configurationSummaryFields(this.flagsConfiguration),
       expirationPolicy:
-        this.configuration?.responseSigning?.mode !== 'required'
-          ? 'no_sdk_ttl'
-          : this.configuration.responseSigning.expireVerifiedFlags
-            ? 'verified_proof_expiry'
-            : 'stale_after_verified_proof_expiry',
-      maxStaleAge: this.configuration?.maxStaleAge,
+        this.configuration?.responseSigning?.mode === 'required' ? 'verified_proof_expiry' : 'no_sdk_ttl',
       signingMode: this.configuration?.responseSigning?.mode ?? 'off',
       contextRevision: this.contextRevision,
       configurationRevision: this.configurationRevision,
@@ -268,10 +251,6 @@ export class DatadogProvider extends DatadogProviderBase {
   }
 
   async onClose(): Promise<void> {
-    clearTimeout(this.proofExpiryTimer)
-    this.proofExpiryTimer = undefined
-    clearTimeout(this.staleAgeTimer)
-    this.staleAgeTimer = undefined
     this.closed = true
     this.debug.event('shutdown.started', () => ({ state: this.status, contextRevision: this.contextRevision }))
     try {
@@ -395,57 +374,39 @@ export class DatadogProvider extends DatadogProviderBase {
           // single microtask (i.e., without any await/promise
           // scheduling).
 
-          // One expiry read decides the result. Strict policy rejects an expired proof. Default policy installs it as
-          // STALE, in its own expiry episode, and keeps it as the verified memory. A proof can expire after
-          // verification, for example during cache reconciliation.
-          const signing = this.configuration?.responseSigning
-          const required = signing?.mode === 'required'
-          if (this.staleAgeLeft(config) === 0) {
-            debug.event('configuration.rejected', () => ({ reason: 'max-stale-age', stage: 'installation' }))
-            this.status = ProviderStatus.ERROR
-            throw new GeneralError(STALE_AGE_MESSAGE)
-          }
-          const expiredOnInstall = required && signing.isExpired(config, evaluationContext)
           if (
-            required &&
-            ((expiredOnInstall && signing.expireVerifiedFlags) || !signing.isUsable(config, evaluationContext))
+            this.configuration?.responseSigning?.mode === 'required' &&
+            !this.configuration.responseSigning.isVerified(config, evaluationContext)
           ) {
             debug.event('configuration.rejected', () => ({
-              reason: 'expired-proof',
+              reason: 'expired_proof',
               stage: 'installation',
               action: 'retain_previous_configuration',
             }))
             debug.event('provider.state_changed', () => ({
               previousState: this.status,
               state: ProviderStatus.ERROR,
-              reason: 'expired-proof',
+              reason: 'expired_proof',
             }))
             this.status = ProviderStatus.ERROR
             const error = new ResponseVerificationError('expired-proof')
             this.verificationError = error
-            // The OpenFeature SDK emits the ERROR event for the rejected initialize or onContextChange call.
+            this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
             throw error
           }
-          const recoveredFromExpiry = (this.proofExpirySignaled && !expiredOnInstall) || this.staleAgeExceeded
-          this.staleAgeExceeded = false
-          this.proofExpirySignaled = expiredOnInstall
-          if (expiredOnInstall) {
-            this.proofExpiryPreviousState = fromCache ? ProviderStatus.STALE : ProviderStatus.READY
-            debug.event('signing.expired', () => ({ stage: 'installation', action: 'serve_verified_flags_stale' }))
-          }
+          const recoveredFromExpiry = this.proofExpirySignaled
+          this.proofExpirySignaled = false
           this.configurationRevision++
           this.configurationSource = source
           this.flagsConfiguration = config
-          this.scheduleProofExpiry()
-          this.scheduleStaleAge()
-          // Required mode installs only a usable proof for this context, so the configuration is verified.
-          if (required || signing?.isVerified(config, evaluationContext)) this.verifiedConfiguration = config
+          if (this.configuration?.responseSigning?.isVerified(config, evaluationContext))
+            this.verifiedConfiguration = config
           this.assignmentSubjectIsolationRequired = false
           // Same-subject fallback can have older attributes. Keep its original
           // context for evaluation and telemetry; do not relabel or re-cache it.
           this.evaluationContext = fromCache ? (config.precomputed?.context ?? evaluationContext) : evaluationContext
           const previousState = this.status
-          this.status = fromCache || expiredOnInstall ? ProviderStatus.STALE : ProviderStatus.READY
+          this.status = fromCache ? ProviderStatus.STALE : ProviderStatus.READY
           debug.event('configuration.installed', () => ({
             ...configurationDebugFields(config),
             source,
@@ -501,11 +462,7 @@ export class DatadogProvider extends DatadogProviderBase {
               error,
             }))
             this.status = ProviderStatus.ERROR
-            // For a signing failure, the OpenFeature SDK emits the only ERROR event, for the rejected initialize or
-            // onContextChange call. That event has no errorCode: @openfeature/core copies only the message.
-            // Evaluations still return errorCode GENERAL and the signing failure message.
-            if (!(error instanceof ResponseVerificationError))
-              this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
+            this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
             throw error
           }
         }
@@ -533,18 +490,13 @@ export class DatadogProvider extends DatadogProviderBase {
     let allowSameSubject = this.assignmentSubjectIsolationRequired
     const canUse = (config: FlagsConfiguration | undefined) =>
       this.canUseConfiguration(config, context, allowSameSubject) &&
-      (signing?.mode !== 'required' || signing.isUsable(config, context))
+      (signing?.mode !== 'required' || signing.isVerified(config, context))
     const retainedConfig = this.flagsConfiguration
-    // Required mode keeps "verified once" flags. Observe mode prefers the verified memory only while its proof is
-    // current: after that, the latest fetched configuration wins, also an unsigned one.
-    const verifiedMemoryUsable = () =>
-      signing?.mode === 'required'
-        ? signing.isUsable(this.verifiedConfiguration, context)
-        : !!signing?.isVerified(this.verifiedConfiguration, context)
 
     const memorySource = this.configurationSource === 'initial_configuration' ? 'initial_configuration' : 'memory'
     // Prefer verified memory, then current config, before persistent cache.
-    const verifiedMemoryEligible = verifiedMemoryUsable() && canUse(this.verifiedConfiguration)
+    const verifiedMemoryEligible =
+      signing?.isVerified(this.verifiedConfiguration, context) && canUse(this.verifiedConfiguration)
     const memoryEligible = !verifiedMemoryEligible && canUse(retainedConfig)
     const cachedConfigPromise = verifiedMemoryEligible
       ? Promise.resolve(this.verifiedConfiguration)
@@ -586,7 +538,7 @@ export class DatadogProvider extends DatadogProviderBase {
       // Try to recover with current/cached config
       try {
         const fallback =
-          verifiedMemoryUsable() && canUse(this.verifiedConfiguration)
+          signing?.isVerified(this.verifiedConfiguration, context) && canUse(this.verifiedConfiguration)
             ? this.verifiedConfiguration
             : canUse(retainedConfig)
               ? retainedConfig
@@ -669,146 +621,6 @@ export class DatadogProvider extends DatadogProviderBase {
     }
   }
 
-  /** Expiry is detected by a timer at expires-at and by the check on each read; both use this transition. */
-  private scheduleProofExpiry(): void {
-    clearTimeout(this.proofExpiryTimer)
-    this.proofExpiryTimer = undefined
-    const signing = this.configuration?.responseSigning
-    const expiresAt = signing?.mode === 'required' ? signing.expiresAt(this.flagsConfiguration) : undefined
-    if (expiresAt === undefined || this.closed || this.proofExpirySignaled) return
-    const config = this.flagsConfiguration
-    this.proofExpiryTimer = setTimeout(
-      () => {
-        this.proofExpiryTimer = undefined
-        if (this.flagsConfiguration !== config) return
-        // A timer can fire a little early: re-arm only before expires-at. After it, only a read checks again.
-        if (!this.signalProofExpiry() && Date.now() < expiresAt * 1000) this.scheduleProofExpiry()
-      },
-      // Clamp the delay to the signed 32-bit timer range.
-      Math.min(2 ** 31 - 1, Math.max(0, expiresAt * 1000 - Date.now()))
-    )
-  }
-
-  /**
-   * Returns whether the current verified proof has expired, and changes the state once per expiry episode.
-   * Default: the verified flags stay in use and the provider is STALE. With expireVerifiedFlags: ERROR and defaults.
-   * Both apply from READY and from STALE. The provider option maxStaleAge limits the STALE time.
-   */
-  private signalProofExpiry(): boolean {
-    const signing = this.configuration?.responseSigning
-    const expired =
-      signing?.mode === 'required' && signing.isExpired(this.flagsConfiguration, this.requestedEvaluationContext)
-    if (!expired) {
-      this.recoverFromProofExpiry()
-      return false
-    }
-    if (this.proofExpirySignaled || (this.status !== ProviderStatus.READY && this.status !== ProviderStatus.STALE))
-      return true
-    const usable = signing.isUsable(this.flagsConfiguration, this.requestedEvaluationContext)
-    this.proofExpirySignaled = true
-    const state = usable ? ProviderStatus.STALE : ProviderStatus.ERROR
-    this.debug.event('signing.expired', () => ({
-      configurationRevision: this.configurationRevision,
-      action: usable ? 'serve_verified_flags_stale' : 'runtime_default_until_verified_refresh',
-    }))
-    this.debug.event('provider.state_changed', () => ({
-      previousState: this.status,
-      state,
-      reason: 'expired-proof',
-    }))
-    const previous = this.status
-    this.proofExpiryPreviousState = previous
-    this.status = state
-    if (!usable)
-      this.events.emit(ProviderEvents.Error, {
-        ...toProviderErrorEvent(new GeneralError(signingFailureMessage('expired-proof'))),
-        metadata: { responseSigningFailureReason: 'expired-proof' },
-      })
-    else if (previous !== ProviderStatus.STALE) this.events.emit(ProviderEvents.Stale)
-    return true
-  }
-
-  /**
-   * Milliseconds until the flags of a configuration are older than maxStaleAge. Infinity when there is no limit.
-   * The age counts from the fetch time, or from the first use when the flags have no fetch time or a later one. The
-   * device clock can only shorten it: the monotonic clock also counts from the first use.
-   */
-  private staleAgeLeft(config = this.flagsConfiguration): number {
-    const limit = this.configuration?.maxStaleAge
-    if (limit === undefined || !config) return Number.POSITIVE_INFINITY
-    let base = this.staleAgeBases.get(config)
-    if (!base) {
-      const wall = Date.now()
-      base = {
-        // A fetch time after the first use (a clock step) cannot extend the limit.
-        fetchedAt: Math.min(config.precomputed?.fetchedAt ?? config.rules?.fetchedAt ?? wall, wall),
-        wall,
-        monotonic: monotonicNow(),
-      }
-      this.staleAgeBases.set(config, base)
-    }
-    const wallLeft = base.fetchedAt + limit - Date.now()
-    const monotonicLeft = base.fetchedAt + limit - base.wall - (monotonicNow() - base.monotonic)
-    return Math.max(0, Math.min(wallLeft, monotonicLeft))
-  }
-
-  /** The age limit is detected by a timer and by the check on each read; both use this transition. */
-  private scheduleStaleAge(): void {
-    clearTimeout(this.staleAgeTimer)
-    this.staleAgeTimer = undefined
-    const left = this.staleAgeLeft()
-    if (left === Number.POSITIVE_INFINITY || this.closed || this.staleAgeExceeded) return
-    const config = this.flagsConfiguration
-    this.staleAgeTimer = setTimeout(
-      () => {
-        this.staleAgeTimer = undefined
-        // A timer can fire a little early: re-arm until the limit.
-        if (this.flagsConfiguration === config && !this.signalStaleAge()) this.scheduleStaleAge()
-      },
-      Math.min(2 ** 31 - 1, left)
-    )
-  }
-
-  /** Returns whether the flags in use are older than maxStaleAge, and changes the state to ERROR once. */
-  private signalStaleAge(): boolean {
-    if (this.staleAgeLeft() > 0) return false
-    if (this.staleAgeExceeded) return true
-    this.staleAgeExceeded = true
-    if (this.status !== ProviderStatus.READY && this.status !== ProviderStatus.STALE) return true
-    this.debug.event('provider.state_changed', () => ({
-      previousState: this.status,
-      state: ProviderStatus.ERROR,
-      reason: 'max-stale-age',
-    }))
-    this.status = ProviderStatus.ERROR
-    this.events.emit(ProviderEvents.Error, toProviderErrorEvent(new GeneralError(STALE_AGE_MESSAGE)))
-    return true
-  }
-
-  /**
-   * After a backward clock step larger than the tolerance, the proof is current again when the clock returns into its
-   * window before the deadline. Restore the state from before the expiry, and schedule the timer at expires-at again.
-   * After the controller sees the deadline, the proof does not become current again.
-   */
-  private recoverFromProofExpiry(): void {
-    const signing = this.configuration?.responseSigning
-    const from = this.status
-    if (
-      !this.proofExpirySignaled ||
-      this.staleAgeExceeded ||
-      (from !== ProviderStatus.STALE && from !== ProviderStatus.ERROR) ||
-      !signing?.isVerified(this.flagsConfiguration, this.requestedEvaluationContext)
-    )
-      return
-    const state = this.proofExpiryPreviousState ?? ProviderStatus.READY
-    this.proofExpirySignaled = false
-    this.debug.event('provider.state_changed', () => ({ previousState: from, state, reason: 'proof-current' }))
-    this.status = state
-    if (state === ProviderStatus.READY) this.events.emit(ProviderEvents.Ready)
-    else if (from === ProviderStatus.ERROR) this.events.emit(ProviderEvents.Stale)
-    this.scheduleProofExpiry()
-  }
-
   protected resolve<T extends FlagValueType>(
     type: T,
     flagKey: string,
@@ -837,25 +649,34 @@ export class DatadogProvider extends DatadogProviderBase {
     const context = optOutEnabled ? this.requestedEvaluationContext : (this.evaluationContext ?? {})
     const signing = this.configuration?.responseSigning
     const unverified =
-      signing?.mode === 'required' && !signing.isUsable(this.flagsConfiguration, this.requestedEvaluationContext)
-    // Expired and not usable: expireVerifiedFlags.
-    const strictExpiry = this.signalProofExpiry() && unverified
-    const staleAge = this.signalStaleAge()
-    const verificationMessage = staleAge
-      ? STALE_AGE_MESSAGE
-      : strictExpiry
-        ? signingFailureMessage('expired-proof')
-        : unverified
-          ? this.verificationError?.message
-          : undefined
-    const failure = strictExpiry ? 'expired-proof' : this.verificationError?.reason
+      signing?.mode === 'required' && !signing.isVerified(this.flagsConfiguration, this.requestedEvaluationContext)
+    const expired = unverified && signing.isExpired(this.flagsConfiguration, this.requestedEvaluationContext)
+    const expiryMessage = 'The verified flag configuration proof has expired'
+    if (
+      expired &&
+      !this.proofExpirySignaled &&
+      (this.status === ProviderStatus.READY || this.status === ProviderStatus.STALE)
+    ) {
+      this.proofExpirySignaled = true
+      this.debug.event('signing.expired', () => ({
+        configurationRevision: this.configurationRevision,
+        action: 'runtime_default_until_verified_refresh',
+      }))
+      this.debug.event('provider.state_changed', () => ({
+        previousState: this.status,
+        state: ProviderStatus.ERROR,
+        reason: 'expired_proof',
+      }))
+      this.status = ProviderStatus.ERROR
+      this.events.emit(ProviderEvents.Error, toProviderErrorEvent(new GeneralError(expiryMessage)))
+    }
+    const verificationMessage = expired ? expiryMessage : unverified ? this.verificationError?.message : undefined
     const result: ResolutionDetails<FlagTypeToValue<T>> = verificationMessage
       ? {
           value: defaultValue,
           reason: StandardResolutionReasons.ERROR,
           errorCode: ErrorCode.GENERAL,
           errorMessage: verificationMessage,
-          ...(!staleAge && failure && { flagMetadata: { responseSigningFailureReason: failure } }),
         }
       : evaluatePrecomputedConfiguration(
           unverified ? undefined : this.flagsConfiguration,

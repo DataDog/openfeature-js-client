@@ -1,28 +1,58 @@
 /** @jest-environment node */
 /**
- * The shared response signing corpus (`response-signing/v1/corpus.json` of the ffe-response-signing-data
- * submodule). Each response case runs through verifyResponse with the browser's view of the headers: repeated field
- * lines arrive joined with ", ", as `fetch` gives them. The test skips `signing_cases`, because they apply only to
- * signers.
+ * The shared response signing corpus (`response-signing/v1/corpus.json` of ffe-system-test-data, in the
+ * `ffe-response-signing-v1-data` submodule). Each response case runs through the RFC 9421 verifier with the browser's view of
+ * the headers: repeated field lines arrive joined with ", ", as `fetch` gives them. The test skips `signing_cases`,
+ * because they apply only to signers.
+ *
+ * The RFC 9421 verifier does not check the certificate chain (PROFILE.md rule 8). A case whose expected result comes
+ * from a chain rule must pass every other check, so the verifier must accept it here.
  */
-import { createHash, webcrypto } from 'node:crypto'
+import { createHash, X509Certificate } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { TextDecoder, TextEncoder } from 'node:util'
-import { setBuildFloorForTests } from '../../../src/transport/responseSigning/exchange'
-import { BUILD_FLOOR, ResponseVerificationError } from '../../../src/transport/responseSigning/protocol'
-import { verifyResponse } from '../../../src/transport/responseSigning/rfc9421'
+import { checkResponse, verifySignature } from '../../../src/transport/responseSigning/rfc9421'
 
-const directory = join(__dirname, '../../ffe-response-signing-data/response-signing/v1')
-/** Update with the submodule commit, after a review of the corpus changes. */
+const directory = join(__dirname, '../../ffe-response-signing-v1-data/response-signing/v1')
+/**
+ * ffe-system-test-data#95 at 97dbcf6c9a042de4ab6740ee95daffdff44d10ab. Update with the submodule pin, after a review of
+ * the corpus changes.
+ */
 const MANIFEST_SHA256 = '9931ccf3228ee5731470a15118b9c6541762d43ea8596ea6723f4cb11931cfb2'
+/** The chain rules of PROFILE.md rule 8, which the caller checks after the RFC 9421 verifier. */
+const CHAIN_RULES = new Set([
+  'certificate-encoding',
+  'certificate-serial',
+  'certificate-time',
+  'chain-link',
+  'chain-name',
+  'chain-root',
+  'critical-extension',
+  'intermediate-basic-constraints',
+  'intermediate-eku',
+  'intermediate-key-usage',
+  'intermediate-path-length',
+  'intermediate-san',
+  'key-identifier',
+  'leaf-basic-constraints',
+  'leaf-eku',
+  'leaf-key-usage',
+  'leaf-lifetime',
+  'leaf-san',
+  'leaf-site-host',
+  'name-constraints',
+  'name-constraints-permitted',
+  'root-eku',
+  'root-path-length',
+  'unsupported-constraint',
+  'validity-containment',
+])
 
 interface Case {
   id: string
   group: string
   now?: number
   site: string
-  anchor_der_base64?: string
   request: { method: string; url: string; headers: Array<[string, string]>; body_base64: string }
   response: { status: number; headers: Array<[string, string]>; body_base64: string }
   expected_accept: boolean
@@ -37,33 +67,9 @@ interface Case {
 const manifestBytes = readFileSync(join(directory, 'manifest.json'))
 const manifest = JSON.parse(manifestBytes.toString('utf8'))
 const corpusBytes = readFileSync(join(directory, 'corpus.json'))
-const corpus = JSON.parse(corpusBytes.toString('utf8')) as { now: number; anchor_der_base64: string; cases: Case[] }
+const corpus = JSON.parse(corpusBytes.toString('utf8')) as { now: number; cases: Case[] }
 
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
-/** Records the data of each verify call. The last call verifies the signature base. */
-const verified: Uint8Array[] = []
-const recordingCrypto = {
-  getRandomValues: webcrypto.getRandomValues.bind(webcrypto),
-  subtle: {
-    digest: webcrypto.subtle.digest.bind(webcrypto.subtle),
-    importKey: webcrypto.subtle.importKey.bind(webcrypto.subtle),
-    verify: (algorithm: EcdsaParams, key: CryptoKey, signature: ArrayBuffer, data: ArrayBuffer) => {
-      verified.push(new Uint8Array(data))
-      return webcrypto.subtle.verify(algorithm, key, signature, data)
-    },
-  },
-}
-const previousCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto')!
-beforeAll(() => {
-  setBuildFloorForTests(0)
-  Object.defineProperty(globalThis, 'crypto', { configurable: true, value: recordingCrypto })
-  Object.assign(globalThis, { TextEncoder, TextDecoder })
-})
-afterAll(() => {
-  setBuildFloorForTests(BUILD_FLOOR)
-  Object.defineProperty(globalThis, 'crypto', previousCrypto)
-})
-
 test('the corpus matches the pinned manifest', () => {
   expect(sha(manifestBytes)).toBe(MANIFEST_SHA256)
   expect(sha(corpusBytes)).toBe(manifest.files['corpus.json'].sha256)
@@ -76,49 +82,76 @@ function headersOf(lines: Array<[string, string]>): Headers {
   return headers
 }
 
-describe.each(corpus.cases.map((value) => [value.id, value] as const))('%s', (_, vector) => {
-  test(
-    vector.expected_accept ? 'accepts' : `rejects with ${vector.sdk_reason} (${vector.rejection_reason})`,
-    async () => {
-      const request = {
-        url: vector.request.url,
-        method: vector.request.method,
-        headers: headersOf(vector.request.headers),
-        body: new Uint8Array(Buffer.from(vector.request.body_base64, 'base64')),
-        fieldLines: vector.request.headers.map(([name, value]) => [name.toLowerCase(), value] as const),
-      }
-      const response = {
-        status: vector.response.status,
-        headers: headersOf(vector.response.headers),
-        body: new Uint8Array(Buffer.from(vector.response.body_base64, 'base64')),
-      }
-      verified.length = 0
-      const result = verifyResponse(
-        request,
-        response,
-        [vector.anchor_der_base64 ?? corpus.anchor_der_base64],
-        `ff-cdn.${vector.site}`,
-        vector.now ?? corpus.now
-      )
-      if (vector.expected_accept) {
-        const proof = await result
-        expect(new TextDecoder().decode(verified[verified.length - 1])).toBe(vector.signature_base)
-        expect(proof.verifiedResponseHeaders).toEqual(vector.verified_response_headers ?? {})
-        return
-      }
-      let error: unknown
-      try {
-        await result
-      } catch (caught) {
-        error = caught
-      }
-      expect(error).toBeInstanceOf(ResponseVerificationError)
-      if (vector.platform_dependent) return
-      const { reason, rule } = error as ResponseVerificationError
-      expect(reason).toBe(vector.sdk_reason)
-      // The browser reports one generic code for the chain rules (rule 8). Repeated-field-line codes are informative.
-      if (rule !== 'chain' && rule !== 'certificate-time' && !vector.rule_code_informative)
-        expect(rule).toBe(vector.rejection_reason)
-    }
+/**
+ * The leaf public key, as the chain step would give it. The test takes it from the leaf certificate of the case with
+ * Node, because the RFC 9421 verifier has no certificate code. A leaf that Node cannot read gives an unrelated key.
+ */
+const subtle = globalThis.crypto.subtle
+const unrelatedKey = subtle
+  .generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify'])
+  .then((pair) => pair.publicKey)
+/** The DER prefix of a P-256 SubjectPublicKeyInfo with an uncompressed point: 26 bytes, then the 65-byte point. */
+const P256_SPKI_PREFIX = Buffer.from('3059301306072a8648ce3d020106082a8648ce3d030107034200', 'hex')
+function leafSpki(der: Buffer): Buffer {
+  try {
+    return new X509Certificate(der).publicKey.export({ type: 'spki', format: 'der' })
+  } catch {
+    // Node rejects some DER that the corpus uses for the chain rules, such as a non-minimal integer.
+    const start = der.indexOf(P256_SPKI_PREFIX)
+    if (start < 0) throw new Error('no P-256 key in the leaf')
+    return der.subarray(start, start + P256_SPKI_PREFIX.length + 65)
+  }
+}
+async function leafPublicKey(vector: Case): Promise<CryptoKey> {
+  const leaf = vector.response.headers.find(
+    ([name]) => name.toLowerCase() === 'x-datadog-feature-flags-signing-certificate'
   )
+  try {
+    const spki = leafSpki(Buffer.from(leaf![1], 'base64'))
+    return await subtle.importKey('spki', new Uint8Array(spki), { name: 'ECDSA', namedCurve: 'P-256' }, false, [
+      'verify',
+    ])
+  } catch {
+    return unrelatedKey
+  }
+}
+
+function title(vector: Case): string {
+  if (vector.expected_accept) return 'accepts'
+  if (CHAIN_RULES.has(vector.rejection_reason!))
+    return `passes every rule but the chain rule ${vector.rejection_reason}`
+  return `rejects with ${vector.sdk_reason} (${vector.rejection_reason})`
+}
+
+describe.each(corpus.cases.map((value) => [value.id, value] as const))('%s', (_, vector) => {
+  test(title(vector), async () => {
+    const request = {
+      url: vector.request.url,
+      method: vector.request.method,
+      body: new Uint8Array(Buffer.from(vector.request.body_base64, 'base64')),
+      fieldLines: vector.request.headers.map(([name, value]) => [name.toLowerCase(), value] as const),
+    }
+    const response = {
+      status: vector.response.status,
+      headers: headersOf(vector.response.headers),
+      body: new Uint8Array(Buffer.from(vector.response.body_base64, 'base64')),
+    }
+    // The caller's order: checkResponse, the chain check (not here), then verifySignature with the leaf key.
+    const checked = await checkResponse(request, response, vector.now ?? corpus.now)
+    const result = checked.ok ? await verifySignature(checked.proof, await leafPublicKey(vector)) : checked
+    if (vector.expected_accept || CHAIN_RULES.has(vector.rejection_reason!)) {
+      expect(result.ok ? 'accepted' : `${result.reason} (${result.rule})`).toBe('accepted')
+      if (!checked.ok) return
+      if (vector.signature_base !== undefined)
+        expect(new TextDecoder().decode(checked.proof.signatureBase)).toBe(vector.signature_base)
+      if (vector.expected_accept)
+        expect(checked.proof.verifiedResponseHeaders).toEqual(vector.verified_response_headers ?? {})
+      return
+    }
+    expect(result.ok).toBe(false)
+    if (result.ok || vector.platform_dependent) return
+    expect(result.reason).toBe(vector.sdk_reason)
+    // Repeated-field-line codes are informative: fetch joins the lines before the verifier sees them.
+    if (!vector.rule_code_informative) expect(result.rule).toBe(vector.rejection_reason)
+  })
 })

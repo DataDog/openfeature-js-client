@@ -1,0 +1,32 @@
+import { ChainError, decodeBase64, decodeCertificate, spkiPin } from './certificate'
+import { chainTrustForEndpoint } from './endpoints'
+
+/**
+ * The `x-dd-feature-flags-signing` request header: the profiles this build verifies and the `pin-sha256` of each
+ * bundled root of the endpoint, in pin order. An RFC 9651 dictionary, the same for every install of a build. It is a
+ * hint, not a covered component: the client verifies against its own pins whatever the edge does with it.
+ * INTERNAL: no package entry point exports or imports this module. tsc emits it to cjs/ and esm/, but the
+ * exports map does not expose it and the CDN bundle does not include it.
+ */
+export const SIGNING_HEADER = 'x-dd-feature-flags-signing'
+const PROFILES = ['feature-flags-v1']
+
+/**
+ * The `x-dd-feature-flags-signing` value for `endpoint`, or undefined for an endpoint without trust or without a
+ * decodable root.
+ */
+export async function signingHeaderValue(endpoint: URL): Promise<string | undefined> {
+  const trust = chainTrustForEndpoint(endpoint)
+  if (!trust) return undefined
+  const pins: string[] = []
+  for (const root of trust.roots) {
+    try {
+      pins.push(await spkiPin(decodeCertificate(decodeBase64(root, Number.MAX_SAFE_INTEGER))))
+    } catch (error) {
+      // As verifyChain: a root that does not decode is skipped. Without WebCrypto there is no pin either.
+      if (!(error instanceof ChainError)) throw error
+    }
+  }
+  if (pins.length === 0) return undefined
+  return `profiles=(${PROFILES.map((profile) => `"${profile}"`).join(' ')}), anchors=(${pins.map((pin) => `:${pin}:`).join(' ')})`
+}
