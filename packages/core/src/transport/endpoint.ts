@@ -9,7 +9,7 @@ const PRODUCTION_SITES = new Set([
 ])
 
 /** Builds a flagging CDN host after validating the Datadog site. Does not make a request. */
-export function buildEndpointHost(site: string, customerDomain = 'preview'): string {
+export function buildEndpointHost(site: string, customerDomain = 'compute'): string {
   if (site === 'ddog-gov.com') {
     throw new Error('ddog-gov.com is not supported for flagging endpoints')
   }
