@@ -1553,12 +1553,6 @@ declare function configurationFromPrecomputedString(wire: FlagsConfigurationWire
  * Serialize only the precomputed capability of a flags configuration.
  */
 declare function configurationToPrecomputedString(configuration: FlagsConfiguration$1): FlagsConfigurationWire;
-type DependencyEvaluation = {
-	flagKey: string;
-	details: Omit<ResolutionDetails<FlagValue>, "value"> & {
-		value?: FlagValue;
-	};
-};
 export type ConfigurationFetchErrorCode = "invalid_options" | "http" | "invalid_response" | "decode" | "transport" | "cancelled" | "timeout";
 /** A configuration-loading failure, not an OpenFeature evaluation error. */
 export declare class ConfigurationFetchError extends Error {
@@ -1679,35 +1673,6 @@ export type SDKDiagnostic = {
 	event_type: "provider_error";
 	error_code: "CONFIG_FETCH_FAILED";
 });
-type PreparedDependencyExposure = {
-	details: Omit<EvaluationDetails<FlagValue>, "value"> & {
-		value?: FlagValue;
-	};
-	event: ExposureEvent;
-};
-type PreparedDependencyTelemetry = {
-	dependencyEvaluations: readonly DependencyEvaluation[];
-	dependencyExposures: readonly PreparedDependencyExposure[];
-};
-/**
- * Associates a completed dependency trace with the root result's metadata and evaluation context.
- * Evaluation and exposure hooks consume their respective batches from the same root lifecycle.
- * @internal
- */
-export declare class DependencyTelemetrySidecar {
-	readonly collectDependencyEvaluations: boolean;
-	private readonly batchesByMetadata;
-	private readonly batchesByContext;
-	private readonly evaluationAliases;
-	constructor(collectDependencyEvaluations?: boolean);
-	stage(rootMetadata: object, rootContext: object, telemetry: PreparedDependencyTelemetry): void;
-	associateDependencyEvaluations(alias: object, metadata: object | undefined): void;
-	takeDependencyEvaluations(metadata: object | undefined, alias?: object, context?: object): readonly DependencyEvaluation[];
-	takeDependencyExposures(metadata: object | undefined): readonly PreparedDependencyExposure[];
-	discardDependencyExposures(metadata: object | undefined): void;
-	private deleteBatch;
-}
-type DependencyTelemetrySidecarApi = Pick<DependencyTelemetrySidecar, keyof DependencyTelemetrySidecar>;
 export interface DatadogNodeServerProviderOptions {
 	/**
 	 * Log experiment exposures
@@ -1715,11 +1680,6 @@ export interface DatadogNodeServerProviderOptions {
 	exposureChannel: Channel<ExposureEvent>;
 	/** Receives diagnostic observations without awaiting delivery. Omit to disable measurement. */
 	onDiagnostic?: (diagnostic: SDKDiagnostic) => void | Promise<void>;
-	/**
-	 * Internal sidecar consumed by the integration's root evaluation hook.
-	 * @internal
-	 */
-	dependencyTelemetrySidecar?: DependencyTelemetrySidecarApi;
 	/**
 	 * Timeout in milliseconds for provider initialization.
 	 * If the configuration is not set within this time, initialization will fail.
@@ -1739,7 +1699,6 @@ export declare class DatadogNodeServerProvider implements Provider {
 	private initialization?;
 	readonly events: ProviderEventEmitter<ServerProviderEvents>;
 	private readonly exposureCache;
-	private readonly dependencyTelemetrySidecar;
 	private configuration?;
 	private readonly experimentationOptOutMode;
 	constructor(options: DatadogNodeServerProviderOptions);

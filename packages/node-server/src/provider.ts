@@ -23,14 +23,10 @@ import { InitializationController } from './initialization-controller'
 import { NodeProviderEventEmitter } from './provider-event-emitter'
 import { type SDKDiagnostic, SDKDiagnostics } from './sdk-diagnostics'
 import {
-  DependencyTelemetrySidecar,
-  type DependencyTelemetrySidecarApi,
   ExposureLoggingHook,
+  prepareParentExposureDecisions,
   prepareExposure,
-  stageDependencyTelemetry,
 } from './tracking'
-
-export { DependencyTelemetrySidecar } from './tracking'
 
 const PROVIDER_EVENTS = {
   ConfigurationChanged: 'PROVIDER_CONFIGURATION_CHANGED' as ServerProviderEvents.ConfigurationChanged,
@@ -50,11 +46,6 @@ export interface DatadogNodeServerProviderOptions {
   exposureChannel: Channel<ExposureEvent>
   /** Receives diagnostic observations without awaiting delivery. Omit to disable measurement. */
   onDiagnostic?: (diagnostic: SDKDiagnostic) => void | Promise<void>
-  /**
-   * Internal sidecar consumed by the integration's root evaluation hook.
-   * @internal
-   */
-  dependencyTelemetrySidecar?: DependencyTelemetrySidecarApi
   /**
    * Timeout in milliseconds for provider initialization.
    * If the configuration is not set within this time, initialization will fail.
@@ -77,7 +68,6 @@ export class DatadogNodeServerProvider implements Provider {
   private initialization?: Promise<void>
   readonly events: ProviderEventEmitter<ServerProviderEvents>
   private readonly exposureCache: AssignmentCache | undefined
-  private readonly dependencyTelemetrySidecar: DependencyTelemetrySidecarApi
 
   private configuration?: UniversalFlagConfigurationV1 | undefined
   private readonly experimentationOptOutMode: ExperimentationOptOutMode
@@ -88,11 +78,10 @@ export class DatadogNodeServerProvider implements Provider {
     this.hooks = []
     this.events = new NodeProviderEventEmitter()
     this.exposureCache = new LRUInMemoryAssignmentCache(50_000)
-    this.dependencyTelemetrySidecar = options.dependencyTelemetrySidecar ?? new DependencyTelemetrySidecar(false)
     this.hooks.push(
       // Runs in the final hook stage, where the SDK has turned any later hook error
       // into an error result, so a failed evaluation is never published or recorded.
-      new ExposureLoggingHook(this.exposureCache, this.options.exposureChannel, this.dependencyTelemetrySidecar)
+      new ExposureLoggingHook(this.exposureCache, this.options.exposureChannel)
     )
   }
 
@@ -240,16 +229,9 @@ export class DatadogNodeServerProvider implements Provider {
       context,
       _logger,
       this.experimentationOptOutMode,
-      { collectDependencyEvaluations: this.dependencyTelemetrySidecar.collectDependencyEvaluations }
+      { collectDependencyEvaluations: true }
     )
-    stageDependencyTelemetry(
-      context,
-      trace.details,
-      trace.dependencyEvaluations,
-      trace.dependencyExposures,
-      this.exposureCache,
-      this.dependencyTelemetrySidecar
-    )
+    prepareParentExposureDecisions(context, trace.details, this.exposureCache)
     prepareExposure(
       context,
       { flagKey, variant: trace.details.variant, flagMetadata: trace.details.flagMetadata ?? {} },
@@ -272,16 +254,9 @@ export class DatadogNodeServerProvider implements Provider {
       context,
       _logger,
       this.experimentationOptOutMode,
-      { collectDependencyEvaluations: this.dependencyTelemetrySidecar.collectDependencyEvaluations }
+      { collectDependencyEvaluations: true }
     )
-    stageDependencyTelemetry(
-      context,
-      trace.details,
-      trace.dependencyEvaluations,
-      trace.dependencyExposures,
-      this.exposureCache,
-      this.dependencyTelemetrySidecar
-    )
+    prepareParentExposureDecisions(context, trace.details, this.exposureCache)
     prepareExposure(
       context,
       { flagKey, variant: trace.details.variant, flagMetadata: trace.details.flagMetadata ?? {} },
@@ -304,16 +279,9 @@ export class DatadogNodeServerProvider implements Provider {
       context,
       _logger,
       this.experimentationOptOutMode,
-      { collectDependencyEvaluations: this.dependencyTelemetrySidecar.collectDependencyEvaluations }
+      { collectDependencyEvaluations: true }
     )
-    stageDependencyTelemetry(
-      context,
-      trace.details,
-      trace.dependencyEvaluations,
-      trace.dependencyExposures,
-      this.exposureCache,
-      this.dependencyTelemetrySidecar
-    )
+    prepareParentExposureDecisions(context, trace.details, this.exposureCache)
     prepareExposure(
       context,
       { flagKey, variant: trace.details.variant, flagMetadata: trace.details.flagMetadata ?? {} },
@@ -342,17 +310,10 @@ export class DatadogNodeServerProvider implements Provider {
       context,
       _logger,
       this.experimentationOptOutMode,
-      { collectDependencyEvaluations: this.dependencyTelemetrySidecar.collectDependencyEvaluations }
+      { collectDependencyEvaluations: true }
     )
     const resolutionDetails = trace.details as ResolutionDetails<T>
-    stageDependencyTelemetry(
-      context,
-      resolutionDetails,
-      trace.dependencyEvaluations,
-      trace.dependencyExposures,
-      this.exposureCache,
-      this.dependencyTelemetrySidecar
-    )
+    prepareParentExposureDecisions(context, resolutionDetails, this.exposureCache)
     prepareExposure(
       context,
       { flagKey, variant: resolutionDetails.variant, flagMetadata: resolutionDetails.flagMetadata ?? {} },

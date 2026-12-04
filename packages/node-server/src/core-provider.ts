@@ -26,11 +26,9 @@ import { evaluateWithTrace } from './configuration/evaluation'
 import { type ExperimentationOptOutMode, resolveExperimentationOptOutMode } from './experimentation-opt-out'
 import { NodeProviderEventEmitter } from './provider-event-emitter'
 import {
-  DependencyTelemetrySidecar,
-  type DependencyTelemetrySidecarApi,
   ExposureLoggingHook,
+  prepareParentExposureDecisions,
   prepareExposure,
-  stageDependencyTelemetry,
   stripAssignmentToken,
 } from './tracking'
 
@@ -51,8 +49,6 @@ export interface DatadogCoreProviderOptions {
    * creates its own cache and clears it in onClose(). Does not initialize an uploader. @internal
    */
   exposureChannel?: Channel<ExposureEvent>
-  /** Consumed by the integration's root evaluation hook. @internal */
-  dependencyTelemetrySidecar?: DependencyTelemetrySidecarApi
 }
 
 /** Locally initialized provider. Fetching and event delivery are caller-owned. */
@@ -65,7 +61,6 @@ export class DatadogCoreProvider implements Provider {
   private readonly experimentationOptOutMode: ExperimentationOptOutMode
   private readonly exposureCache: AssignmentCache | undefined
   private readonly ownsExposureCache: boolean
-  private readonly dependencyTelemetrySidecar: DependencyTelemetrySidecarApi
 
   // No initialize(): a valid configuration is required before OpenFeature registration.
   constructor(options: DatadogCoreProviderOptions) {
@@ -75,13 +70,12 @@ export class DatadogCoreProvider implements Provider {
     } catch {
       throw invalidConfiguration()
     }
-    this.dependencyTelemetrySidecar = options.dependencyTelemetrySidecar ?? new DependencyTelemetrySidecar(false)
     this.exposureCache = options.exposureCache
     this.ownsExposureCache = options.exposureCache === undefined && options.exposureChannel !== undefined
     if (options.exposureChannel) {
       this.exposureCache ??= new LRUInMemoryAssignmentCache(50_000)
       this.hooks.push(
-        new ExposureLoggingHook(this.exposureCache, options.exposureChannel, this.dependencyTelemetrySidecar)
+        new ExposureLoggingHook(this.exposureCache, options.exposureChannel)
       )
     }
   }
@@ -181,17 +175,9 @@ export class DatadogCoreProvider implements Provider {
         logger,
         this.experimentationOptOutMode,
         {
-          collectDependencyEvaluations: this.dependencyTelemetrySidecar.collectDependencyEvaluations,
+          collectDependencyEvaluations: true,
           collectDependencyExposures: this.exposureCache !== undefined,
         }
-      )
-      stageDependencyTelemetry(
-        context,
-        trace.details,
-        trace.dependencyEvaluations,
-        trace.dependencyExposures,
-        this.exposureCache,
-        this.dependencyTelemetrySidecar
       )
       details = trace.details
     } else {
@@ -205,6 +191,7 @@ export class DatadogCoreProvider implements Provider {
         logger
       )
     }
+    prepareParentExposureDecisions(context, details, this.exposureCache)
     if (this.exposureCache) {
       prepareExposure(
         context,

@@ -216,11 +216,11 @@ describe('Exposures End-to-End', () => {
         rootDetails
       )
 
-      // Two parent admissions, the provisional root check, and root finalization.
-      expect(hasSpy).toHaveBeenCalledTimes(4)
-      // The root is provisionally recorded before hook finalization; the valid
-      // later parent is still recorded after the earlier parent throws.
-      expect(setSpy.mock.calls.map(([entry]) => entry.flag.key)).toEqual(['root', 'rejected'])
+      // Only the three immutable evaluation-time verdicts read the cache.
+      expect(hasSpy).toHaveBeenCalledTimes(3)
+      // Cache insertion follows successful delivery; the valid later parent is
+      // still recorded after the earlier parent throws.
+      expect(setSpy.mock.calls.map(([entry]) => entry.flag.key)).toEqual(['rejected', 'root'])
     } finally {
       await tracking.shutdown?.()
     }

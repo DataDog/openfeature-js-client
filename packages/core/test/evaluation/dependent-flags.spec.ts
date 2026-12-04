@@ -1,5 +1,5 @@
 import { create } from '@bufbuild/protobuf'
-import type { Logger } from '@openfeature/core'
+import type { FlagMetadata, Logger } from '@openfeature/core'
 import {
   AllocationSchema,
   ConditionSchema,
@@ -22,6 +22,8 @@ import {
 import { evaluateProtobufConfiguration } from '../../src/evaluation/evaluateProtobufConfiguration'
 import { OperatorType } from '../../src/evaluation/rules'
 import { timeStampNow } from '../../src/time'
+import { EXTENDED_EVALUATION_DETAILS_METADATA_KEY } from '../../src/evaluation/extended-evaluation-details'
+import { bindPrecomputedDependencyEvaluations } from '../../src/evaluation/precomputed-dependencies'
 
 const INVALID_DEPTH_DEBUG_MESSAGE = 'Invalid evaluatorParams.maxDependencyDepth; using default'
 
@@ -53,6 +55,35 @@ describe('dependent flag evaluation', () => {
       true,
       true,
     ])
+  })
+
+  it('produces the exact same serialized parent wire for rules and precomputed evaluation', () => {
+    const rules = evaluateRulesBasedConfigurationWithTrace(
+      configuration({
+        root: dependentBooleanFlag('root', [flagCondition('parent', OperatorType.ONE_OF, ['on'])]),
+        parent: booleanFlag('parent', 'on'),
+      }),
+      'boolean',
+      'root',
+      false,
+      { targetingKey: 'subject' },
+      logger
+    )
+    const precomputedMetadata: FlagMetadata = {}
+    expect(bindPrecomputedDependencyEvaluations(
+      precomputedMetadata,
+      [{ flagKey: 'parent', isPresentInAssignment: true }],
+      {
+        parent: {
+          allocationKey: 'default', variationKey: 'on', variationType: 'boolean', variationValue: true,
+          reason: 'STATIC', doLog: true,
+        },
+      }
+    )).toBeUndefined()
+
+    expect(precomputedMetadata[EXTENDED_EVALUATION_DETAILS_METADATA_KEY]).toBe(
+      rules.details.flagMetadata?.[EXTENDED_EVALUATION_DETAILS_METADATA_KEY]
+    )
   })
 
   it('ignores future fields in a JSON flag-evaluation reference', () => {

@@ -232,7 +232,7 @@ describe('exposure cache verdict', () => {
     expect(exposureCalls()).toHaveLength(0)
   })
 
-  it('deduplicates a nested evaluation for the online provider', async () => {
+  it('emits every nested evaluation stamped as a miss for the online provider', async () => {
     fetchMock.mockImplementation((url: string) =>
       Promise.resolve(
         url.toString().includes('precompute-assignments') ? precomputedResponse() : { ok: true, status: 200 }
@@ -255,8 +255,9 @@ describe('exposure cache verdict', () => {
 
     expect(client.getBooleanDetails('holdout-flag', true).value).toBe(false)
     triggerBatch()
-    expect(exposureEvents()).toHaveLength(1)
-    expect(rows.map((row) => row.shouldSend()).sort()).toEqual([false, true])
+    expect(exposureEvents()).toHaveLength(2)
+    // Both snapshots observed an evaluation-time miss and are emitted.
+    expect(rows.map((row) => row.shouldSend()).sort()).toEqual([true, true])
   })
 
   it('gives the customer hook the same RUM subject as Datadog', async () => {

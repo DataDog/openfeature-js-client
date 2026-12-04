@@ -412,7 +412,7 @@ describe('DatadogCoreProvider with a shared exposure cache', () => {
     expect(exposureEvents(fetchMock)).toHaveLength(0)
   })
 
-  it('deduplicates a reentrant successful evaluation', async () => {
+  it('emits every reentrant evaluation stamped as a miss', async () => {
     const tracking = createDatadogExposureLoggingHook(trackingConfig)
     await tracking.initialize()
     const provider = new DatadogCoreProvider({ exposureCache: tracking.exposureCache })
@@ -434,13 +434,14 @@ describe('DatadogCoreProvider with a shared exposure cache', () => {
 
     expect(client.getBooleanDetails('holdout-flag', false).value).toBe(true)
     jest.advanceTimersByTime(31000)
-    expect(exposureEvents(fetchMock)).toHaveLength(1)
-    expect(rows.map((row) => row.shouldSend())).toEqual([true, false])
+    expect(exposureEvents(fetchMock)).toHaveLength(2)
+    // Both snapshots observed an evaluation-time miss and are emitted.
+    expect(rows.map((row) => row.shouldSend())).toEqual([true, true])
     await tracking.shutdown()
   })
 
   it.each(['tracking first', 'customer first'])(
-    'deduplicates a nested evaluation from a customer callback (hooks registered: %s)',
+    'uses the evaluation-time verdict for a nested customer callback (hooks registered: %s)',
     async (order) => {
       const tracking = createDatadogExposureLoggingHook(trackingConfig)
       await tracking.initialize()
@@ -448,8 +449,12 @@ describe('DatadogCoreProvider with a shared exposure cache', () => {
       provider.setConfiguration(rulesConfiguration())
       await OpenFeature.setProviderAndWait(DOMAIN, provider, context)
       const client = OpenFeature.getClient(DOMAIN)
+      let nested = false
       const nestedCallback = new ExposureHook((e) => {
-        if (e.isExposure() && e.shouldSend()) client.getBooleanDetails('holdout-flag', false)
+        if (!nested && e.isExposure() && e.shouldSend()) {
+          nested = true
+          client.getBooleanDetails('holdout-flag', false)
+        }
       })
       if (order === 'tracking first') {
         client.addHooks(...tracking.hooks)
@@ -461,7 +466,7 @@ describe('DatadogCoreProvider with a shared exposure cache', () => {
 
       expect(client.getBooleanDetails('holdout-flag', false).value).toBe(true)
       jest.advanceTimersByTime(31000)
-      expect(exposureEvents(fetchMock)).toHaveLength(1)
+      expect(exposureEvents(fetchMock)).toHaveLength(order === 'tracking first' ? 2 : 1)
       await tracking.shutdown()
     }
   )
@@ -497,9 +502,9 @@ describe('DatadogCoreProvider with a shared exposure cache', () => {
     await tracking.shutdown()
   })
 
-  it('records through the provider finalizer without registered tracking hooks', async () => {
-    // The cache is shared with the provider but no tracking hooks are
-    // registered; the provider's own finalizer must still complete the decision.
+  it('does not record without a successful tracking observer', async () => {
+    // Evaluation captures a verdict, but cache insertion is owned by the observer
+    // that successfully emits the exposure.
     const tracking = createDatadogExposureLoggingHook(trackingConfig)
     await tracking.initialize()
     const provider = new DatadogCoreProvider({ exposureCache: tracking.exposureCache })
@@ -510,7 +515,7 @@ describe('DatadogCoreProvider with a shared exposure cache', () => {
     const first = client.getBooleanDetails('holdout-flag', false)
     expect(first.flagMetadata?.__dd_exposure_cache_hit).toBe(false)
     const second = client.getBooleanDetails('holdout-flag', false)
-    expect(second.flagMetadata?.__dd_exposure_cache_hit).toBe(true)
+    expect(second.flagMetadata?.__dd_exposure_cache_hit).toBe(false)
     await tracking.shutdown()
   })
 

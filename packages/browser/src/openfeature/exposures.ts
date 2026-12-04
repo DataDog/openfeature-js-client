@@ -107,7 +107,7 @@ export function createExposureLoggingHook(
         return
       }
       const context = getEvaluationTrackingContext(details, () => getEvaluationContext(hookContext.context))
-      const sharedRootDecision = completeExposureDecision(details)
+      completeExposureDecision(details)
       const extended = rehydrateEvaluationDetails(details)
       const { parentEvaluations, ...root } = extended
       const evaluations = [...parentEvaluations, root] as DatadogFlagEvaluationDetails[]
@@ -166,10 +166,9 @@ export function createExposureLoggingHook(
             }
             exposuresBatch.add(exposureEventWithTimestamp as unknown as Context)
           }
-          // A shared root decision already recorded the root assignment. Other
-          // entries are recorded only after batch.add() succeeds, or immediately
-          // in record-only mode where there is no batch.
-          if (evaluationDetails !== root || !sharedRootDecision) exposureCache.set(exposureCacheEntry)
+          // Record only after batch.add() succeeds, or immediately in record-only
+          // mode where there is no batch.
+          exposureCache.set(exposureCacheEntry)
         } catch (error) {
           evaluationLog.event('exposure.record_failed', () => ({ error, details: evaluationDetails }))
           addTelemetryDebug('Error adding exposure to batch', {
