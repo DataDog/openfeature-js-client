@@ -276,8 +276,9 @@ export function createResponseSigningController(
         return reportObserved('verifier-unavailable')
       }
       try {
-        const request = await loaded.signedRequest(url, headers, body)
-        logger.event('signing.prepared', () => ({ mode, noncePresent: true, protocol: 'v1' }))
+        const request = await loaded.signedRequest(url, headers, body, roots)
+        const anchors = await loaded.anchorPins(roots)
+        logger.event('signing.prepared', () => ({ mode, noncePresent: true, protocol: 'v1', anchors }))
         return request
       } catch (error) {
         return failure(error, logger, 'request_preparation')

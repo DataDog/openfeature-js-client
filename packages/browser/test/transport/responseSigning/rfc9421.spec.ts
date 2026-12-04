@@ -14,10 +14,13 @@ import {
   type VerificationFailure,
 } from '../../../src/transport/responseSigning/protocol'
 import {
+  anchorPins,
   acceptSignature as sdkAcceptSignature,
   signedRequest,
+  signingHint,
   verifyResponse,
 } from '../../../src/transport/responseSigning/rfc9421'
+import stagingRoot from '../../../src/transport/responseSigning/staging-root.json'
 import { decodeBase64, parseCertificate } from '../../../src/transport/responseSigning/verification'
 import { FIXTURE_NOW, loadCredential, ROOT_A } from './chainFixtures'
 import {
@@ -273,6 +276,25 @@ describe('signedRequest', () => {
     await expect(signedRequest(url, { 'dd-client-token': 'a', 'dd-service': 'a,b' }, '{}')).rejects.toThrow(
       'unsupported-request'
     )
+    await expect(signedRequest(url, { 'dd-client-token': 'a', 'DD-FFE-Signing': 'x' }, '{}')).rejects.toThrow(
+      'unsupported-request'
+    )
+  })
+  test('sends the dd-ffe-signing hint with the pin of the staging root, outside the signature', async () => {
+    // openssl x509 -pubkey | openssl pkey -pubin -outform DER | openssl dgst -sha256 -binary | base64
+    const value = 'profiles=("ffe-v1"), anchors=(:3ujO5rUEw4vgI4KKr00NYc9q4ZJJszrtzCNUt9HQzQc=:)'
+    await expect(signingHint([stagingRoot.certificateDerBase64])).resolves.toBe(value)
+    const request = await signedRequest(
+      'https://preview.ff-cdn.datad0g.com/precompute-assignments',
+      { 'dd-client-token': 'pub' },
+      '{}',
+      [stagingRoot.certificateDerBase64]
+    )
+    expect(request.headers.get('dd-ffe-signing')).toBe(value)
+    expect(request.headers.get('accept-signature')).not.toContain('dd-ffe-signing')
+    expect((await signedRequest('https://preview.ff-cdn.datad0g.com/p', {}, '{}')).headers.has('dd-ffe-signing')).toBe(
+      false
+    )
   })
   test('a response to an SDK request verifies end to end', async () => {
     const request = await signedRequest(
@@ -282,6 +304,17 @@ describe('signedRequest', () => {
     )
     const nonce = /nonce="([0-9a-f]{32})"/.exec(request.headers.get('accept-signature')!)![1]
     await expect(verify(request, signResponse(request, credential, { nonce }))).resolves.toBeDefined()
+  })
+  test('a request with the hint verifies, and the proof names the pin of the anchor', async () => {
+    const request = await signedRequest(
+      'https://preview.ff-cdn.datad0g.com/precompute-assignments',
+      { 'dd-client-token': 'pub' },
+      '{}',
+      roots
+    )
+    const nonce = /nonce="([0-9a-f]{32})"/.exec(request.headers.get('accept-signature')!)![1]
+    const proof = await verify(request, signResponse(request, credential, { nonce }))
+    expect([proof.anchorPin]).toEqual(await anchorPins(roots))
   })
 })
 

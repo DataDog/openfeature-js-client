@@ -483,10 +483,18 @@ export async function verifyChild(child: ParsedCertificate, parent: ParsedCertif
   )
 }
 
+/** RFC 7469 pin-sha256: standard base64 of the SHA-256 of the certificate's DER SubjectPublicKeyInfo. */
+export async function spkiPin(certificate: ParsedCertificate): Promise<string> {
+  const spki = new Uint8Array(AsnConvert.serialize(certificate.certificate.tbsCertificate.subjectPublicKeyInfo))
+  return btoa(String.fromCharCode(...(await sha256(spki))))
+}
+
 export interface VerifiedChain {
   leaf: ParsedCertificate
   /** SHA-256 hex of the DER of the trust anchor that the chain ended at. */
   anchorKey: string
+  /** The pin of that trust anchor. */
+  anchorPin: string
   /** max(floorNow, high-water mark of the anchor): the time that the checks used. */
   effectiveNow: number
 }
@@ -593,5 +601,5 @@ export async function verifyChain(
       'certificate-time'
     )
   }
-  return { leaf, anchorKey, effectiveNow }
+  return { leaf, anchorKey, anchorPin: await spkiPin(anchor!), effectiveNow }
 }

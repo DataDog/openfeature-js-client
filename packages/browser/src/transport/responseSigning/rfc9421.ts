@@ -9,6 +9,7 @@ import {
   NO_CLOCK_FLOORS,
   ResponseVerificationError,
   SIGNING_CHAIN_HEADER,
+  SIGNING_HINT_HEADER,
   type SigningRequest,
   type SigningResponse,
   sha256,
@@ -26,7 +27,14 @@ import {
   serializeInnerList,
   serializeItem,
 } from './structuredFields'
-import { importPublicKey, type ParsedCertificate, verifyChain } from './verification'
+import {
+  decodeBase64,
+  importPublicKey,
+  type ParsedCertificate,
+  parseCertificate,
+  spkiPin,
+  verifyChain,
+} from './verification'
 
 /**
  * Response signing: the FFE profile of RFC 9421 HTTP Message Signatures (ffe-system-test-data
@@ -523,6 +531,7 @@ export async function verifyResponse(
     effectiveVerifiedAt: chain.effectiveNow,
     verifiedMonotonicMs: monotonicNow(),
     anchorKey: chain.anchorKey,
+    anchorPin: chain.anchorPin,
     leafNotBefore: chain.leaf.notBefore,
     minimumNotBefore,
     // Rule 4: only covered act-on headers. A present header that is not covered is not a key.
@@ -534,6 +543,40 @@ export async function verifyResponse(
 export function acceptSignature(nonce: string): string {
   const list = REQUESTED_COMPONENTS.map(({ name, req }) => `"${name}"${req ? ';req' : ''}`).join(' ')
   return `${SIGNATURE_LABEL}=(${list});nonce="${nonce}";tag="${SIGNATURE_TAG}";alg="${SIGNATURE_ALG}"`
+}
+
+/** The profile tags that the client can verify, for the `dd-ffe-signing` hint. */
+export const SIGNING_PROFILES = ['ffe-v1'] as const
+const pins = new WeakMap<readonly string[], Promise<string[]>>()
+
+/**
+ * The pin of each pinned root, in pin order. A root that does not parse as a trust anchor cannot verify a chain, so it
+ * has no pin. The result is the same for every install of one build and configuration.
+ */
+export function anchorPins(roots: readonly string[]): Promise<string[]> {
+  let result = pins.get(roots)
+  if (!result) {
+    result = Promise.all(
+      roots.map(async (root) => {
+        try {
+          return await spkiPin(parseCertificate(decodeBase64(root, 4096), 'anchor'))
+        } catch {
+          return undefined
+        }
+      })
+    ).then((values) => values.filter((value): value is string => value !== undefined))
+    pins.set(roots, result)
+  }
+  return result
+}
+
+/**
+ * The `dd-ffe-signing` value, an RFC 9651 dictionary: `profiles` lists the profile tags that the client verifies, and
+ * `anchors` the pin-sha256 of each pinned root, in pin order. It has no device, user or app value.
+ */
+export async function signingHint(roots: readonly string[]): Promise<string> {
+  const anchors = (await anchorPins(roots)).map((pin) => `:${pin}:`).join(' ')
+  return `profiles=(${SIGNING_PROFILES.map((tag) => `"${tag}"`).join(' ')}), anchors=(${anchors})`
 }
 
 /** RFC 9530 Content-Digest of the exact request body bytes. The SDK does not compress the request body. */
@@ -548,7 +591,9 @@ export async function contentDigest(body: Uint8Array): Promise<string> {
 export async function signedRequest(
   url: string,
   headers: Record<string, string>,
-  body: string
+  body: string,
+  /** The pinned roots. With none, the request has no `dd-ffe-signing` hint. */
+  roots: readonly string[] = []
 ): Promise<SigningRequest> {
   const lines: Array<[string, string]> = []
   for (const [key, value] of Object.entries(headers)) {
@@ -556,14 +601,16 @@ export async function signedRequest(
     // Case-distinct object keys become duplicate HTTP fields, even if Headers later coalesces them.
     if (lines.some(([existing]) => existing === name))
       throw new ResponseVerificationError('unsupported-request', undefined, 'duplicate-request-header')
-    // The SDK sets these two headers itself.
-    if (name === ACCEPT_SIGNATURE_HEADER || name === CONTENT_DIGEST_HEADER)
+    // The SDK sets these headers itself.
+    if (name === ACCEPT_SIGNATURE_HEADER || name === CONTENT_DIGEST_HEADER || name === SIGNING_HINT_HEADER)
       throw new ResponseVerificationError('unsupported-request', undefined, 'accept-signature')
     lines.push([name, value])
   }
   const bytes = utf8(body)
   const nonce = hex(cryptoProvider().getRandomValues(new Uint8Array(16)))
   lines.push([ACCEPT_SIGNATURE_HEADER, acceptSignature(nonce)], [CONTENT_DIGEST_HEADER, await contentDigest(bytes)])
+  // Not a covered component: the hint is not in Accept-Signature or the signature base.
+  if (roots.length) lines.push([SIGNING_HINT_HEADER, await signingHint(roots)])
   // No transport override: the edge buffers a response that it signs, so the SDK never sends X-stream.
   const request: SigningRequest = {
     url,

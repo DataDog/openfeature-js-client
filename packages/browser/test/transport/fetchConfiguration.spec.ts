@@ -1190,7 +1190,7 @@ describe('createFlagsConfigurationFetcher', () => {
       })
 
       const nowSeconds = () => Math.floor(Date.now() / 1000)
-      const proofScope = { anchorKey: '0'.repeat(64), leafNotBefore: 0, verifiedResponseHeaders: {} }
+      const proofScope = { anchorKey: '0'.repeat(64), anchorPin: '', leafNotBefore: 0, verifiedResponseHeaders: {} }
       const proofAt = (verifiedAt: number, expiresAt: number) => ({
         verifiedAt,
         effectiveVerifiedAt: verifiedAt,

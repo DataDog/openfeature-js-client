@@ -19,6 +19,12 @@ export const MINIMUM_LEAF_NOT_BEFORE_HEADER = 'x-datadog-feature-flags-minimum-l
  */
 export const SIGNING_SKIPPED_HEADER = 'x-datadog-feature-flags-signing-skipped'
 /**
+ * Request hint for the edge: the profiles that the client verifies and the pin of each pinned root. It is not a covered
+ * component, so a changed value can only make verification fail closed. It is not CORS-safelisted: the edge must list it
+ * in Access-Control-Allow-Headers.
+ */
+export const SIGNING_HINT_HEADER = 'dd-ffe-signing'
+/**
  * Clock tolerance in seconds. A proof can be issued at most this far in the future. Verified flags stay current
  * after a backward clock step of at most this size. A larger step is handled as proof expiry.
  */
@@ -82,6 +88,8 @@ export interface VerifiedResponse {
   expiresAt: number
   /** SHA-256 hex of the DER of the trust anchor that the chain ended at. */
   anchorKey: string
+  /** The pin of that trust anchor, as in the `dd-ffe-signing` anchors list. */
+  anchorPin: string
   /** notBefore of the leaf that signed the response, unix seconds. */
   leafNotBefore: number
   /** DRAFT: the signed minimum leaf not-before value, when the response has one. */

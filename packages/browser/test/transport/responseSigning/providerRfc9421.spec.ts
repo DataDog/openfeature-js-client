@@ -169,7 +169,10 @@ test('debug logs report the rule code, and errors report only the shared reason 
   global.fetch = edge({ nonce: 'ffeeddccbbaa99887766554433221100' })
   const fetched = await global.fetch(request!.url, { headers: request!.headers, body: '{}' })
   await signing.read(fetched, request, debug)
-  expect(events).toContainEqual(['signing.prepared', { mode: 'observe', noncePresent: true, protocol: 'v1' }])
+  expect(events).toContainEqual([
+    'signing.prepared',
+    { mode: 'observe', noncePresent: true, protocol: 'v1', anchors: [expect.any(String)] },
+  ])
   expect(events).toContainEqual([
     'signing.failed',
     expect.objectContaining({ reason: 'invalid-proof', rule: 'parameter-nonce', action: 'continue_unverified' }),

@@ -2217,7 +2217,7 @@ describe('response signing debug diagnostics', () => {
     await subject.initialize(context)
     expect(evaluation(subject)).toBe(true)
     const details = events('signing.verified')[0].details
-    expect(Object.keys(details).sort()).toEqual(['expiresAt', 'mode', 'outcome', 'verifiedAt'])
+    expect(Object.keys(details).sort()).toEqual(['anchorPin', 'expiresAt', 'mode', 'outcome', 'verifiedAt'])
     expect(details).toMatchObject({ mode: 'required', outcome: 'verified' })
     for (const spy of output) expect(JSON.stringify(spy.mock.calls)).not.toContain(marker)
   })

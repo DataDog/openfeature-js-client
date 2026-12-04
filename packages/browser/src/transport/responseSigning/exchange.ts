@@ -18,7 +18,7 @@ import {
 } from './protocol'
 import { verifyResponse } from './rfc9421'
 
-export { signedRequest } from './rfc9421'
+export { anchorPins, signedRequest } from './rfc9421'
 
 /**
  * The signed request and response path. The controller loads this module and the certificate verifier as a dynamic
@@ -129,7 +129,7 @@ export async function readSignedResponse(
   logger.event('signing.verified', () => ({
     mode,
     outcome: proof ? 'verified' : 'unverified',
-    ...(proof && { verifiedAt: proof.verifiedAt, expiresAt: proof.expiresAt }),
+    ...(proof && { verifiedAt: proof.verifiedAt, expiresAt: proof.expiresAt, anchorPin: proof.anchorPin }),
   }))
   // Parse failures remain ordinary errors; never treat malformed application JSON as optional crypto failure.
   return { json: parsePrecomputedConfigurationJson(new TextDecoder().decode(bytes)), proof }
