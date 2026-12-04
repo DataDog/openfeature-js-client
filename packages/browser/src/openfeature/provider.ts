@@ -48,7 +48,7 @@ import {
 } from '../domain/configuration'
 import { createRequestDiagnostics, type FetchTrigger } from '../transport/requestDiagnostics'
 import { cloneSigningContext } from '../transport/responseSigning/context'
-import { ResponseVerificationError } from '../transport/responseSigning/verification'
+import { ResponseVerificationError } from '../transport/responseSigning/controller'
 import { toProviderErrorEvent } from './error-event'
 import {
   bindEvaluationTelemetryResult,
