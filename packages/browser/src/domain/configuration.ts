@@ -1,5 +1,5 @@
 import type { Configuration, EndpointBuilder, InitConfiguration } from '@datadog/browser-core'
-import { buildEndpointHost, validateAndBuildConfiguration } from '@datadog/browser-core'
+import { buildEndpointHost, display, validateAndBuildConfiguration } from '@datadog/browser-core'
 import type { FlagSelection, FlagsConfiguration } from '@datadog/flagging-core'
 import type { EvaluationContext } from '@openfeature/web-sdk'
 import {
@@ -149,13 +149,21 @@ export interface FlaggingInitConfiguration
   flagSelection?: FlagSelection
 
   /**
-   * Longest time in milliseconds that the provider serves flags without a fresh server response (default: no limit).
-   * The age counts from when the request for the flags was sent, also for flags from the persisted cache. After this
-   * time, evaluations return default values and the provider changes to ERROR until a new response arrives. The
-   * provider fetches only at initialization and on context changes, so change the context more often than this limit.
+   * Age in milliseconds at which served flags become stale (default: no limit). The age counts from when the request
+   * for the flags was sent, also for flags from the persisted cache. Past this age, evaluations still return the flag
+   * values, with reason STALE, and the provider changes to STALE until a new response arrives.
    * A negative value or NaN is treated as 0. Infinity, or a value that is not a number, means no limit.
    */
-  maxStaleAge?: number
+  staleAfter?: number
+
+  /**
+   * Age in milliseconds at which served flags expire (default: no limit). The age counts from when the request for the
+   * flags was sent, also for flags from the persisted cache. Past this age, evaluations return default values and the
+   * provider changes to ERROR until a new response arrives. The provider fetches only at initialization and on context
+   * changes, so change the context more often than this limit.
+   * A negative value or NaN is treated as 0. Infinity, or a value that is not a number, means no limit.
+   */
+  expireAfter?: number
 }
 
 export interface FlaggingTrackingConfiguration extends Configuration {
@@ -172,7 +180,9 @@ export interface FlaggingTrackingConfiguration extends Configuration {
 export interface FlaggingConfiguration extends FlaggingTrackingConfiguration {
   responseSigning?: ResponseSigningController
   /** Milliseconds, at least 0. undefined: no limit. */
-  maxStaleAge?: number
+  staleAfter?: number
+  /** Milliseconds, at least 0. undefined: no limit. */
+  expireAfter?: number
   fetchFlagsConfiguration: (
     context: EvaluationContext,
     options?: { signal?: AbortSignal; assignmentToken?: unknown }
@@ -272,23 +282,28 @@ export function validateAndBuildFlaggingTrackingConfiguration(
   return configuration
 }
 
+/** Fail closed on NaN and -Infinity (`Math.max(0, NaN) || 0` is 0); only Infinity or a non-number means no limit. */
+function normalizeAgeLimit(value: unknown): number | undefined {
+  return typeof value === 'number' && value !== Number.POSITIVE_INFINITY ? Math.max(0, value) || 0 : undefined
+}
+
 export function validateAndBuildFlaggingConfiguration(
   initConfiguration: FlaggingInitConfiguration,
   debug = createDebugLogger(initConfiguration.debugMode)
 ): FlaggingConfiguration | undefined {
-  const rawMaxStaleAge = initConfiguration.maxStaleAge
-  // Fail closed on NaN and -Infinity (`Math.max(0, NaN) || 0` is 0); only Infinity or a non-number means no limit.
-  const maxStaleAge =
-    typeof rawMaxStaleAge === 'number' && rawMaxStaleAge !== Number.POSITIVE_INFINITY
-      ? Math.max(0, rawMaxStaleAge) || 0
-      : undefined
+  const staleAfter = normalizeAgeLimit(initConfiguration.staleAfter)
+  const expireAfter = normalizeAgeLimit(initConfiguration.expireAfter)
   const trackingConfiguration = validateAndBuildFlaggingTrackingConfiguration(initConfiguration, debug, {
-    maxStaleAgeMs: maxStaleAge,
+    staleAfterMs: staleAfter,
+    expireAfterMs: expireAfter,
   })
   if (!trackingConfiguration) return
+  if (staleAfter !== undefined && expireAfter !== undefined && staleAfter >= expireAfter)
+    display.warn('`staleAfter` is not less than `expireAfter`, so flags expire before they become stale.')
   // Response signing has no public option yet, so the provider never builds a signing controller.
   return {
-    maxStaleAge,
+    staleAfter,
+    expireAfter,
     fetchFlagsConfiguration: createFlagsConfigurationFetcher(initConfiguration, undefined, debug),
     ...trackingConfiguration,
   }

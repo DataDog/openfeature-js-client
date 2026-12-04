@@ -87,7 +87,9 @@ function waitWithAbort<T>(signal: AbortSignal, promise: PromiseLike<T> | T): Pro
   })
 }
 
-const STALE_AGE_MESSAGE = 'The flags are older than maxStaleAge'
+const EXPIRED_MESSAGE = 'The flags are older than expireAfter'
+const STALE_AFTER_MESSAGE =
+  'Flags reached `staleAfter`. The client serves them with reason STALE until a new response arrives.'
 
 // We need to use a class here to properly implement the OpenFeature Provider interface
 // which requires class methods and properties. This is a valid exception to the no-classes rule.
@@ -108,9 +110,14 @@ export class DatadogProvider extends DatadogProviderBase {
   private initializationStarted = false
   private verificationError: ResponseVerificationError | undefined
   private proofExpirySignaled = false
-  /** Set when the flags in use are older than maxStaleAge. A new configuration clears it. */
-  private staleAgeExceeded = false
-  private staleAgeTimer: ReturnType<typeof setTimeout> | undefined
+  /** Set when the flags in use are older than expireAfter. A new configuration clears it. */
+  private expired = false
+  /** Set when the flags in use are older than staleAfter. A new configuration clears it. */
+  private staleReached = false
+  private ageTimer: ReturnType<typeof setTimeout> | undefined
+  /** Monotonic (`performance.now()`) deadlines of the flags in use. */
+  private staleDeadline = Number.POSITIVE_INFINITY
+  private expireDeadline = Number.POSITIVE_INFINITY
   /** The time each configuration counts its age from: its stored fetch time, or its first use without one. */
   private readonly receivedAt = new WeakMap<FlagsConfiguration, number>()
 
@@ -221,10 +228,11 @@ export class DatadogProvider extends DatadogProviderBase {
       expirationPolicy:
         this.configuration?.responseSigning?.mode === 'required'
           ? 'verified_proof_expiry'
-          : this.configuration?.maxStaleAge !== undefined
-            ? 'max_stale_age'
+          : this.configuration?.expireAfter !== undefined
+            ? 'expire_after'
             : 'no_sdk_ttl',
-      maxStaleAgeMs: this.configuration?.maxStaleAge,
+      staleAfterMs: this.configuration?.staleAfter,
+      expireAfterMs: this.configuration?.expireAfter,
       signingMode: this.configuration?.responseSigning?.mode ?? 'off',
       contextRevision: this.contextRevision,
       configurationRevision: this.configurationRevision,
@@ -264,10 +272,11 @@ export class DatadogProvider extends DatadogProviderBase {
 
   async onClose(): Promise<void> {
     this.closed = true
-    clearTimeout(this.staleAgeTimer)
-    this.staleAgeTimer = undefined
-    // A new initialize starts a new episode, so its fresh flags do not emit a second PROVIDER_READY.
-    this.staleAgeExceeded = false
+    clearTimeout(this.ageTimer)
+    this.ageTimer = undefined
+    // A new initialize starts new episodes, so its fresh flags do not emit a second PROVIDER_READY.
+    this.expired = false
+    this.staleReached = false
     this.debug.event('shutdown.started', () => ({ state: this.status, contextRevision: this.contextRevision }))
     try {
       this.lifecycleTelemetry?.stop()
@@ -410,19 +419,19 @@ export class DatadogProvider extends DatadogProviderBase {
             this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
             throw error
           }
-          if (!(this.staleAgeLeft(config) > 0)) {
+          if (!(this.expireLeft(config) > 0)) {
             debug.event('configuration.rejected', () => ({
-              reason: 'max_stale_age',
+              reason: 'expire_after',
               stage: 'installation',
               action: 'retain_previous_configuration',
             }))
             debug.event('provider.state_changed', () => ({
               previousState: this.status,
               state: ProviderStatus.ERROR,
-              reason: 'max_stale_age',
+              reason: 'expire_after',
             }))
-            const signaled = this.staleAgeExceeded
-            this.staleAgeExceeded = true
+            const signaled = this.expired
+            this.expired = true
             this.status = ProviderStatus.ERROR
             // The fetch failure that fell back to these flags is still a provider error.
             if (fromCache) this.lifecycleTelemetry?.providerError()
@@ -432,18 +441,23 @@ export class DatadogProvider extends DatadogProviderBase {
               this.events.emit(ProviderEvents.Error, toProviderErrorEvent(rejection))
               throw rejection
             }
-            const error = new GeneralError(STALE_AGE_MESSAGE)
-            // One stale PROVIDER_ERROR per episode: the timer or an evaluation may have signaled it already.
+            const error = new GeneralError(EXPIRED_MESSAGE)
+            // One expired PROVIDER_ERROR per episode: the timer or an evaluation may have signaled it already.
             if (!signaled) this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
             throw error
           }
-          const recoveredFromExpiry = this.proofExpirySignaled || this.staleAgeExceeded
+          const recoveredFromExpiry = this.proofExpirySignaled || this.expired
           this.proofExpirySignaled = false
-          this.staleAgeExceeded = false
+          this.expired = false
+          // A fallback to the flags in use keeps their soft episode; other flags start a new one.
+          if (config !== this.flagsConfiguration) this.staleReached = false
           this.configurationRevision++
           this.configurationSource = source
           this.flagsConfiguration = config
-          this.scheduleStaleAge()
+          // Flags that are already past staleAfter are still served, with reason STALE.
+          const stale = this.staleReached || !(this.staleLeft(config) > 0)
+          if (stale && !this.staleReached) this.markStale()
+          this.scheduleAgeLimits()
           if (this.configuration?.responseSigning?.isVerified(config, evaluationContext))
             this.verifiedConfiguration = config
           this.assignmentSubjectIsolationRequired = false
@@ -451,7 +465,7 @@ export class DatadogProvider extends DatadogProviderBase {
           // context for evaluation and telemetry; do not relabel or re-cache it.
           this.evaluationContext = fromCache ? (config.precomputed?.context ?? evaluationContext) : evaluationContext
           const previousState = this.status
-          this.status = fromCache ? ProviderStatus.STALE : ProviderStatus.READY
+          this.status = fromCache || stale ? ProviderStatus.STALE : ProviderStatus.READY
           debug.event('configuration.installed', () => ({
             ...configurationDebugFields(config),
             source,
@@ -468,7 +482,7 @@ export class DatadogProvider extends DatadogProviderBase {
           if (fromCache) this.lifecycleTelemetry?.providerError()
           this.lifecycleTelemetry?.settle(config.precomputed ? (fromCache ? 'cached_fallback' : 'ready') : 'failed')
           this.events.emit(ProviderEvents.ConfigurationChanged)
-          if (recoveredFromExpiry && !fromCache) this.events.emit(ProviderEvents.Ready)
+          if (recoveredFromExpiry && this.status === ProviderStatus.READY) this.events.emit(ProviderEvents.Ready)
 
           if (this.status === ProviderStatus.STALE) {
             // HACK: returning from onContextChange causes the OF SDK
@@ -567,8 +581,8 @@ export class DatadogProvider extends DatadogProviderBase {
       } else if (config.precomputedError) {
         this.lifecycleTelemetry?.providerError()
       }
-      // A response already past maxStaleAge can never be served, so do not persist it.
-      if (this.staleAgeLeft(config) > 0)
+      // A response already past expireAfter is not installed, so do not persist it.
+      if (this.expireLeft(config) > 0)
         this.flagsCache?.set(config, context, optedOut, signal, ...(debug.enabled ? ([debug] as const) : ([] as const)))
       return { config, fromCache: false, source: 'network' }
     } catch (err) {
@@ -670,9 +684,8 @@ export class DatadogProvider extends DatadogProviderBase {
     }
   }
 
-  /** Milliseconds until a configuration is older than maxStaleAge. Infinity when there is no limit. */
-  private staleAgeLeft(config = this.flagsConfiguration): number {
-    const limit = this.configuration?.maxStaleAge
+  /** Milliseconds until a configuration is older than `limit`. Infinity when there is no limit. */
+  private ageLeft(limit: number | undefined, config = this.flagsConfiguration): number {
     if (limit === undefined || !config) return Number.POSITIVE_INFINITY
     const now = Date.now()
     let receivedAt = this.receivedAt.get(config)
@@ -688,52 +701,95 @@ export class DatadogProvider extends DatadogProviderBase {
     return Math.max(0, receivedAt + limit - now)
   }
 
+  private staleLeft(config = this.flagsConfiguration): number {
+    return this.ageLeft(this.configuration?.staleAfter, config)
+  }
+
+  private expireLeft(config = this.flagsConfiguration): number {
+    return this.ageLeft(this.configuration?.expireAfter, config)
+  }
+
   /**
-   * The age limit is detected by a timer and by the check on each evaluation; both use signalStaleAge. At install, the
-   * timer turns the wall-clock time left into a monotonic deadline, so setting the device clock back during the session
+   * The age limits are detected by one timer and by the check on each evaluation. At install, the timer turns the
+   * wall-clock time left for each limit into a monotonic deadline, so setting the device clock back during the session
    * cannot extend it. Evaluations only read the wall clock.
    */
-  private scheduleStaleAge(deadline?: number): void {
-    clearTimeout(this.staleAgeTimer)
-    this.staleAgeTimer = undefined
-    if (deadline === undefined) {
-      const left = this.staleAgeLeft()
-      if (left === Number.POSITIVE_INFINITY) return
-      deadline = performance.now() + left
-    }
-    if (this.closed) return
+  private scheduleAgeLimits(): void {
+    const now = performance.now()
+    this.staleDeadline = now + this.staleLeft()
+    this.expireDeadline = now + this.expireLeft()
+    this.armAgeTimer()
+  }
+
+  /** Arms the timer for the next limit: staleAfter first, then expireAfter. The hard limit wins at the same time. */
+  private armAgeTimer(): void {
+    clearTimeout(this.ageTimer)
+    this.ageTimer = undefined
+    if (this.closed || this.expired) return
+    const soft = !this.staleReached && this.staleDeadline < this.expireDeadline
+    const deadline = soft ? this.staleDeadline : this.expireDeadline
+    if (deadline === Number.POSITIVE_INFINITY) return
     const config = this.flagsConfiguration
-    const monotonicDeadline = deadline
-    this.staleAgeTimer = setTimeout(
+    this.ageTimer = setTimeout(
       () => {
-        this.staleAgeTimer = undefined
+        this.ageTimer = undefined
         if (this.flagsConfiguration !== config) return
         // A timer can fire early, or before a delay longer than setTimeout allows: re-arm until the deadline.
-        if (performance.now() < monotonicDeadline) this.scheduleStaleAge(monotonicDeadline)
-        else this.signalStaleAge(true)
+        if (performance.now() < deadline) this.armAgeTimer()
+        else if (soft) {
+          this.signalStale(true)
+          this.armAgeTimer()
+        } else this.signalExpired(true)
       },
       Math.min(2 ** 31 - 1, Math.max(0, deadline - performance.now()))
     )
   }
 
+  /** Starts the soft episode for the flags in use: one info log. The caller sets the status. */
+  private markStale(): void {
+    this.staleReached = true
+    display.info(STALE_AFTER_MESSAGE)
+  }
+
   /**
-   * Returns whether the flags in use are older than maxStaleAge, and changes the state to ERROR once. The timer passes
+   * Returns whether the flags in use are older than staleAfter. From READY, changes the state to STALE once. Other
+   * states do not change: NOT_READY and RECONCILING wait for the context update, and ERROR wins over STALE.
+   */
+  private signalStale(reached = false): boolean {
+    if (this.staleReached) return true
+    if (!reached && this.staleLeft() > 0) return false
+    this.markStale()
+    if (this.status !== ProviderStatus.READY) return true
+    this.debug.event('provider.state_changed', () => ({
+      previousState: this.status,
+      state: ProviderStatus.STALE,
+      reason: 'stale_after',
+    }))
+    this.status = ProviderStatus.STALE
+    this.events.emit(ProviderEvents.Stale)
+    return true
+  }
+
+  /**
+   * Returns whether the flags in use are older than expireAfter, and changes the state to ERROR once. The timer passes
    * `expired` when its monotonic deadline has passed, whatever the wall clock says.
    */
-  private signalStaleAge(expired = false): boolean {
+  private signalExpired(expired = false): boolean {
     // A rejected configuration keeps the episode: do not serve the previous flags.
-    if (this.staleAgeExceeded) return true
-    if (!expired && this.staleAgeLeft() > 0) return false
-    this.staleAgeExceeded = true
+    if (this.expired) return true
+    if (!expired && this.expireLeft() > 0) return false
+    this.expired = true
+    clearTimeout(this.ageTimer)
+    this.ageTimer = undefined
     // A refresh in flight (RECONCILING) does not stop the transition: a stalled response is the freeze attack.
     if (this.status === ProviderStatus.NOT_READY || this.status === ProviderStatus.ERROR) return true
     this.debug.event('provider.state_changed', () => ({
       previousState: this.status,
       state: ProviderStatus.ERROR,
-      reason: 'max_stale_age',
+      reason: 'expire_after',
     }))
     this.status = ProviderStatus.ERROR
-    this.events.emit(ProviderEvents.Error, toProviderErrorEvent(new GeneralError(STALE_AGE_MESSAGE)))
+    this.events.emit(ProviderEvents.Error, toProviderErrorEvent(new GeneralError(EXPIRED_MESSAGE)))
     return true
   }
 
@@ -761,13 +817,13 @@ export class DatadogProvider extends DatadogProviderBase {
         this.requestedEvaluationContext
       )
     }
-    if (this.signalStaleAge())
+    if (this.signalExpired())
       return bindEvaluationTelemetryResult(
         {
           value: defaultValue,
           reason: StandardResolutionReasons.ERROR,
           errorCode: ErrorCode.GENERAL,
-          errorMessage: STALE_AGE_MESSAGE,
+          errorMessage: EXPIRED_MESSAGE,
         },
         this.telemetryPolicy,
         this.requestedEvaluationContext
@@ -820,13 +876,19 @@ export class DatadogProvider extends DatadogProviderBase {
       optOutEnabled &&
       result.errorCode === ErrorCode.INVALID_CONTEXT &&
       experimentationOptOutPolicy(context, this.experimentationOptOutMode) !== undefined
-    const boundResult = awaitingAssignments
+    const awaitingResult = awaitingAssignments
       ? {
           ...result,
           errorCode: ErrorCode.PROVIDER_NOT_READY,
           errorMessage: 'Assignments for the current evaluation context are not available',
         }
       : result
+    // Past staleAfter, a served value keeps its value and variant, and reason STALE replaces the server reason.
+    const stale = this.configuration?.staleAfter !== undefined && this.signalStale()
+    const boundResult =
+      stale && !awaitingResult.errorCode && awaitingResult.reason !== StandardResolutionReasons.ERROR
+        ? { ...awaitingResult, reason: StandardResolutionReasons.STALE }
+        : awaitingResult
     // Prepare the exposure decision before the SDK freezes the metadata for
     // hooks: the one verdict shared by the Datadog path and the customer hook.
     stampExposureCacheVerdict({ ...boundResult, flagKey }, this.effectiveTrackingContext(), this.exposureCache)

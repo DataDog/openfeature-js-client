@@ -120,46 +120,79 @@ backoff is added; responses that request a longer delay are not retried. It does
 network, CORS, and CSP failures as `TypeError`, so the wrapper cannot separate those causes. For timeout only, pass
 `withTimeout(globalThis.fetch, 5_000)` directly as `flagConfigurationFetch`.
 
-### Maximum flag age
+### Flag age limits
 
-`maxStaleAge` is the longest time, in milliseconds, that the provider serves flags without a fresh response from the
-server. By default there is no limit.
+Two optional limits control how long the provider uses flags without a fresh response from the server. Both are in
+milliseconds, and both are off by default.
 
-- It limits how long a network that blocks, drops or stalls flag responses can keep old flags in use.
-- The value is in milliseconds: `60` means 60 ms, not 60 seconds. A negative value or `NaN` is treated as 0, so the
-  provider serves no flags. `Infinity`, or a value that is not a number, such as a string, means no limit.
-- The age counts from when the request for the flags was sent, the stored fetch time. This also applies to flags from
-  the persisted cache or `initialFlagsConfiguration`, so after a reload the provider waits only for the rest of the
-  limit. Flags without a stored fetch time count from when the provider first uses them.
-- After the provider installs flags, its timer uses a monotonic clock. A device clock that is set back during the
-  session can still extend the limit when the provider reinstalls flags from memory, or when an evaluation runs
-  before a late timer. The age of flags at installation, for example flags from the persisted cache
-  after a reload, comes from the device clock: a device clock that is set back before then can extend it. In some browsers the
-  monotonic clock does not advance while the device sleeps. If the device clock was also set back during the session,
-  the limit can then pass late, by up to the time the device slept.
-- When the flags are older than the limit, the provider changes to `ERROR`, emits `PROVIDER_ERROR`, and returns
-  default values with reason `ERROR` and error code `GENERAL`. This also happens while a refresh is still in flight. A
-  new successful response that is younger than the limit restores `READY`.
-- After the provider has signaled the limit, a context change moves it to `RECONCILING`. If its request stalls, it
-  stays `RECONCILING`. Evaluations still return default values.
-- While the tab or device sleeps, timers can run late, so event handlers can receive `PROVIDER_ERROR` late. Evaluations
-  still return default values on time, because each evaluation checks the limit, unless the device clock was set back
-  during the session. Reaching the limit can produce more
-  than one `PROVIDER_ERROR` event, for example when a context change then fails.
-- Once the limit passes, a failed refresh for the same context reports the `maxStaleAge` error, except an assignment
-  authorization rejection, which is reported as itself. A failure for another context reports its own error.
-- The provider does not install flags that are already at or past the limit when they arrive: cached flags, or a
-  network response whose stored fetch time is at least `maxStaleAge` old. It also does not install cached flags that
-  have a stored fetch time that is not a finite number. When such flags are the configuration to install, the
-  initialize or context change call rejects, and the provider returns default values until it receives new flags.
-- The provider does not write a network response that is already at or past the limit to the persisted cache.
-- The provider fetches flags only at initialization and when the evaluation context changes. It does not refresh on
-  its own. Call `OpenFeature.setContext(...)` more often than `maxStaleAge`, or every flag returns its default value
-  once the limit passes.
+| Limit         | Past the limit                       | Status  | Reason  | Error code |
+| ------------- | ------------------------------------ | ------- | ------- | ---------- |
+| `staleAfter`  | The provider still serves the flags. | `STALE` | `STALE` | none       |
+| `expireAfter` | The provider serves default values.  | `ERROR` | `ERROR` | `GENERAL`  |
 
 ```javascript
-new DatadogProvider({ ...options, maxStaleAge: 60 * 60 * 1000 }) // 1 hour
+new DatadogProvider({
+  ...options,
+  staleAfter: 60 * 60 * 1000, // 1 hour: serve with reason STALE
+  expireAfter: 24 * 60 * 60 * 1000, // 24 hours: serve defaults
+})
 ```
+
+- `expireAfter` limits how long a network that blocks, drops or stalls flag responses can keep old flags in use.
+  `staleAfter` only tells the application that the flags are old.
+- The values are in milliseconds: `60` means 60 ms, not 60 seconds. A negative value or `NaN` is treated as 0.
+  `staleAfter: 0` marks every served value `STALE`. `expireAfter: 0` serves no flags. `Infinity`, or a value that is not
+  a number, such as a string, means no limit.
+- If `staleAfter` is not less than `expireAfter`, the provider logs a warning. The flags then expire without a stale
+  period: at the same age, `expireAfter` wins.
+- Both ages count from when the request for the flags was sent, the stored fetch time. This also applies to flags from
+  the persisted cache or `initialFlagsConfiguration`, so after a reload the provider waits only for the rest of each
+  limit. Flags without a stored fetch time count from when the provider first uses them.
+
+Past `staleAfter`:
+
+- Evaluations return the flag value and variant with reason `STALE` and no error code. `STALE` replaces the server
+  reason. Exposures, evaluation telemetry and RUM record these evaluations.
+- From `READY`, the provider changes to `STALE` and emits `PROVIDER_STALE` one time. It logs one info message.
+- During a context change, the status stays `RECONCILING`, and the provider emits no `PROVIDER_STALE`. Evaluations can
+  still return `STALE`. When the change ends, the status comes from the result: `READY` for a response younger than
+  `staleAfter`, and `STALE` for an older response or for a fallback after a failed fetch.
+- A response that arrives already past `staleAfter`, but younger than `expireAfter`, is installed and cached. The
+  initialize or context change call succeeds, and the provider changes to `STALE`.
+- After a failed refresh, the provider is already `STALE` while it serves the previous flags. Those flags keep their
+  reason until they reach `staleAfter`, and then return `STALE`. The provider emits no new event.
+- Only a new response younger than `staleAfter` restores `READY`.
+
+Past `expireAfter`:
+
+- The provider changes to `ERROR`, emits `PROVIDER_ERROR`, and returns default values with reason `ERROR` and error code
+  `GENERAL`. This also happens while a refresh is still in flight. A new successful response restores `READY`, or
+  `STALE` if it is already past `staleAfter`.
+- After the provider has signaled the limit, a context change moves it to `RECONCILING`. If its request stalls, it stays
+  `RECONCILING`. Evaluations still return default values.
+- Once the limit passes, a failed refresh for the same context reports the `expireAfter` error, except an assignment
+  authorization rejection, which is reported as itself. A failure for another context reports its own error.
+- The provider does not install flags that are already at or past the limit when they arrive: cached flags, or a network
+  response whose stored fetch time is at least `expireAfter` old. It also does not install cached flags that have a
+  stored fetch time that is not a finite number. When such flags are the configuration to install, the initialize or
+  context change call rejects, and the provider returns default values until it receives new flags. The provider does
+  not write such a response to the persisted cache.
+- The provider fetches flags only at initialization and when the evaluation context changes. It does not refresh on its
+  own. Call `OpenFeature.setContext(...)` more often than `expireAfter`, or every flag returns its default value once the
+  limit passes.
+
+Timers and clocks, for both limits:
+
+- After the provider installs flags, its timer uses a monotonic clock. A device clock that is set back during the
+  session can still extend a limit when the provider reinstalls flags from memory, or when an evaluation runs before a
+  late timer. The age of flags at installation, for example flags from the persisted cache after a reload, comes from
+  the device clock: a device clock that is set back before then can extend it. In some browsers the monotonic clock does
+  not advance while the device sleeps. If the device clock was also set back during the session, a limit can then pass
+  late, by up to the time the device slept.
+- While the tab or device sleeps, timers can run late, so event handlers can receive `PROVIDER_STALE` or
+  `PROVIDER_ERROR` late. Evaluations still return `STALE` or default values on time, unless the device clock was set
+  back during the session. Reaching `expireAfter` can produce more than one `PROVIDER_ERROR` event, for example when a
+  context change then fails.
 
 ### Flag selection
 

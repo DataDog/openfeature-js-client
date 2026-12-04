@@ -566,24 +566,24 @@ describe('evaluation telemetry opt-out', () => {
   })
 
   it.each([
-    { optedOut: true, maxStaleAge: 1000 },
-    { optedOut: false, maxStaleAge: 1000 },
-    { optedOut: true, maxStaleAge: 0 },
-    { optedOut: false, maxStaleAge: 0 },
-  ])('keeps the subject decision when maxStaleAge retires flags with %p', async ({ optedOut, maxStaleAge }) => {
+    { optedOut: true, expireAfter: 1000 },
+    { optedOut: false, expireAfter: 1000 },
+    { optedOut: true, expireAfter: 0 },
+    { optedOut: false, expireAfter: 0 },
+  ])('keeps the subject decision when expireAfter retires flags with %p', async ({ optedOut, expireAfter }) => {
     const provider = new DatadogProvider({
       ...options,
       enableEvaluationTelemetryOptOutParameter: true,
-      maxStaleAge,
+      expireAfter,
       flagConfigurationFetch: jest
         .fn()
         .mockResolvedValue({ ok: true, text: async () => JSON.stringify(await precomputedResponse) }),
     })
     const ready = OpenFeature.setProviderAndWait(domain, provider, { targetingKey: 'user', [attribute]: optedOut })
     // A limit of 0 rejects the flags at installation; otherwise the timer retires them.
-    if (maxStaleAge === 0) await expect(ready).rejects.toThrow('The flags are older than maxStaleAge')
+    if (expireAfter === 0) await expect(ready).rejects.toThrow('The flags are older than expireAfter')
     else await ready
-    jest.advanceTimersByTime(maxStaleAge)
+    jest.advanceTimersByTime(expireAfter)
 
     expect(provider.status).toBe(ProviderStatus.ERROR)
     expect(OpenFeature.getClient(domain).getBooleanDetails('boolean-flag', false)).toMatchObject({
