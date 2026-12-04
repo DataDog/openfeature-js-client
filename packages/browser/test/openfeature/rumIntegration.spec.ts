@@ -1,6 +1,10 @@
 import { getGlobalObject } from '@datadog/browser-core'
 import type { PrecomputedFlag } from '@datadog/flagging-core'
 import { ErrorCode, type EvaluationDetails, type FlagValue, type HookContext } from '@openfeature/web-sdk'
+import {
+  encodeExtendedEvaluationDetails,
+  EXTENDED_EVALUATION_DETAILS_METADATA_KEY,
+} from '../../../core/src/evaluation/extended-evaluation-details'
 import { bindPrecomputedDependencyEvaluations } from '../../../core/src/evaluation/precomputed-dependencies'
 import type { DDRum } from '../../src/openfeature/rumIntegration'
 import { createRumTrackingHook, enrichEvaluationContextWithRumUser } from '../../src/openfeature/rumIntegration'
@@ -108,6 +112,37 @@ describe('createRumTrackingHook', () => {
         : []
     )
   })
+
+  it.each([{ errorCode: ErrorCode.GENERAL }, { reason: 'ERROR' }])(
+    'does not record a failed parent as a successful RUM annotation: %j',
+    (failure) => {
+      const addFeatureFlagEvaluation = jest.fn()
+      getGlobalObject<{ DD_RUM?: DDRum }>().DD_RUM = { addFeatureFlagEvaluation }
+      const details = makeDetails('root', 'root-on', true)
+      details.flagMetadata = {
+        [EXTENDED_EVALUATION_DETAILS_METADATA_KEY]: encodeExtendedEvaluationDetails({
+          version: 1,
+          parentEvaluations: [
+            {
+              flagKey: 'failed-parent',
+              value: true,
+              valueType: 'boolean',
+              variant: 'parent-on',
+              reason: 'TARGETING_MATCH',
+              doLog: false,
+              isPresentInAssignment: true,
+              ...failure,
+            },
+          ],
+        })!,
+      }
+
+      createRumTrackingHook().finally!(mockHookContext, details)
+
+      expect(addFeatureFlagEvaluation).toHaveBeenCalledTimes(1)
+      expect(addFeatureFlagEvaluation).toHaveBeenCalledWith('root', 'root-on')
+    }
+  )
 
   it('continues dependencies and the root when one RUM recording throws', () => {
     const addFeatureFlagEvaluation = jest.fn().mockImplementationOnce(() => {

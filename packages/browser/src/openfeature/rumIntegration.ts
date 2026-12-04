@@ -88,6 +88,8 @@ export function createRumTrackingHook(policy?: EvaluationTelemetryPolicy, debug:
         for (const dependency of extended.parentEvaluations) {
           if (
             dependency.telemetryPolicy.evaluations !== 'NONE' &&
+            dependency.errorCode === undefined &&
+            dependency.reason !== 'ERROR' &&
             dependency.isPresentInAssignment &&
             dependency.variant != null
           ) {

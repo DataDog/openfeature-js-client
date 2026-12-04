@@ -194,6 +194,7 @@ function toEvaluationDetails(
       __dd_do_log: flag.doLog,
       allocationKey: flag.allocationKey,
       doLog: flag.doLog,
+      variationType: flag.variationType,
       ...(typeof flag.serialId === 'number' ? { __dd_split_serial_id: flag.serialId } : {}),
       ...featureEntries,
       ...(hasEvaluationFeatures ? { [HAS_EVALUATION_FEATURES_METADATA_KEY]: true } : {}),

@@ -225,7 +225,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     if (this.exposureCache) {
       stampExposureCacheVerdict({ ...result, flagKey }, context, this.exposureCache)
     }
-    return bindEvaluationTelemetryResult(result, this.telemetryPolicy)
+    return bindEvaluationTelemetryResult(result, this.telemetryPolicy, context)
   }
 
   private canEvaluateCurrentContext(): boolean {

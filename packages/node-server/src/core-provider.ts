@@ -169,7 +169,9 @@ export class DatadogCoreProvider implements Provider {
         this.experimentationOptOutMode,
         {
           collectDependencyEvaluations: true,
-          collectDependencyExposures: this.exposureCache !== undefined,
+          // Selection provenance is serialized independently of whether this
+          // provider owns an exposure writer.
+          collectDependencyExposures: true,
         }
       )
       details = trace.details
