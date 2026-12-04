@@ -120,249 +120,79 @@ backoff is added; responses that request a longer delay are not retried. It does
 network, CORS, and CSP failures as `TypeError`, so the wrapper cannot separate those causes. For timeout only, pass
 `withTimeout(globalThis.fetch, 5_000)` directly as `flagConfigurationFetch`.
 
-### Response signing (experimental)
+### Flag age limits
 
-Experimental. Response signing is in preview and works only on the Datadog staging site. The API can change or be
-removed in a minor release, based on customer feedback. The option is `experimentalResponseSigning`.
+Two optional limits control how long the provider uses flags without a fresh response from the server. Both are in
+milliseconds, and both are off by default.
 
-The SDK does not send `X-stream` in any mode. The edge selects the transport. When the edge signs a response,
-it buffers that response itself. A staging edge without this buffering returns no proof:
-`required` then fails closed with reason `missing-proof`, and `observe` accepts the response as unverified.
+| Limit         | Past the limit                       | Status  | Reason  | Error code |
+| ------------- | ------------------------------------ | ------- | ------- | ---------- |
+| `staleAfter`  | The provider still serves the flags. | `STALE` | `STALE` | none       |
+| `expireAfter` | The provider serves default values.  | `ERROR` | `ERROR` | `GENERAL`  |
 
-Response signing is opt-in and defaults to `off`. Use `observe` to attempt verification while accepting ordinary valid
-assignments, or `required` to admit only verified responses. Existing authentication,
-HTTP errors, JSON validation, and experimentation opt-out checks still apply.
-
-This SDK version bundles no production root. On every site other than `site: 'datad0g.com'`,
-including the default site:
-
-- `observe` has no effect. The SDK logs one warning, sends the ordinary request without signing headers,
-  and does not verify flags.
-- `required` fails closed. The SDK logs one error at initialization and sends no assignment request.
-  The provider enters its error state. Every fetch fails with the same error,
-  `Flag response signing failed (unsupported-site): ...`, and evaluations return the default value.
-  To load flags on that site, remove `required` or use `observe`.
-
-```typescript
-const provider = new DatadogProvider({
-  clientToken: '<client-token>',
-  site: 'datad0g.com',
-  env: 'staging',
-  experimentalResponseSigning: { mode: 'observe' },
+```javascript
+new DatadogProvider({
+  ...options,
+  staleAfter: 60 * 60 * 1000, // 1 hour: serve with reason STALE
+  expireAfter: 24 * 60 * 60 * 1000, // 24 hours: serve defaults
 })
 ```
 
-`DatadogProvider.responseSigningVersion === 1` identifies support at runtime.
-`trustedRootCertificates` accepts at most four standard padded base64 DER public
-root certificates fixed at initialization. It is a draft option for dogfood and tests.
-The only bundled root is the public staging root, `CN=Datadog Customer Signing Root CA - staging`
-(SHA-256 of the DER `0e469f3cecc9cd51fd64373879636540512d56e99eecd70361c78b98c47ea934`).
-Never obtain trust anchors from an assignment response. In required mode, `new DatadogProvider(...)` throws immediately
-if no trusted root is available, before any network request.
-On the staging site, when no trusted root is available for the endpoint, observe mode logs one `missing-anchor` warning, sends ordinary
-requests without signing headers, and does not load the verifier. Observe mode also accepts unsigned or invalidly signed responses without calling
-them verified. Verification error messages contain no token, context, response, or certificate data.
+- `expireAfter` limits how long a network that blocks, drops or stalls flag responses can keep old flags in use.
+  `staleAfter` only tells the application that the flags are old.
+- The values are in milliseconds: `60` means 60 ms, not 60 seconds. A negative value or `NaN` is treated as 0.
+  `staleAfter: 0` marks every served value `STALE`. `expireAfter: 0` serves no flags. `Infinity`, or a value that is not
+  a number, such as a string, means no limit.
+- If `staleAfter` is not less than `expireAfter`, the provider logs a warning. The flags then expire without a stale
+  period: at the same age, `expireAfter` wins.
+- Both ages count from when the request for the flags was sent, the stored fetch time. This also applies to flags from
+  the persisted cache or `initialFlagsConfiguration`, so after a reload the provider waits only for the rest of each
+  limit. Flags without a stored fetch time count from when the provider first uses them.
 
-Required-mode verification failures use OpenFeature error code `GENERAL`.
-`PROVIDER_ERROR` events include the failure message, in the format
-`Flag response signing failed (<code>): <what failed>. <fix hint>.` For example:
-`Flag response signing failed (missing-proof): The response has no signature headers. A proxy, CDN or custom endpoint removed the signature headers, or the organization is not enrolled.`
-iOS, Android and the browser use the same reason codes:
+Past `staleAfter`:
 
-| Code                   | What failed                                                                    | Fix hint                                                                                           |
-| ---------------------- | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| `unsupported-request`  | The SDK cannot sign this request shape                                         | Use the default flags endpoint and request options                                                 |
-| `unavailable-crypto`   | The platform crypto API is not available                                       | Use a secure (HTTPS) context                                                                       |
-| `missing-anchor`       | No trusted root is configured for this site                                    | Leave trustedRootCertificates unset, or set at least one root                                      |
-| `missing-proof`        | The response has no signature headers                                          | A proxy, CDN or custom endpoint removed the signature headers, or the organization is not enrolled |
-| `invalid-proof`        | The signature headers are present but not valid                                | A proxy or CDN changed the response headers                                                        |
-| `response-too-large`   | The body is larger than the signed size limit                                  | Contact Datadog support                                                                            |
-| `invalid-certificate`  | The certificate chain does not chain to the pinned root, or a chain rule fails | The response did not come from Datadog, or the network intercepts TLS. Contact Datadog support     |
-| `invalid-signature`    | The signature does not match the request and response                          | The response changed in transit                                                                    |
-| `expired-proof`        | The proof is expired or not yet valid                                          | Check the device clock                                                                             |
-| `unsupported-site`     | Signing is not available on this Datadog site                                  | Response signing supports only the staging site in this release. Production is not supported yet   |
-| `verifier-unavailable` | The response signing verifier did not load (browser only)                      | Check that the page can load the SDK chunk files                                                   |
+- Evaluations return the flag value and variant with reason `STALE` and no error code. `STALE` replaces the server
+  reason. Exposures, evaluation telemetry and RUM record these evaluations.
+- From `READY`, the provider changes to `STALE` and emits `PROVIDER_STALE` one time. It logs one info message.
+- During a context change, the status stays `RECONCILING`, and the provider emits no `PROVIDER_STALE`. Evaluations can
+  still return `STALE`. When the change ends, the status comes from the result: `READY` for a response younger than
+  `staleAfter`, and `STALE` for an older response or for a fallback after a failed fetch.
+- A response that arrives already past `staleAfter`, but younger than `expireAfter`, is installed and cached. The
+  initialize or context change call succeeds, and the provider changes to `STALE`.
+- After a failed refresh, the provider is already `STALE` while it serves the previous flags. Those flags keep their
+  reason until they reach `staleAfter`, and then return `STALE`. The provider emits no new event.
+- Only a new response younger than `staleAfter` restores `READY`.
 
-`revoked-certificate` (draft) keeps the message `Response signing: revoked-certificate`.
-When no usable verified configuration remains, evaluation details return the default value,
-reason `ERROR`, error code `GENERAL`, the verification failure message, and the code in
-`flagMetadata.responseSigningFailureReason`. The type `ResponseSigningFailureReason` lists the codes. Read the code
-from this field, not from the message: the message text can change.
-In `required` mode, one verification failure emits one `PROVIDER_ERROR` event. The OpenFeature SDK emits it when
-`initialize` or `onContextChange` rejects. The event has the failure message but no `errorCode`, because the SDK
-copies only the message. With `expireVerifiedFlags: true`, proof expiry outside these calls emits `PROVIDER_ERROR`
-with error code `GENERAL` and `metadata.responseSigningFailureReason: 'expired-proof'`. By default, it moves the provider to `STALE` and emits `PROVIDER_STALE`. When the flags
-are older than the provider option `maxStaleAge`, the provider changes to `ERROR` and emits `PROVIDER_ERROR`.
-Observe-mode verification failures do not emit provider errors or change successful evaluation reasons.
-On the staging site, observe mode logs one warning for each reason code, in the format
-`Flag response signing failed (<code>): <what failed>. <fix hint>. Flags are not verified.`
-There is no separate verification callback.
+Past `expireAfter`:
 
-On the staging site, the resolved assignment endpoint selects the bundled
-**public staging root** and the expected leaf host automatically. Signing still defaults to off.
-The endpoint table has one entry: `https://preview.ff-cdn.datad0g.com`, with the staging root and the host
-`ff-cdn.datad0g.com` (`ff-cdn.` + site). The leaf SAN must name that host, not the request host.
-A `flaggingProxy` override takes precedence over `site` for requests and trust, but
-not for the staging gate: a production `site` behind a proxy follows the off-staging rules above.
-A custom or proxy endpoint has no entry, also with `trustedRootCertificates`: observe mode logs one
-`unsupported-site` warning and sends ordinary requests, and required mode fails closed with `unsupported-site`.
-Unknown origins, HTTP, nonstandard ports and URLs containing credentials have no entry.
-`trustedRootCertificates` replaces the bundled roots of the entry (including when empty), for tests. Additional
-Datadog aliases and production site roots must be provisioned before they enter the table.
+- The provider changes to `ERROR`, emits `PROVIDER_ERROR`, and returns default values with reason `ERROR` and error code
+  `GENERAL`. This also happens while a refresh is still in flight. A new successful response restores `READY`, or
+  `STALE` if it is already past `staleAfter`.
+- After the provider has signaled the limit, a context change moves it to `RECONCILING`. If its request stalls, it stays
+  `RECONCILING`. Evaluations still return default values.
+- Once the limit passes, a failed refresh for the same context reports the `expireAfter` error, except an assignment
+  authorization rejection, which is reported as itself. A failure for another context reports its own error.
+- The provider does not install flags that are already at or past the limit when they arrive: cached flags, or a network
+  response whose stored fetch time is at least `expireAfter` old. It also does not install cached flags that have a
+  stored fetch time that is not a finite number. When such flags are the configuration to install, the initialize or
+  context change call rejects, and the provider returns default values until it receives new flags. The provider does
+  not write such a response to the persisted cache.
+- The provider fetches flags only at initialization and when the evaluation context changes. It does not refresh on its
+  own. Call `OpenFeature.setContext(...)` more often than `expireAfter`, or every flag returns its default value once the
+  limit passes.
 
-A response carries its leaf and one to three intermediate certificates. The SDK pins only the root, so a rotation of
-the leaf or an intermediate under the same root needs no SDK update. The chain rules (the RC certificate profile:
-nameConstraints, the leaf SAN and host, EKU, key identifiers, validity, path length, leaf lifetime) and the covered
-request and response values are in `PROFILE.md`. They match libdd-rc and webpki: the leaf EKU contains codeSigning, an
-intermediate EKU must contain codeSigning, each certificate has an SKI (and the leaf and intermediates an AKI) of 16 to 64
-bytes, and a path length is at most 255. Signed requests require HTTPS and reject redirects. A custom fetch implementation
-must preserve the generated URL, body and headers and the exact returned bytes.
-Proxies must support the signing request headers and expose the proof headers in CORS (see below).
+Timers and clocks, for both limits:
 
-#### Protocol: RFC 9421 profile
-
-Response signing v1 is the FFE profile of RFC 9421 HTTP Message Signatures (ffe-system-test-data
-`response-signing/v1/PROFILE.md`). Its tag is `datadog.feature-flags.precomputed-assignments.v1`. Debug logs call it
-`v1`. `PROFILE.md` gives the request and response headers, the signature encoding (64-byte low-s `r || s`) and
-the verifier rules. The nonce comes from `crypto.getRandomValues`. The SDK never logs the signature base.
-
-- CORS: a cross-origin page needs `Accept-Signature` and `Content-Digest` in `Access-Control-Allow-Headers`. It
-  also needs `Signature-Input`, `Signature`, `x-datadog-feature-flags-content-digest`,
-  `x-datadog-feature-flags-signing-certificate`, `x-datadog-feature-flags-signing-chain`,
-  `x-datadog-feature-flags-signing-skipped`, and each covered act-on header in `Access-Control-Expose-Headers`. A header that is not exposed is absent for the SDK, so the response
-  fails with `missing-proof` or `invalid-proof`.
-- Fetch joins repeated response field lines with `, `. So the SDK rejects a comma in a covered response header,
-  except in the chain.
-- When the edge does not sign a response, it can send `x-datadog-feature-flags-signing-skipped: <reason>`. This
-  header is not signed, so the SDK never acts on it. After a failed verification, the SDK reports the value in the
-  `signing.skipped` debug event. In `observe` mode it also sends the value in SDK telemetry. A value that is not a
-  short lowercase token is reported as `invalid-value`.
-
-Failures use the shared reason codes above. Debug logs (`signing.failed`) also report a rule code in `rule`: the
-corpus `rejection_reason` values of `PROFILE.md`. The browser differs in four places:
-
-- `chain` for every chain rule (rule 8), with reason `invalid-certificate`.
-- `combined-response-header` for a covered response header on two field lines, because fetch joins them.
-- `request-shape` (`unsupported-request`): the request is not HTTPS, not POST, or too large.
-- `minimum-leaf-not-before-syntax` (`invalid-proof`) and `leaf-floor` (`revoked-certificate`) for the leaf floor.
-
-The SDK acts on `dd-flag-selection-ignored` and `x-datadog-feature-flags-minimum-leaf-not-before` only when the
-signature covers them. On a signed request, the provider reports `DD-Flag-Selection-Ignored` only from a verified
-response that covers it. When observe-mode verification fails, the
-provider does not report it. A proxy that changes or removes a covered header breaks verification.
-
-The browser provider has no default initialization timeout. In `required` mode, initialization waits for a
-verified response, so a slow edge delays the provider for as long as the request takes.
-
-Verification requires an accurate device clock and uses the browser's `Date.now()`.
-The verifier does not use a time earlier than two floors:
-
-- The build floor: a fixed time in each SDK release, set at or before the release date.
-- The high-water mark, for each trust anchor. Each fully verified response can raise it to its `issued-at` or to
-  the device clock plus 30 seconds, whichever is earlier. The SDK stores it in `localStorage` (in memory only when
-  storage is not available).
-
-So the verifier uses `max(Date.now() / 1000, build floor, high-water mark)`, in Unix seconds, as the current time for
-the proof and for each certificate. A device clock that is set back cannot make a proof valid again when the proof
-expired before the high-water mark. It also cannot make a leaf valid again when the leaf expired before the
-release. These failures use `expired-proof`.
-Proofs issued more than 30 seconds ahead of that time fail verification with `expired-proof`.
-Proofs at or past their expiry time also fail with `expired-proof`; there is no expiry grace period.
-In a page, the provider also measures the time since verification with `performance.now()`. A proof expires when
-the later of the verification time and `issued-at`, plus that time, reaches `expires-at`, even if the wall clock moves
-back.
-Verified flags stay current after the clock moves back by at most 30 seconds. After a larger backward step, the
-provider handles the proof as expired (see below). When the clock returns into the proof's validity window before
-the deadline, the provider returns to its state before the expiry and emits the matching event. After the provider
-sees the deadline, on the wall clock or on the monotonic clock, a clock change does not make that proof current
-again. Only a new verified response does.
-
-The `observe` and `required` modes load the verifier as a separate script chunk. The default mode, `off`, and
-sites other than staging do not load it. With the CDN bundle, serve the `chunks/` directory next to
-`datadog-openfeature-browser.js`, and let the page load scripts from that location. When the page runs the bundle
-without a script URL, for example as an inline script, the SDK loads the chunk relative to the page. If the chunk does not load,
-`observe` sends the request without signing, and `required` sends no assignment request and fails with
-`Flag response signing failed (verifier-unavailable): ...`. A request waits at most 5 seconds for the chunk.
-After that time the SDK handles the chunk as not loaded. A chunk that loads later serves the next fetch.
-The SDK tries to load a failed chunk again on the next fetch.
-
-CDN users of the chunked bundle:
-
-- The main file has a fixed name, and the chunk file names contain a content hash. A main file cached at a mutable
-  URL can request chunks that a newer upload replaced. Serve each release from an immutable versioned directory
-  that holds both `datadog-openfeature-browser.js` and its `chunks/` directory. Alternatively, keep old chunks at
-  the shared path for as long as cached main files can reference them. A version in a query string or in the file
-  name alone is not sufficient.
-- The chunk loads without Subresource Integrity. An `integrity` attribute on the main script does not cover the
-  verifier code.
-- A Content Security Policy without `strict-dynamic` must allow scripts from the chunk location.
-
-Required mode uses only verified memory for the same provider and full evaluation
-context. It does not read bootstrap or persistent configurations and never retries
-unsigned. It persists no flag data: after a restart, flags are defaults until the first verified response.
-
-At the expiry of the last verified proof, the behavior depends on `expireVerifiedFlags` (required mode only):
-
-- `expireVerifiedFlags: false` (default): the provider keeps serving the verified flags. It changes from `READY`
-  to `STALE` and emits one `PROVIDER_STALE` event per expiry episode. A refresh that fails keeps the verified
-  values. The application decides whether to refetch. A network attacker can block refreshes and keep the flags at
-  their last verified values. The attacker cannot forge values. To limit this time, set `maxStaleAge` (see
-  [Maximum flag age](#maximum-flag-age)).
-- `expireVerifiedFlags: true`: the strict guarantee. The first evaluation that detects expiry returns the default
-  with reason `ERROR`, error code `GENERAL`, and the `expired-proof` message. The provider changes from `READY`
-  or `STALE` to recoverable `ERROR` and emits one `PROVIDER_ERROR` event per expiry episode. Defaults stay until a
-  fresh verified response arrives, also while offline.
-
-```typescript
-experimentalResponseSigning: { mode: 'required', expireVerifiedFlags: true }
-```
-
-In both settings, repeated evaluations do not repeat the event, and a fresh verified response restores `READY`
-and emits `PROVIDER_READY`. Expiry does not start a refresh. The provider detects expiry in two ways: a timer, and
-a check on each evaluation. Both change the state and send the event once, from `READY` or `STALE`. An update
-already in progress keeps its reconciliation status until that update completes.
-
-Minimum leaf not-before revocation (**draft wire**, pending the edge): a response can carry
-`x-datadog-feature-flags-minimum-leaf-not-before`, unix seconds. The SDK reads it only when the signature covers it.
-After a fully verified response, the SDK stores the highest value for each trust anchor in `localStorage`
-(in memory only when storage is not available). It ignores a value that is greater than the `notBefore` of the
-leaf in that response, or lower than the stored value. Then it rejects a leaf that starts before the stored
-value, with `Response signing: revoked-certificate`. The floor applies to the leaf only and is never compared with
-intermediates, so a new leaf under older intermediates verifies. Required mode fails closed; observe mode reports
-the reason and accepts the response as unverified. This value holds no flag data. With the high-water mark (see the clock section), it is the only
-signing data that required mode persists, and required mode stores no flag values. The edge must list the header in `Access-Control-Expose-Headers`, or the browser cannot
-read it.
-Observe mode keeps ordinary bootstrap and persistent fallback as **unverified**;
-its persistent namespace binds the complete token, endpoint, environment, app ID,
-headers, mode, selection and nested context. Upgrading into observe causes a
-one-time cache cold start. Context snapshots preserve Date values, including nested
-dates. Signing context keys distinguish dates from strings and objects. An unsigned observation cannot overwrite the separately
-retained verified memory fallback. If WebCrypto is unavailable, observe retains
-ordinary network and in-memory availability but cannot use its scoped persistent
-cache. Required mode fails locally.
-
-Off mode preserves ordinary transport and caching and performs no signing work.
-Signing covers complete JSON responses in the same assignment request;
-it adds no signing-specific fetch or unsigned compatibility retry. It does not add signed streaming
-or change the existing unsigned streaming protocol.
-
-### Maximum flag age
-
-`maxStaleAge` is an optional provider option, in milliseconds. It is not a response signing option: it applies in
-all signing modes, also when signing is off. By default there is no limit.
-
-- It is the longest time that the provider serves flags after it got them from the server. It also applies to flags
-  from the local cache. It limits the time for which a proxy that blocks refreshes can keep old flags in use.
-- The SDK counts the age from the fetch time of the flags, on the device clock and with `performance.now()`, so a
-  device clock that is set back cannot extend it.
-- When the flags are older than `maxStaleAge`, the provider changes to `ERROR`, emits one `PROVIDER_ERROR` event,
-  and returns defaults with reason `ERROR` and error code `GENERAL`. New flags restore `READY` and emit
-  `PROVIDER_READY`. The provider does not install cached flags that are already older than `maxStaleAge`.
-- A value that is not a finite number greater than 0 fails at construction.
-
-```typescript
-new DatadogProvider({ ...options, maxStaleAge: 60 * 60 * 1000 }) // 1 hour
-```
+- After the provider installs flags, its timer uses a monotonic clock. A device clock that is set back during the
+  session can still extend a limit when the provider reinstalls flags from memory, or when an evaluation runs before a
+  late timer. The age of flags at installation, for example flags from the persisted cache after a reload, comes from
+  the device clock: a device clock that is set back before then can extend it. In some browsers the monotonic clock does
+  not advance while the device sleeps. If the device clock was also set back during the session, a limit can then pass
+  late, by up to the time the device slept.
+- While the tab or device sleeps, timers can run late, so event handlers can receive `PROVIDER_STALE` or
+  `PROVIDER_ERROR` late. Evaluations still return `STALE` or default values on time, unless the device clock was set
+  back during the session. Reaching `expireAfter` can produce more than one `PROVIDER_ERROR` event, for example when a
+  context change then fails.
 
 ### Flag selection
 
@@ -446,10 +276,10 @@ Useful events:
 | `evaluation.completed`, `evaluation.trace`, `evaluation.returned` | Value/default origin, variant metadata, local-rule trace and OpenFeature hook result |
 | `exposure.*`, `tracking.policy`, `rum.*`                          | Eligibility, duplicates, opt-outs and handoff to RUM                                 |
 | `evaluation.aggregated`, `batch.*`, `upload.*`                    | Aggregation, admission, flush, intake acceptance, retry and drop                     |
-| `signing.*`, `authorization.*`                                    | Verification/admission, proof expiry, credential rejection and subject isolation     |
+| `authorization.*`                                                 | Credential rejection and subject isolation                                           |
 | `shutdown.*`                                                      | Close/cancellation and retained state                                                |
 
-Signing logs distinguish observe-mode continuation from required rejection and verified-memory fallback. Required signing retains bounded body reading; raw accepted configurations are logged after parsing. A rejected fetch records `httpStatus: null` and a separate synthetic `transportStatus: 0`.
+Raw accepted configurations are logged after parsing. A rejected fetch records `httpStatus: null` and a separate synthetic `transportStatus: 0`.
 
 `intake_accepted` means an HTTP success response; it does not prove downstream processing. `browser_queued` means
 `sendBeacon` accepted the send, without server acknowledgement. Browser network/CORS/CSP/content-blocker failures

@@ -1,5 +1,5 @@
 import type { Configuration, EndpointBuilder, InitConfiguration } from '@datadog/browser-core'
-import { buildEndpointHost, validateAndBuildConfiguration } from '@datadog/browser-core'
+import { buildEndpointHost, display, validateAndBuildConfiguration } from '@datadog/browser-core'
 import type { FlagSelection, FlagsConfiguration } from '@datadog/flagging-core'
 import type { EvaluationContext } from '@openfeature/web-sdk'
 import {
@@ -13,12 +13,7 @@ import {
 import type { ExperimentationOptOutConfiguration } from '../openfeature/experimentation-opt-out'
 import type { DDRum } from '../openfeature/rumIntegration'
 import { createFlagsConfigurationFetcher } from '../transport/fetchConfiguration'
-import {
-  createResponseSigningController,
-  type ResponseSigningConfiguration,
-  type ResponseSigningController,
-} from '../transport/responseSigning/controller'
-import { isSigningSite } from '../transport/responseSigning/trustRoots'
+import { type ResponseSigningController } from '../transport/responseSigning/controller'
 
 export interface EvaluationTelemetryOptOutConfiguration {
   /**
@@ -126,26 +121,6 @@ export interface FlaggingInitConfiguration
   initialFlagsConfiguration?: FlagsConfiguration
 
   /**
-   * Experimental. Response signing is in preview and works only on the Datadog staging site. The API can change or be removed in a minor release, based on customer feedback.
-   *
-   * Opt-in assignment response signing. Default: off. Staging only (`site: 'datad0g.com'`); production is not
-   * supported yet.
-   * @experimental
-   */
-  experimentalResponseSigning?: ResponseSigningConfiguration
-
-  /**
-   * Optional. Milliseconds. Default: no limit.
-   *
-   * The longest time that the provider serves flags after it got them from the server. It applies in all response
-   * signing modes, also when signing is off, and to flags from the local cache. It limits the time for which a proxy
-   * that blocks refreshes can keep old flags in use. After this time, the provider changes to ERROR and returns
-   * default values until it gets new flags. The SDK counts the age from the fetch time of the flags, on the device
-   * clock and on the monotonic clock, so a device clock that is set back cannot extend it.
-   */
-  maxStaleAge?: number
-
-  /**
    * Custom headers to add to the request to the Datadog API.
    */
   customHeaders?: Record<string, string>
@@ -172,6 +147,23 @@ export interface FlaggingInitConfiguration
    * configuration is loaded. See the README for the limits.
    */
   flagSelection?: FlagSelection
+
+  /**
+   * Age in milliseconds at which served flags become stale (default: no limit). The age counts from when the request
+   * for the flags was sent, also for flags from the persisted cache. Past this age, evaluations still return the flag
+   * values, with reason STALE, and the provider changes to STALE until a new response arrives.
+   * A negative value or NaN is treated as 0. Infinity, or a value that is not a number, means no limit.
+   */
+  staleAfter?: number
+
+  /**
+   * Age in milliseconds at which served flags expire (default: no limit). The age counts from when the request for the
+   * flags was sent, also for flags from the persisted cache. Past this age, evaluations return default values and the
+   * provider changes to ERROR until a new response arrives. The provider fetches only at initialization and on context
+   * changes, so change the context more often than this limit.
+   * A negative value or NaN is treated as 0. Infinity, or a value that is not a number, means no limit.
+   */
+  expireAfter?: number
 }
 
 export interface FlaggingTrackingConfiguration extends Configuration {
@@ -187,8 +179,10 @@ export interface FlaggingTrackingConfiguration extends Configuration {
 
 export interface FlaggingConfiguration extends FlaggingTrackingConfiguration {
   responseSigning?: ResponseSigningController
-  /** Milliseconds. undefined: no limit. */
-  maxStaleAge?: number
+  /** Milliseconds, at least 0. undefined: no limit. */
+  staleAfter?: number
+  /** Milliseconds, at least 0. undefined: no limit. */
+  expireAfter?: number
   fetchFlagsConfiguration: (
     context: EvaluationContext,
     options?: { signal?: AbortSignal; assignmentToken?: unknown }
@@ -216,7 +210,9 @@ export function resolveTrackExposures(
 
 export function validateAndBuildFlaggingTrackingConfiguration(
   initConfiguration: FlaggingTrackingInitConfiguration,
-  debug = createDebugLogger(initConfiguration.debugMode, 'tracking')
+  debug = createDebugLogger(initConfiguration.debugMode, 'tracking'),
+  /** Effective provider-only options, already read, for the init.effective_configuration diagnostic. */
+  providerEffectiveConfiguration?: Record<string, unknown>
 ): FlaggingTrackingConfiguration | undefined {
   debug.event('init.configuration', () => ({ options: debugOptions(initConfiguration) }))
   let baseConfiguration: Configuration | undefined
@@ -276,6 +272,7 @@ export function validateAndBuildFlaggingTrackingConfiguration(
       service: configuration.service,
       applicationId: configuration.applicationId,
       evaluationIntervalMs: configuration.flagEvaluationTrackingInterval,
+      ...providerEffectiveConfiguration,
       defaults: { site: defaultUsed('site'), evaluationInterval: defaultUsed('flagEvaluationTrackingInterval') },
       trackingRoutes: { exposure: route('/api/v2/exposures'), evaluation: route('/api/v2/flagevaluation') },
       openFeatureVersion: 'not_exposed_by_runtime_api',
@@ -285,47 +282,29 @@ export function validateAndBuildFlaggingTrackingConfiguration(
   return configuration
 }
 
+/** Fail closed on NaN and -Infinity (`Math.max(0, NaN) || 0` is 0); only Infinity or a non-number means no limit. */
+function normalizeAgeLimit(value: unknown): number | undefined {
+  return typeof value === 'number' && value !== Number.POSITIVE_INFINITY ? Math.max(0, value) || 0 : undefined
+}
+
 export function validateAndBuildFlaggingConfiguration(
   initConfiguration: FlaggingInitConfiguration,
   debug = createDebugLogger(initConfiguration.debugMode)
 ): FlaggingConfiguration | undefined {
-  const trackingConfiguration = validateAndBuildFlaggingTrackingConfiguration(initConfiguration, debug)
-  if (!trackingConfiguration) {
-    // Invalid ordinary configuration must never erase a requested required-signing policy.
-    if (initConfiguration.experimentalResponseSigning?.mode === 'required' && isSigningSite(initConfiguration.site))
-      throw new Error('Required response signing needs valid provider configuration')
-    return
-  }
-  const { maxStaleAge } = initConfiguration
-  if (maxStaleAge !== undefined && !(typeof maxStaleAge === 'number' && maxStaleAge > 0 && maxStaleAge < Infinity)) {
-    debug.event('init.failed', () => ({ field: 'maxStaleAge', reason: 'invalid_max_stale_age' }))
-    throw new Error('Invalid maxStaleAge')
-  }
-
-  const snapshot =
-    initConfiguration.experimentalResponseSigning &&
-    initConfiguration.experimentalResponseSigning.mode !== 'off' &&
-    isSigningSite(initConfiguration.site)
-      ? { ...initConfiguration, customHeaders: { ...initConfiguration.customHeaders } }
-      : initConfiguration
-  const responseSigning = createResponseSigningController(
-    initConfiguration.experimentalResponseSigning,
-    {
-      clientToken: snapshot.clientToken,
-      applicationId: snapshot.applicationId,
-      env: snapshot.env,
-      site: snapshot.site,
-      flaggingProxy: snapshot.flaggingProxy,
-      customHeaders: snapshot.customHeaders,
-      overwriteRequestHeaders: snapshot.overwriteRequestHeaders,
-      flagSelection: snapshot.flagSelection,
-    },
-    debug
-  )
+  const staleAfter = normalizeAgeLimit(initConfiguration.staleAfter)
+  const expireAfter = normalizeAgeLimit(initConfiguration.expireAfter)
+  const trackingConfiguration = validateAndBuildFlaggingTrackingConfiguration(initConfiguration, debug, {
+    staleAfterMs: staleAfter,
+    expireAfterMs: expireAfter,
+  })
+  if (!trackingConfiguration) return
+  if (staleAfter !== undefined && expireAfter !== undefined && staleAfter >= expireAfter)
+    display.warn('`staleAfter` is not less than `expireAfter`, so flags expire before they become stale.')
+  // Response signing has no public option yet, so the provider never builds a signing controller.
   return {
-    responseSigning,
-    maxStaleAge,
-    fetchFlagsConfiguration: createFlagsConfigurationFetcher(snapshot, responseSigning ?? null, debug),
+    staleAfter,
+    expireAfter,
+    fetchFlagsConfiguration: createFlagsConfigurationFetcher(initConfiguration, undefined, debug),
     ...trackingConfiguration,
   }
 }
