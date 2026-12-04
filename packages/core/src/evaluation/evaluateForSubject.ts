@@ -288,8 +288,9 @@ export function containsMatchingRule(
   if (!rules?.length) {
     return true
   }
+  // Pass the rules, not their JSON: a logger with debug off must not pay to serialize them.
   logger.debug(`evaluating rules`, {
-    rules: JSON.stringify(rules),
+    rules,
     subjectAttributes,
   })
   return rules.some((rule) => matchesRule(rule, subjectAttributes, resolveFlagEvaluation, diagnostics))

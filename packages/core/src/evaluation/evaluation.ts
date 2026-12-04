@@ -172,6 +172,11 @@ function selectFlagsConfiguration(
   }
 }
 
+/**
+ * Evaluate a flag of a rules-based configuration. A configuration is a snapshot: replace it
+ * instead of mutating it after its first evaluation, because evaluation caches derived data,
+ * such as ONE_OF indexes, by the identity of the configuration's objects.
+ */
 export function evaluateRulesBasedConfiguration<T extends FlagValueType>(
   config: UniversalFlagConfigurationV1 | ProtobufFlagsConfiguration | undefined,
   type: T,

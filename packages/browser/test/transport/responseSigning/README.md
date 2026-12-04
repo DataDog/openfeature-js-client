@@ -20,3 +20,12 @@ public-only KeyUsage regression remains a native supplementary test.
 
 These files are test inputs and are not included in the published SDK. Loading
 them adds no runtime network requests, certificate fetches or trust anchors.
+
+The RFC 9421 (v1 profile) corpus comes from a second submodule,
+`../../ffe-response-signing-v1-data`, pinned to DataDog/ffe-system-test-data#95 at
+`97dbcf6c9a042de4ab6740ee95daffdff44d10ab`. That revision replaces the files that
+`verification.spec.ts` reads, so the two verifiers use separate pins. Initialize it with
+`git submodule update --init packages/browser/test/ffe-response-signing-v1-data`.
+`rfc9421Conformance.spec.ts` runs all 264 response cases and pins the manifest hash; to
+update, move the pin, review the corpus diff, and change `MANIFEST_SHA256`. After #95
+merges, move the pin to its merge commit.
