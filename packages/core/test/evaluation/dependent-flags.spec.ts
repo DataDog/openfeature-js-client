@@ -164,6 +164,26 @@ describe('dependent flag evaluation', () => {
     ])
   })
 
+  it('carries rules environment identity on dependency evaluations and exposures', () => {
+    const config = protobufDependentConfiguration(true)
+    config.environmentId = '11111111-1111-4111-8111-111111111111'
+    const identity = { __dd_environment_id: '11111111-1111-4111-8111-111111111111', __dd_environment_name: 'test' }
+
+    const trace = evaluateRulesBasedConfigurationWithTrace(
+      config,
+      'boolean',
+      'root',
+      false,
+      { targetingKey: 'subject' },
+      logger
+    )
+
+    expect(trace.dependencyEvaluations).toHaveLength(1)
+    expect(trace.dependencyEvaluations[0].details.flagMetadata).toMatchObject(identity)
+    expect(trace.dependencyExposures).toHaveLength(1)
+    expect(trace.dependencyExposures[0].details.flagMetadata).toMatchObject(identity)
+  })
+
   it('returns equivalent JSON and protobuf dependency evaluation batches', () => {
     const jsonTrace = evaluateRulesBasedConfigurationWithTrace(
       configuration({

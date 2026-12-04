@@ -1,4 +1,5 @@
 export type { EvaluationDiagnostics } from './diagnostics'
+export { type EnvironmentIdentity, metadataEnvironmentIdentity, withEnvironmentIdentity } from './environment-identity'
 export * from './errors'
 export * from './evaluateForSubject'
 export {
