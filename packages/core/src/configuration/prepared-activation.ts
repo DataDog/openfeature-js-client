@@ -1,4 +1,5 @@
 import { type OptOutInstant, parseOptOutInstant } from '../evaluation/experimentation-opt-out'
+import { prepareJsonMembershipIndexes } from '../evaluation/membership-index'
 import type { Allocation, Flag, UniversalFlagConfigurationV1 } from '../evaluation/ufc-v1'
 
 export type RandomizationActivation =
@@ -43,7 +44,16 @@ export function prepareUniversalFlagConfiguration(
     if (!('value' in descriptor)) continue
     const flag = descriptor.value
     // Leave malformed flag shapes to the existing per-flag validation.
-    if (flag && Array.isArray(flag.allocations)) prepareJsonFlagActivations(flag)
+    if (flag && Array.isArray(flag.allocations)) {
+      prepareJsonFlagActivations(flag)
+      // Servers pay for the ONE_OF indexes here, on receipt, instead of on the first evaluation.
+      // A shape that fails here, such as a throwing accessor, is left to per-flag validation.
+      try {
+        prepareJsonMembershipIndexes(flag.allocations)
+      } catch {
+        // The first evaluation of the flag reports it.
+      }
+    }
   }
   return configuration
 }
