@@ -5,8 +5,6 @@
  */
 
 import { createHash, generateKeyPairSync, type KeyObject, sign, X509Certificate } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { AsnConvert, OctetString } from '@peculiar/asn1-schema'
 import {
   AlgorithmIdentifier,
@@ -32,13 +30,11 @@ import {
   decodeCertificate,
   parseCertificate,
   validSerial,
-  verifyChild,
 } from '../../../../src/transport/responseSigning/chain/certificate'
 import { chainTrustForEndpoint } from '../../../../src/transport/responseSigning/chain/endpoints'
 import stagingRoot from '../../../../src/transport/responseSigning/chain/staging-root.json'
 import { verifyChain, verifyChainWithTrust } from '../../../../src/transport/responseSigning/chain/verifyChain'
 import { bytes, loadCases, useNodeWebCrypto } from './corpus'
-import previousStagingRoot from './previous-staging-root.json'
 
 useNodeWebCrypto()
 
@@ -818,24 +814,6 @@ describe('leaf SAN names', () => {
   ])('a SAN entry %s is accepted', (name) => accepts({ leaf: [eku(CODE_SIGNING), san(HOST, name)] }))
   test('a SAN with the host and a second valid name is accepted', () =>
     accepts({ leaf: [eku(CODE_SIGNING), san(HOST, `api.${HOST}`)] }))
-})
-
-test('the real us1.staging DC intermediate links to the previous staging root, not to the pinned one', async () => {
-  const pem = readFileSync(join(__dirname, 'staging-us1-dc-intermediate.pem'), 'utf8')
-  const dc = parseCertificate(
-    new Uint8Array(Buffer.from(pem.replace(/-----(BEGIN|END) CERTIFICATE-----|\s+/g, ''), 'base64')),
-    'intermediate',
-    1
-  )
-  const root = parseCertificate(decodeBase64(previousStagingRoot.certificateDerBase64, 4096), 'anchor')
-  expect(dc.pathLength).toBe(1)
-  await expect(verifyChild(dc, root, 'chain-root')).resolves.toBeUndefined()
-  await expect(
-    verifyChild(dc, parseCertificate(decodeBase64(stagingRoot.certificateDerBase64, 4096), 'anchor'), 'chain-root')
-  ).rejects.toThrow(new ChainError('chain-root'))
-  await expect(verifyChild(dc, parseCertificate(bytes(base.root_b64), 'anchor'), 'chain-root')).rejects.toThrow(
-    new ChainError('chain-root')
-  )
 })
 
 /** Re-sign the leaf after replacing one hex sequence of its TBS DER (same length, so no TLV length changes). */

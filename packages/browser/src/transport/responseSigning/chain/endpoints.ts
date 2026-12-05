@@ -7,17 +7,11 @@ export interface ChainTrust {
 }
 
 /**
- * PINNED ROOTS AND ENDPOINTS: the only trust configuration of the SDK. Each root is a bundled JSON file next to this
- * one, and each endpoint is an exact HTTPS origin with its roots and expected leaf SAN host.
- *
- * Staging only in this release: `staging-root.json`, for https://preview.ff-cdn.datad0g.com. The production change
- * adds a `production-root*.json` file for each production root and one entry for each production endpoint, and changes
- * nothing else. Add aliases with their deployment ownership reviewed; never discover trust from a response or inherit
- * it from an overridden site.
+ * Exact HTTPS origins only. Staging only: there is no production root yet. Add aliases with their deployment
+ * ownership reviewed; never discover trust from a response or inherit it from an overridden site.
  */
-const STAGING_ROOTS = [stagingRoot.certificateDerBase64]
 const ENDPOINTS = new Map<string, ChainTrust>([
-  ['https://preview.ff-cdn.datad0g.com', { roots: STAGING_ROOTS, host: 'ff-cdn.datad0g.com' }],
+  ['https://preview.ff-cdn.datad0g.com', { roots: [stagingRoot.certificateDerBase64], host: 'ff-cdn.datad0g.com' }],
 ])
 
 /** The trust of an endpoint, or undefined for any other endpoint, a custom or proxy one included (fail closed). */
