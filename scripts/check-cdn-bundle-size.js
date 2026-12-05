@@ -51,10 +51,12 @@ function checkCdnBundle(bundleDirectory, { budget = GZIP_BUDGET_BYTES } = {}) {
 
 const PAGE_URL = 'https://app.example/page/'
 const SCRIPT_URL = 'https://cdn.example/v1/datadog-openfeature-browser.js?v=1'
+// The check builds the signing controller through the internal field. The public option does not exist on every
+// branch that runs this check, and the internal field builds the same controller.
 const STAGING_OBSERVE = {
   clientToken: 'pub0123456789abcdef0123456789abcdef',
   site: 'datad0g.com',
-  experimentalResponseSigning: { mode: 'observe' },
+  internalResponseSigning: { mode: 'observe' },
 }
 
 /** Runs the main file in jsdom, with or without document.currentScript, and returns the chunk script URLs. */
