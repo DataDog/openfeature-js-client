@@ -4,11 +4,11 @@ import {
   type ExposureEvent,
   type FlagsConfiguration,
   LRUInMemoryAssignmentCache,
+  rehydrateEvaluationDetails,
 } from '@datadog/flagging-core'
 import { type EvaluationDetails, type FlagValue, OpenFeature, ProviderEvents } from '@openfeature/server-sdk'
 import rulesWire from '../../browser/test/data/rules-v1-wire.json'
 import { createExposureTracking } from '../src/exposure-tracking'
-import { DependencyTelemetrySidecar } from '../src/provider'
 import {
   configurationFromString,
   DatadogCoreProvider,
@@ -89,7 +89,7 @@ describe('DatadogCoreProvider optional tracking', () => {
   })
 
   it('tracks selected precomputed roots and preserves dependency tracking when falling back to rules', async () => {
-    const tracking = createExposureTracking({ collectDependencyEvaluations: true })
+    const tracking = createExposureTracking()
     const sink = channel()
     const precomputed = precomputeConfiguration(rules(), context)
     precomputed.precomputed!.response.data.attributes.flags['test-flag'].variationValue = false
@@ -99,12 +99,8 @@ describe('DatadogCoreProvider optional tracking', () => {
     const client = clientFor(provider)
     const dependencies: string[][] = []
     client.addHooks({
-      after: (hookContext, details) => {
-        dependencies.push(
-          tracking.providerOptions.dependencyTelemetrySidecar
-            .takeDependencyEvaluations(details.flagMetadata, undefined, hookContext.context)
-            .map((evaluation) => evaluation.flagKey)
-        )
+      finally: (_hookContext, details) => {
+        dependencies.push(rehydrateEvaluationDetails(details).parentEvaluations.map(({ flagKey }) => flagKey))
       },
     })
 
@@ -156,7 +152,7 @@ describe('DatadogCoreProvider optional tracking', () => {
   it.each(['implicit', 'explicit'])(
     'excludes assignment tokens from root and dependency exposures with %s tracking',
     async (registration) => {
-      const tracking = createExposureTracking({ collectDependencyEvaluations: true })
+      const tracking = createExposureTracking()
       const sink = channel()
       const provider = new DatadogCoreProvider({
         configuration: dependentRules(),
@@ -167,14 +163,8 @@ describe('DatadogCoreProvider optional tracking', () => {
       const client = clientFor(provider)
       const dependencies: string[] = []
       client.addHooks({
-        after: (hookContext) => {
-          // The tracer can recover dependency telemetry using the original context alone.
-          const evaluations = tracking.providerOptions.dependencyTelemetrySidecar.takeDependencyEvaluations(
-            undefined,
-            undefined,
-            hookContext.context
-          )
-          dependencies.push(...evaluations.map((evaluation) => evaluation.flagKey))
+        finally: (_hookContext, details) => {
+          dependencies.push(...rehydrateEvaluationDetails(details).parentEvaluations.map(({ flagKey }) => flagKey))
         },
       })
 
@@ -217,11 +207,11 @@ describe('DatadogCoreProvider optional tracking', () => {
         client.getBooleanValue('test-flag', false, context),
         client.getBooleanValue('test-flag', false, context),
       ])
-      expect(sink.publish).toHaveBeenCalledTimes(1)
+      expect(sink.publish).toHaveBeenCalledTimes(2)
       provider.setConfiguration(structuredClone(configuration))
       expect(() => provider.setConfiguration({})).toThrow(TypeError)
       await client.getBooleanValue('test-flag', false, context)
-      expect(sink.publish).toHaveBeenCalledTimes(1)
+      expect(sink.publish).toHaveBeenCalledTimes(2)
       const replacement = structuredClone(configuration)
       if (replacement.rules) {
         replacement.rules.response.createdAt!.seconds += BigInt(1)
@@ -231,10 +221,10 @@ describe('DatadogCoreProvider optional tracking', () => {
       }
       provider.setConfiguration(replacement)
       await client.getBooleanValue('test-flag', false, context)
-      expect(sink.publish).toHaveBeenCalledTimes(2)
+      expect(sink.publish).toHaveBeenCalledTimes(3)
       tracking.clear()
       await client.getBooleanValue('test-flag', false, context)
-      expect(sink.publish).toHaveBeenCalledTimes(3)
+      expect(sink.publish).toHaveBeenCalledTimes(4)
     }
   )
 
@@ -300,53 +290,71 @@ describe('DatadogCoreProvider optional tracking', () => {
     expect(unrelatedSink.publish).toHaveBeenCalledTimes(1)
   })
 
-  it.each([undefined, false, true])(
-    'collects dependency evaluations=%s alongside explicit exposures',
-    async (collect) => {
-      const tracking = createExposureTracking({ collectDependencyEvaluations: collect })
+  it.each(['cache clear', 'configuration refresh'] as const)(
+    'honors captured parent and root exposure verdicts after an in-flight %s',
+    async (action) => {
+      const tracking = createExposureTracking()
       const sink = channel()
-      const provider = new DatadogCoreProvider({ configuration: dependentRules(), ...tracking.providerOptions })
+      const configuration = dependentRules()
+      const provider = new DatadogCoreProvider({ configuration, ...tracking.providerOptions })
       provider.hooks.push(tracking.createHook(sink))
       const client = clientFor(provider)
-      const evaluations: string[] = []
-      client.addHooks({
-        after: (hookContext, details) => {
-          tracking.providerOptions.dependencyTelemetrySidecar.associateDependencyEvaluations(
-            hookContext,
-            details.flagMetadata
-          )
-        },
-        finally: (hookContext, details: EvaluationDetails<FlagValue>) => {
-          for (const evaluation of tracking.providerOptions.dependencyTelemetrySidecar.takeDependencyEvaluations(
-            details.flagMetadata,
-            hookContext,
-            hookContext.context
-          )) {
-            evaluations.push(evaluation.flagKey)
-          }
-        },
+
+      await client.getBooleanValue('test-flag', false, context, {
+        hooks: [
+          {
+            after: () => {
+              if (action === 'cache clear') {
+                tracking.clear()
+              } else {
+                const replacement = structuredClone(configuration)
+                replacement.rules!.response.createdAt!.nanos += 1
+                provider.setConfiguration(replacement)
+              }
+            },
+          },
+        ],
       })
-      await expect(client.getBooleanValue('test-flag', false, context)).resolves.toBe(true)
-      expect(evaluations).toEqual(collect ? ['prerequisite'] : [])
+
       expect(sink.publish.mock.calls.map(([event]) => (event as ExposureEvent).flag.key)).toEqual([
         'prerequisite',
         'test-flag',
       ])
-      await expect(
-        client.getBooleanDetails('test-flag', false, context, {
-          hooks: [
-            {
-              after: () => {
-                throw new Error('late hook failure')
-              },
-            },
-          ],
-        })
-      ).resolves.toMatchObject({ errorCode: 'GENERAL' })
-      expect(evaluations).toEqual(collect ? ['prerequisite', 'prerequisite'] : [])
-      expect(sink.publish).toHaveBeenCalledTimes(2)
     }
   )
+
+  it('carries dependency evaluations alongside explicit exposures without sidecar state', async () => {
+    const tracking = createExposureTracking()
+    const sink = channel()
+    const provider = new DatadogCoreProvider({ configuration: dependentRules(), ...tracking.providerOptions })
+    provider.hooks.push(tracking.createHook(sink))
+    const client = clientFor(provider)
+    const evaluations: string[] = []
+    client.addHooks({
+      finally: (_hookContext, details: EvaluationDetails<FlagValue>) => {
+        evaluations.push(...rehydrateEvaluationDetails(details).parentEvaluations.map(({ flagKey }) => flagKey))
+      },
+    })
+    await expect(client.getBooleanValue('test-flag', false, context)).resolves.toBe(true)
+    expect(evaluations).toEqual(['prerequisite'])
+    expect(sink.publish.mock.calls.map(([event]) => (event as ExposureEvent).flag.key)).toEqual([
+      'prerequisite',
+      'test-flag',
+    ])
+    await expect(
+      client.getBooleanDetails('test-flag', false, context, {
+        hooks: [
+          {
+            after: () => {
+              throw new Error('late hook failure')
+            },
+          },
+        ],
+      })
+    ).resolves.toMatchObject({ errorCode: 'GENERAL' })
+    expect(evaluations).toEqual(['prerequisite'])
+    expect(sink.publish).toHaveBeenCalledTimes(2)
+  })
 
   it('uses a supplied cache with the implicit exposure channel', async () => {
     const tracking = createExposureTracking()
@@ -442,17 +450,17 @@ describe('DatadogCoreProvider optional tracking', () => {
     expect(clear).toHaveBeenCalledTimes(1)
   })
 
-  it.each([true, false])('deduplicates concurrent exposures with subscribers=%s', async (hasSubscribers) => {
+  it.each([true, false])('emits every concurrent stamped miss with subscribers=%s', async (hasSubscribers) => {
     const sink = channel(hasSubscribers)
     const client = clientFor(new DatadogCoreProvider({ configuration: rules(), exposureChannel: sink }))
     const results = await Promise.all([
       client.getBooleanDetails('test-flag', false, context),
       client.getBooleanDetails('test-flag', false, context),
     ])
-    expect(results.map((result) => result.flagMetadata?.__dd_exposure_cache_hit).sort()).toEqual([false, true])
-    expect(sink.publish).toHaveBeenCalledTimes(hasSubscribers ? 1 : 0)
-    await client.getBooleanValue('test-flag', false, { ...context, targetingKey: 'another-subject' })
+    expect(results.map((result) => result.flagMetadata?.__dd_exposure_cache_hit).sort()).toEqual([false, false])
     expect(sink.publish).toHaveBeenCalledTimes(hasSubscribers ? 2 : 0)
+    await client.getBooleanValue('test-flag', false, { ...context, targetingKey: 'another-subject' })
+    expect(sink.publish).toHaveBeenCalledTimes(hasSubscribers ? 3 : 0)
   })
 
   it('does not record or publish an exposure after an evaluation or later hook error', async () => {
@@ -498,12 +506,11 @@ describe('DatadogCoreProvider optional tracking', () => {
     'attempts the root exposure after a prerequisite cache admission failure: %s',
     async (failure) => {
       const backing = new LRUInMemoryAssignmentCache(50)
-      let prerequisiteChecks = 0
       const cache: AssignmentCache = {
         init: () => backing.init(),
         clear: () => backing.clear(),
         has: (event) => {
-          if (event.flag.key === 'prerequisite' && ++prerequisiteChecks === 2 && failure === 'has') {
+          if (event.flag.key === 'prerequisite' && failure === 'has') {
             throw new Error('prerequisite cache check failed')
           }
           return backing.has(event)
@@ -522,7 +529,7 @@ describe('DatadogCoreProvider optional tracking', () => {
 
       await expect(clientFor(provider).getBooleanValue('test-flag', false, context)).resolves.toBe(true)
       expect(sink.publish.mock.calls.map(([event]) => (event as ExposureEvent).flag.key)).toEqual(
-        failure === undefined ? ['prerequisite', 'test-flag'] : ['test-flag']
+        failure === 'has' ? ['test-flag'] : ['prerequisite', 'test-flag']
       )
     }
   )
@@ -676,7 +683,7 @@ describe('DatadogCoreProvider optional tracking', () => {
         },
       },
     })
-    const tracking = createExposureTracking({ collectDependencyEvaluations: true })
+    const tracking = createExposureTracking()
     const sink = channel()
     const provider = new DatadogCoreProvider({ configuration, ...tracking.providerOptions })
     provider.hooks.push(tracking.createHook(sink))
@@ -692,13 +699,11 @@ describe('DatadogCoreProvider optional tracking', () => {
         arrivals += 1
         if (arrivals === 2) releaseHooks()
         await bothHooksReady
-        const sidecar = tracking.providerOptions.dependencyTelemetrySidecar
-        const evaluations = sidecar.takeDependencyEvaluations(undefined, undefined, hookContext.context)
+        const evaluations = rehydrateEvaluationDetails(details).parentEvaluations
         batches.set(
           hookContext.context.targetingKey!,
-          evaluations.map((evaluation) => [evaluation.flagKey, evaluation.details.value])
+          evaluations.map((evaluation) => [evaluation.flagKey, evaluation.value])
         )
-        expect(sidecar.takeDependencyEvaluations(details.flagMetadata, undefined, hookContext.context)).toEqual([])
       },
     })
     const results = await Promise.all([
@@ -736,25 +741,17 @@ describe('DatadogCoreProvider optional tracking', () => {
   })
 
   it.each([true, false])('retains dependency evaluation traces with exposure tracking=%s', async (trackExposures) => {
-    const sidecar = new DependencyTelemetrySidecar()
     const sink = channel()
     const client = clientFor(
       new DatadogCoreProvider({
         configuration: dependentRules(),
-        dependencyTelemetrySidecar: sidecar,
         ...(trackExposures ? { exposureChannel: sink } : {}),
       })
     )
     const evaluations: string[] = []
     client.addHooks({
-      finally: (hookContext, details: EvaluationDetails<FlagValue>) => {
-        for (const evaluation of sidecar.takeDependencyEvaluations(
-          details.flagMetadata,
-          hookContext,
-          hookContext.context
-        )) {
-          evaluations.push(evaluation.flagKey)
-        }
+      finally: (_hookContext, details: EvaluationDetails<FlagValue>) => {
+        evaluations.push(...rehydrateEvaluationDetails(details).parentEvaluations.map(({ flagKey }) => flagKey))
       },
     })
     await expect(client.getBooleanValue('test-flag', false, context)).resolves.toBe(true)

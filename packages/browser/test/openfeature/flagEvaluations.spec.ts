@@ -1,5 +1,6 @@
 import { createBatch, createFlushController } from '@datadog/browser-core'
 import { FlagEvaluationAggregator, type PrecomputedFlag } from '@datadog/flagging-core'
+import { MapHookData } from '@openfeature/core'
 import { ErrorCode, type EvaluationDetails, type HookContext } from '@openfeature/web-sdk'
 import { bindPrecomputedDependencyEvaluations } from '../../../core/src/evaluation/precomputed-dependencies'
 import { validateAndBuildFlaggingTrackingConfiguration } from '../../src/domain/configuration'
@@ -172,7 +173,7 @@ describe('createFlagEvalEVPHook', () => {
       user_email: 'rum@example.com',
       dd_assignment_token: 'private-assignment-token',
     }
-    const addEvaluationSpy = jest.spyOn(FlagEvaluationAggregator.prototype, 'addEvaluation')
+    const addEvaluationSpy = jest.spyOn(FlagEvaluationAggregator.prototype, 'addDatadogEvaluation')
     hook = createFlagEvalEVPHook(mockConfiguration, () => effectiveContext)
 
     expect(() => {
@@ -181,7 +182,13 @@ describe('createFlagEvalEVPHook', () => {
     expect(addEvaluationSpy).toHaveBeenCalledTimes(1)
     expect(addEvaluationSpy).toHaveBeenCalledWith(
       { targetingKey: 'rum-user', user_email: 'rum@example.com' },
-      mockDetails,
+      expect.objectContaining({
+        flagKey: mockDetails.flagKey,
+        value: mockDetails.value,
+        reason: mockDetails.reason,
+        ...(mockDetails.variant === undefined ? {} : { variant: mockDetails.variant }),
+        ...(expectedError === undefined ? {} : { errorCode: expectedError }),
+      }),
       expectedError
     )
     expect(JSON.stringify(addEvaluationSpy.mock.calls)).not.toContain('private-assignment-token')
@@ -232,7 +239,7 @@ describe('createFlagEvalEVPHook', () => {
       flagMetadata,
     }
     const context = { targetingKey: 'subject' }
-    const addEvaluationSpy = jest.spyOn(FlagEvaluationAggregator.prototype, 'addEvaluation')
+    const addEvaluationSpy = jest.spyOn(FlagEvaluationAggregator.prototype, 'addDatadogEvaluation')
     hook = createFlagEvalEVPHook(mockConfiguration)
 
     hook.finally?.({ context } as HookContext, details)
@@ -248,7 +255,7 @@ describe('createFlagEvalEVPHook', () => {
   })
 
   it('retains prerequisite telemetry when a later after hook replaces the root result', () => {
-    const flagMetadata = {}
+    const flagMetadata = { __dd_eval_timestamp_ms: 123, '__dd_telemetry_policy.evaluations': 'FULL' }
     bindPrecomputedDependencyEvaluations(flagMetadata, [{ flagKey: 'parent', isPresentInAssignment: true }], {
       parent: {
         allocationKey: 'parent-allocation',
@@ -259,8 +266,11 @@ describe('createFlagEvalEVPHook', () => {
         doLog: true,
       },
     })
-    const hookContext = { context: { targetingKey: 'subject' } } as HookContext
-    const addEvaluationSpy = jest.spyOn(FlagEvaluationAggregator.prototype, 'addEvaluation')
+    const hookContext = {
+      context: { targetingKey: 'subject' },
+      hookData: new MapHookData(),
+    } as unknown as HookContext
+    const addEvaluationSpy = jest.spyOn(FlagEvaluationAggregator.prototype, 'addDatadogEvaluation')
     hook = createFlagEvalEVPHook(mockConfiguration)
 
     hook.after?.(hookContext, {
@@ -282,5 +292,126 @@ describe('createFlagEvalEVPHook', () => {
       ['parent', undefined],
       ['root', ErrorCode.GENERAL],
     ])
+    expect(addEvaluationSpy.mock.calls.map(([, evaluation]) => evaluation.evaluatedAtMs)).toEqual([123, 123])
+  })
+
+  it('suppresses an original NONE policy when a later after hook replaces the result', () => {
+    const hookContext = {
+      context: { targetingKey: 'subject' },
+      hookData: new MapHookData(),
+    } as unknown as HookContext
+    hook = createFlagEvalEVPHook(mockConfiguration)
+    const batch = jest.mocked(createBatch).mock.results.slice(-1)[0].value
+
+    hook.after?.(hookContext, {
+      flagKey: 'root',
+      value: true,
+      variant: 'root-on',
+      reason: 'TARGETING_MATCH',
+      flagMetadata: {
+        __dd_eval_timestamp_ms: 456,
+        '__dd_telemetry_policy.evaluations': 'NONE',
+      },
+    })
+    hook.finally?.(hookContext, {
+      flagKey: 'root',
+      value: false,
+      reason: 'ERROR',
+      errorCode: ErrorCode.GENERAL,
+      flagMetadata: {},
+    })
+    hook.shutdown()
+
+    expect(batch.add).not.toHaveBeenCalled()
+  })
+
+  it('emits reached parents and an errored root anonymously when a later after hook replaces the result', () => {
+    const hookContext = {
+      context: { targetingKey: 'subject', email: 'private@example.com' },
+      hookData: new MapHookData(),
+    } as unknown as HookContext
+    const flagMetadata = {
+      __dd_eval_timestamp_ms: 456,
+      '__dd_telemetry_policy.evaluations': 'ANONYMOUS',
+    }
+    bindPrecomputedDependencyEvaluations(flagMetadata, [{ flagKey: 'parent', isPresentInAssignment: true }], {
+      parent: {
+        allocationKey: 'parent-allocation',
+        variationKey: 'parent-on',
+        variationType: 'boolean',
+        variationValue: true,
+        reason: 'TARGETING_MATCH',
+        doLog: true,
+      },
+    })
+    hook = createFlagEvalEVPHook(mockConfiguration)
+    const batch = jest.mocked(createBatch).mock.results.slice(-1)[0].value
+
+    hook.after?.(hookContext, {
+      flagKey: 'root',
+      value: true,
+      variant: 'root-on',
+      reason: 'TARGETING_MATCH',
+      flagMetadata,
+    })
+    hook.finally?.(hookContext, {
+      flagKey: 'root',
+      value: false,
+      reason: 'ERROR',
+      errorCode: ErrorCode.GENERAL,
+      flagMetadata: {},
+    })
+    hook.shutdown()
+
+    expect(batch.add).toHaveBeenCalledTimes(2)
+    const events = batch.add.mock.calls.map(([event]: [{ flag: { key: string } }]) => event)
+    expect(events.map((event: { flag: { key: string } }) => event.flag.key)).toEqual(['parent', 'root'])
+    expect(events[1]).toMatchObject({ error: { message: ErrorCode.GENERAL }, runtime_default_used: true })
+    for (const event of events) {
+      expect(event).not.toHaveProperty('targeting_key')
+      expect(event.context).not.toHaveProperty('evaluation')
+    }
+  })
+
+  it('retains only policy and timestamp invariants for a replaced root', () => {
+    const hookContext = {
+      context: { targetingKey: 'subject' },
+      hookData: new MapHookData(),
+    } as unknown as HookContext
+    const addEvaluationSpy = jest.spyOn(FlagEvaluationAggregator.prototype, 'addDatadogEvaluation')
+    hook = createFlagEvalEVPHook(mockConfiguration)
+
+    hook.after?.(hookContext, {
+      flagKey: 'root',
+      value: true,
+      variant: 'successful-variant',
+      reason: 'TARGETING_MATCH',
+      flagMetadata: {
+        __dd_eval_timestamp_ms: 789,
+        __dd_allocation_key: 'discarded-allocation',
+        '__dd_evaluation_feature.discarded': true,
+        '__dd_telemetry_policy.evaluations': 'FULL',
+      },
+    })
+    hook.finally?.(hookContext, {
+      flagKey: 'root',
+      value: false,
+      reason: 'ERROR',
+      errorCode: ErrorCode.GENERAL,
+      flagMetadata: {},
+    })
+
+    const root = addEvaluationSpy.mock.calls[0][1]
+    expect(root).toMatchObject({
+      flagKey: 'root',
+      value: false,
+      reason: 'ERROR',
+      errorCode: ErrorCode.GENERAL,
+      evaluatedAtMs: 789,
+      telemetryPolicy: { evaluations: 'FULL', exposures: 'FULL' },
+    })
+    expect(root).not.toHaveProperty('variant')
+    expect(root).not.toHaveProperty('allocationKey')
+    expect(root).not.toHaveProperty('features')
   })
 })

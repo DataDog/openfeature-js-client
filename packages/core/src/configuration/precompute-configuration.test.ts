@@ -415,12 +415,12 @@ describe('precomputeConfiguration', () => {
   })
 
   it.each([
-    ['BOOLEAN', { booleanValue: false }, 'boolean', false],
-    ['STRING', { stringValueIndex: 2 }, 'string', 'hello'],
-    ['INTEGER', { integerValue: '42' }, 'number', 42],
-    ['NUMERIC', { numericValue: 3.5 }, 'number', 3.5],
-    ['JSON', { jsonStringIndex: 0 }, 'object', { nested: [true, null, 42] }],
-  ] as const)('precomputes %s without substituting defaults', (type, variation, expectedType, value) => {
+    ['BOOLEAN', { booleanValue: false }, 'boolean', 'boolean', false],
+    ['STRING', { stringValueIndex: 2 }, 'string', 'string', 'hello'],
+    ['INTEGER', { integerValue: '42' }, 'integer', 'number', 42],
+    ['NUMERIC', { numericValue: 3.5 }, 'number', 'number', 3.5],
+    ['JSON', { jsonStringIndex: 0 }, 'object', 'object', { nested: [true, null, 42] }],
+  ] as const)('precomputes %s without substituting defaults', (type, variation, snapshotType, getterType, value) => {
     const input = rules(
       { flag: flag({ variationType: `VARIATION_TYPE_${type}`, variations: [{ keyStringIndex: 0, ...variation }] }) },
       { jsonStrings: [JSON.stringify(value)] }
@@ -442,7 +442,7 @@ describe('precomputeConfiguration', () => {
                 flag: {
                   allocationKey: 'allocation',
                   variationKey: 'on',
-                  variationType: expectedType,
+                  variationType: snapshotType,
                   variationValue: value,
                   doLog: false,
                   reason: 'STATIC',
@@ -454,10 +454,11 @@ describe('precomputeConfiguration', () => {
       },
     })
     expect(roundTrip(result)).toEqual(result)
-    expect(evaluate(roundTrip(result), expectedType, 'flag', null, context)).toMatchObject({
+    expect(evaluate(roundTrip(result), getterType, 'flag', null, context)).toMatchObject({
       value,
       variant: 'on',
       reason: 'STATIC',
+      flagMetadata: { variationType: snapshotType },
     })
   })
 

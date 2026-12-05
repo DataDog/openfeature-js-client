@@ -79,7 +79,7 @@ export type PrecomputedConfigurationResponse = {
 export type PrecomputedFlag<T extends FlagValueType = FlagValueType> = {
   allocationKey: string
   variationKey: string
-  variationType: T
+  variationType: T | (T extends 'number' ? 'integer' : never)
   variationValue: FlagTypeToValue<T>
   reason: ResolutionReason
   doLog: boolean
@@ -118,7 +118,7 @@ export type PrecomputedFlagMetadata = {
   // for package API compatibility; server fallback/error results also use it.
   // Primary keys (used by browser and core readers)
   allocationKey?: string
-  variationType?: FlagValueType
+  variationType?: FlagValueType | 'integer'
   doLog?: boolean
 
   // Evaluation-time metadata (also consumed by server-side dd-trace-js)
@@ -127,6 +127,10 @@ export type PrecomputedFlagMetadata = {
   __dd_split_serial_id?: number
   __dd_eval_timestamp_ms?: TimeStamp
   __dd_observe_full_evaluation_data?: boolean
+  /** Compact stateless parent-evaluation envelope. */
+  __dd_extended_evaluation_details?: string
+  '__dd_telemetry_policy.evaluations'?: string
+  '__dd_telemetry_policy.exposures'?: string
   // Stamped by the provider after a successful evaluation of an allocation that
   // logs exposures: true when this subject's exposure was already recorded.
   __dd_exposure_cache_hit?: boolean

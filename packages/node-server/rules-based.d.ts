@@ -1428,12 +1428,6 @@ interface AssignmentCache {
 	has(key: AssignmentCacheEntry): boolean;
 	clear(): Promise<void> | void;
 }
-type DependencyEvaluation = {
-	flagKey: string;
-	details: Omit<ResolutionDetails<FlagValue>, "value"> & {
-		value?: FlagValue;
-	};
-};
 export type ConfigurationPrecomputeErrorCode = "invalid_configuration" | "invalid_context" | "invalid_options";
 /** A top-level input error. Individual flag failures are reported separately. */
 export declare class ConfigurationPrecomputeError extends Error {
@@ -1588,34 +1582,6 @@ export declare enum ExperimentationOptOutMode {
 	Disabled = "disabled",
 	Immediate = "immediate"
 }
-type PreparedDependencyExposure = {
-	details: Omit<EvaluationDetails<FlagValue>, "value"> & {
-		value?: FlagValue;
-	};
-	event: ExposureEvent;
-};
-type PreparedDependencyTelemetry = {
-	dependencyEvaluations: readonly DependencyEvaluation[];
-	dependencyExposures: readonly PreparedDependencyExposure[];
-};
-declare class DependencyTelemetrySidecar {
-	readonly collectDependencyEvaluations: boolean;
-	private readonly batchesByMetadata;
-	private readonly batchesByContext;
-	private readonly evaluationAliases;
-	constructor(collectDependencyEvaluations?: boolean);
-	stage(rootMetadata: object, rootContext: object, telemetry: PreparedDependencyTelemetry): void;
-	associateDependencyEvaluations(alias: object, metadata: object | undefined): void;
-	takeDependencyEvaluations(metadata: object | undefined, alias?: object, context?: object): readonly DependencyEvaluation[];
-	takeDependencyExposures(metadata: object | undefined): readonly PreparedDependencyExposure[];
-	discardDependencyExposures(metadata: object | undefined): void;
-	private deleteBatch;
-}
-type DependencyTelemetrySidecarApi = Pick<DependencyTelemetrySidecar, keyof DependencyTelemetrySidecar>;
-interface ExposureSink {
-	readonly hasSubscribers: boolean;
-	publish(event: ExposureEvent): void;
-}
 export interface DatadogCoreProviderOptions {
 	/** Initial locally supplied configuration. No configuration requests are made. */
 	configuration: FlagsConfiguration$1;
@@ -1633,8 +1599,6 @@ export interface DatadogCoreProviderOptions {
 	 * creates its own cache and clears it in onClose(). Does not initialize an uploader. @internal
 	 */
 	exposureChannel?: Channel<ExposureEvent>;
-	/** Consumed by the integration's root evaluation hook. @internal */
-	dependencyTelemetrySidecar?: DependencyTelemetrySidecarApi;
 }
 /** Locally initialized provider. Fetching and event delivery are caller-owned. */
 export declare class DatadogCoreProvider implements Provider {
@@ -1648,7 +1612,6 @@ export declare class DatadogCoreProvider implements Provider {
 	private readonly experimentationOptOutMode;
 	private readonly exposureCache;
 	private readonly ownsExposureCache;
-	private readonly dependencyTelemetrySidecar;
 	constructor(options: DatadogCoreProviderOptions);
 	/** Allocate a full validated, detached copy. Use outside the evaluation path; apply changes with setConfiguration(). */
 	getConfiguration(): FlagsConfiguration$1;
@@ -1661,20 +1624,21 @@ export declare class DatadogCoreProvider implements Provider {
 	resolveObjectEvaluation<T extends JsonValue>(flagKey: string, defaultValue: T, context: EvaluationContext, logger: Logger): Promise<ResolutionDetails<T>>;
 	private resolve;
 }
+interface ExposureSink {
+	readonly hasSubscribers: boolean;
+	publish(event: ExposureEvent): void;
+}
 /**
  * Shared provider/hook state for the tracer integration. Creates no uploader and installs no hooks.
- * Pass providerOptions without replacing its cache or sidecar. Use one sink per tracking state,
+ * Pass providerOptions without replacing its cache. Use one sink per tracking state,
  * registered once through either createHook() or exposureChannel. Dependency exposures go only to
  * the first hook that finalizes them. Sharing this state also shares deduplication and
  * configuration-generation resets; the integration owns clear() at shutdown.
  * @internal
  */
-export declare function createExposureTracking(options?: {
-	collectDependencyEvaluations?: boolean;
-}): {
+export declare function createExposureTracking(): {
 	providerOptions: {
 		exposureCache: AssignmentCache;
-		dependencyTelemetrySidecar: DependencyTelemetrySidecarApi;
 	};
 	createHook(sink: ExposureSink): Hook;
 	clear(): void;

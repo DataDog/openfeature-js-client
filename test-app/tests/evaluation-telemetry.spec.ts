@@ -11,10 +11,10 @@ declare global {
   }
 }
 
-test('online: suppresses evaluation telemetry for opted-out assignments during subject changes', async ({
+test('online: anonymizes evaluation telemetry for opted-out assignments during subject changes', async ({
   page,
 }, testInfo) => {
-  const evaluations: { evaluation_count: number; targeting_key: string }[] = []
+  const evaluations: { evaluation_count: number; targeting_key?: string }[] = []
   const exposures: { subject: { id: string } }[] = []
   const errors: string[] = []
   const unexpectedRequests: string[] = []
@@ -94,9 +94,16 @@ test('online: suppresses evaluation telemetry for opted-out assignments during s
   const result = await page.evaluate(() => window.telemetryTest.close())
   await page.waitForLoadState('networkidle')
 
-  expect(evaluations.reduce((total, event) => total + event.evaluation_count, 0)).toBe(4)
-  expect(evaluations.every((event) => event.targeting_key === 'next-subject')).toBe(true)
-  expect(result.rum).toHaveLength(2)
+  expect(evaluations.reduce((total, event) => total + event.evaluation_count, 0)).toBe(12)
+  const identified = evaluations.filter((event) => event.targeting_key !== undefined)
+  expect(identified.every((event) => event.targeting_key === 'next-subject')).toBe(true)
+  expect(identified.reduce((total, event) => total + event.evaluation_count, 0)).toBe(4)
+  expect(
+    evaluations
+      .filter((event) => event.targeting_key === undefined)
+      .reduce((total, event) => total + event.evaluation_count, 0)
+  ).toBe(8)
+  expect(result.rum).toHaveLength(6)
   expect(result.customerHooks).toBe(12)
   expect(exposures).toHaveLength(2)
   expect(exposures.map((event) => event.subject.id).sort()).toEqual(['browser-subject', 'next-subject'])
@@ -113,14 +120,14 @@ for (const mode of ['online', 'rules', 'precomputed']) {
   for (const multi of [false, true]) {
     for (const scenario of [
       { name: 'disabled', activated: false, values: [true], evaluations: 4, rum: 2 },
-      { name: 'opted out', activated: true, values: [true], evaluations: 0, rum: 0 },
-      { name: 'context transitions', activated: true, values: [false, true, false], evaluations: 8, rum: 4 },
+      { name: 'opted out anonymously', activated: true, values: [true], evaluations: 4, rum: 2 },
+      { name: 'context transitions', activated: true, values: [false, true, false], evaluations: 12, rum: 6 },
     ]) {
       test(`${mode}${multi ? ' through MultiProvider' : ''}: counts real uploads for ${scenario.name}`, async ({
         page,
       }) => {
         const assignments: unknown[] = []
-        const evaluations: { evaluation_count: number }[] = []
+        const evaluations: { evaluation_count: number; targeting_key?: string }[] = []
         const exposures: unknown[] = []
         const unexpectedRequests: string[] = []
         const errors: string[] = []
@@ -138,6 +145,7 @@ for (const mode of ['online', 'rules', 'precomputed']) {
               json: {
                 data: {
                   attributes: {
+                    observeFullEvaluationData: true,
                     createdAt: '2026-10-14T00:00:00Z',
                     flags: {
                       'browser-flag': {
@@ -188,6 +196,12 @@ for (const mode of ['online', 'rules', 'precomputed']) {
         const result = await page.evaluate(() => window.telemetryTest.close())
         await page.waitForLoadState('networkidle')
         expect(evaluations.reduce((total, event) => total + event.evaluation_count, 0)).toBe(scenario.evaluations)
+        if (scenario.activated) {
+          const anonymousCount = evaluations
+            .filter((event) => event.targeting_key === undefined)
+            .reduce((total, event) => total + event.evaluation_count, 0)
+          expect(anonymousCount).toBe(scenario.values.filter(Boolean).length * 4)
+        }
         // Exposures are not supported under composed providers.
         expect(exposures).toEqual(
           multi

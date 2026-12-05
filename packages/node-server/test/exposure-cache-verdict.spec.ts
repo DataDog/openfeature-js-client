@@ -257,7 +257,7 @@ describe('exposure cache verdict', () => {
     expect(channel.publish).toHaveBeenCalledTimes(1)
   })
 
-  it('deduplicates concurrent completed evaluations', async () => {
+  it('emits every concurrent completed evaluation stamped as a miss', async () => {
     const channel = exposureChannel(true)
     const provider = new DatadogNodeServerProvider({ exposureChannel: channel })
     provider.setConfiguration(baseConfiguration())
@@ -269,11 +269,11 @@ describe('exposure cache verdict', () => {
       client.getBooleanDetails('holdout-flag', true, { targetingKey: 'subject-1' }),
     ])
     expect(results.map((result) => result.value)).toEqual([false, false])
-    expect(channel.publish).toHaveBeenCalledTimes(1)
-    expect(results.map((result) => result.flagMetadata?.__dd_exposure_cache_hit).sort()).toEqual([false, true])
+    expect(channel.publish).toHaveBeenCalledTimes(2)
+    expect(results.map((result) => result.flagMetadata?.__dd_exposure_cache_hit).sort()).toEqual([false, false])
   })
 
-  it('lets only one of many overlapping evaluations consume admission when an application hook rejects the rest', async () => {
+  it('emits every successful overlapping evaluation stamped as a miss', async () => {
     const channel = exposureChannel(true)
     const provider = new DatadogNodeServerProvider({ exposureChannel: channel })
     provider.setConfiguration(baseConfiguration())
@@ -302,11 +302,10 @@ describe('exposure cache verdict', () => {
 
     const successful = results.filter((result) => result.errorCode === undefined)
     expect(successful).toHaveLength(10)
-    expect(channel.publish).toHaveBeenCalledTimes(1)
-    expect(successful.map((result) => result.flagMetadata?.__dd_exposure_cache_hit).sort()).toEqual([
-      false,
-      ...Array.from({ length: 9 }, () => true),
-    ])
+    expect(channel.publish).toHaveBeenCalledTimes(10)
+    expect(successful.map((result) => result.flagMetadata?.__dd_exposure_cache_hit)).toEqual(
+      Array.from({ length: 10 }, () => false)
+    )
   })
 
   it('records the cache verdict even when nothing subscribes to the exposure channel', async () => {

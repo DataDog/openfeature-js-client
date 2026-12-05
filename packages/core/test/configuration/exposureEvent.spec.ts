@@ -1,5 +1,5 @@
-import type { EvaluationContext, EvaluationDetails, FlagMetadata, FlagValue } from '@openfeature/core'
-import { createExposureEvent } from '../../src/configuration/exposureEvent'
+import type { ErrorCode, EvaluationContext, EvaluationDetails, FlagMetadata, FlagValue } from '@openfeature/core'
+import { createExposureEvent, createExposureEventFromEvaluationDetails } from '../../src/configuration/exposureEvent'
 
 const context: EvaluationContext = { targetingKey: 'user-123', country: 'US' }
 
@@ -71,5 +71,22 @@ describe('createExposureEvent', () => {
     )
 
     expect(event).toBeUndefined()
+  })
+
+  it.each([
+    { reason: 'ERROR', errorCode: undefined },
+    { reason: 'TARGETING_MATCH', errorCode: 'GENERAL' as const },
+  ])('does not create an extended-details exposure for an errored evaluation: %j', ({ reason, errorCode }) => {
+    expect(
+      createExposureEventFromEvaluationDetails(context, {
+        flagKey: 'parent',
+        variant: 'on',
+        reason,
+        errorCode: errorCode as ErrorCode | undefined,
+        allocationKey: 'allocation',
+        doLog: true,
+        isPresentInAssignment: true,
+      })
+    ).toBeUndefined()
   })
 })

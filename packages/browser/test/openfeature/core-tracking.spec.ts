@@ -118,7 +118,7 @@ describe('DatadogCoreProvider tracking', () => {
     const trackingHooks = createAllDatadogTrackingHooks()
     await trackingHooks.initialize()
 
-    const provider = new DatadogCoreProvider()
+    const provider = new DatadogCoreProvider({ exposureCache: trackingHooks.exposureCache })
     provider.setConfiguration(precomputedConfiguration)
     expect(trackingHooks.hooks).toHaveLength(3)
 
@@ -148,7 +148,7 @@ describe('DatadogCoreProvider tracking', () => {
     const trackingHooks = createAllDatadogTrackingHooks()
     await trackingHooks.initialize()
 
-    const provider = new DatadogCoreProvider()
+    const provider = new DatadogCoreProvider({ exposureCache: trackingHooks.exposureCache })
     provider.setConfiguration(rulesConfiguration)
     await OpenFeature.setProviderAndWait(DOMAIN, provider, { targetingKey: 'rules-user', country: 'US' })
 
@@ -195,7 +195,7 @@ describe('DatadogCoreProvider tracking', () => {
     const { trackingHooks } = createExposureOnlyTracking()
     await trackingHooks.initialize()
 
-    const provider = new DatadogCoreProvider()
+    const provider = new DatadogCoreProvider({ exposureCache: trackingHooks.exposureCache })
     provider.setConfiguration(precomputedConfiguration)
     await OpenFeature.setProviderAndWait(DOMAIN, provider, { targetingKey: 'static-user', plan: 'free' })
 
@@ -211,7 +211,7 @@ describe('DatadogCoreProvider tracking', () => {
     const { trackingHooks } = createExposureOnlyTracking()
     await trackingHooks.initialize()
 
-    const provider = new DatadogCoreProvider()
+    const provider = new DatadogCoreProvider({ exposureCache: trackingHooks.exposureCache })
     provider.setConfiguration(precomputedConfiguration)
     await OpenFeature.setProviderAndWait(DOMAIN, provider, { targetingKey: 'static-user', plan: 'free' })
     const client = OpenFeature.getClient(DOMAIN)
@@ -232,7 +232,7 @@ describe('DatadogCoreProvider tracking', () => {
     const { trackingHooks } = createExposureOnlyTracking()
     await trackingHooks.initialize()
 
-    const provider = new DatadogCoreProvider()
+    const provider = new DatadogCoreProvider({ exposureCache: trackingHooks.exposureCache })
     provider.setConfiguration(precomputedConfiguration)
     await OpenFeature.setProviderAndWait(DOMAIN, provider, { targetingKey: 'static-user', plan: 'free' })
     const client = OpenFeature.getClient(DOMAIN)
@@ -264,7 +264,7 @@ describe('DatadogCoreProvider tracking', () => {
         rules: configuration.rules && { ...configuration.rules, fetchedAt: timeStampNow(), etag },
       })
       const initialConfiguration = withRetrievalMetadata('first')
-      const provider = new DatadogCoreProvider()
+      const provider = new DatadogCoreProvider({ exposureCache: trackingHooks.exposureCache })
       provider.setConfiguration(initialConfiguration)
       await OpenFeature.setProviderAndWait(
         DOMAIN,
@@ -301,7 +301,7 @@ describe('DatadogCoreProvider tracking', () => {
   it('deduplicates rebuilt rules while still detecting content changes', async () => {
     const { trackingHooks } = createExposureOnlyTracking()
     await trackingHooks.initialize()
-    const provider = new DatadogCoreProvider()
+    const provider = new DatadogCoreProvider({ exposureCache: trackingHooks.exposureCache })
     provider.setConfiguration(rulesConfiguration)
     await OpenFeature.setProviderAndWait(DOMAIN, provider, { targetingKey: 'rules-user', country: 'US' })
     const client = OpenFeature.getClient(DOMAIN)
@@ -349,27 +349,19 @@ describe('DatadogCoreProvider tracking', () => {
     const legacy = createExposureOnlyTracking().trackingHooks
     await legacy.initialize()
     const written = nextWrite()
-    legacy.hooks[0].finally!(
-      {
-        flagKey: 'static-flag',
-        context: { targetingKey: 'static-user', plan: 'free' },
-        providerMetadata: new DatadogCoreProvider().metadata,
-      } as never,
-      {
-        flagKey: 'static-flag',
-        value: 'static-value',
-        variant: 'static-variation',
-        flagMetadata: { allocationKey: 'static-allocation', doLog: true },
-      } as never
-    )
-    jest.advanceTimersByTime(31_000)
+    legacy.exposureCache!.set({
+      allocation: { key: 'static-allocation' },
+      flag: { key: 'static-flag' },
+      variant: { key: 'static-variation' },
+      subject: { id: 'static-user', attributes: { plan: 'free' } },
+    })
     await legacy.shutdown()
     await written
     expect(await withStore('readonly', (store) => store.getAllKeys())).toHaveLength(1)
 
     const { trackingHooks } = createExposureOnlyTracking()
     await trackingHooks.initialize()
-    const provider = new DatadogCoreProvider()
+    const provider = new DatadogCoreProvider({ exposureCache: trackingHooks.exposureCache })
     provider.setConfiguration(precomputedConfiguration)
     await OpenFeature.setProviderAndWait(DOMAIN, provider, { targetingKey: 'static-user', plan: 'free' })
     const client = OpenFeature.getClient(DOMAIN)
@@ -377,14 +369,14 @@ describe('DatadogCoreProvider tracking', () => {
     client.getStringValue('static-flag', 'default')
     jest.advanceTimersByTime(31_000)
 
-    expect(fetchMock.mock.calls.filter(([url]) => url.toString().includes('exposures'))).toHaveLength(2)
+    expect(fetchMock.mock.calls.filter(([url]) => url.toString().includes('exposures'))).toHaveLength(1)
   })
 
   it('keeps rules identities for contexts outside a mixed precomputed snapshot', async () => {
     const { trackingHooks } = createExposureOnlyTracking()
     await trackingHooks.initialize()
     const rules = rulesConfiguration.rules!
-    const provider = new DatadogCoreProvider()
+    const provider = new DatadogCoreProvider({ exposureCache: trackingHooks.exposureCache })
     provider.setConfiguration({ ...precomputedConfiguration, rules })
     await OpenFeature.setProviderAndWait(DOMAIN, provider, { targetingKey: 'rules-user', country: 'US' })
     const client = OpenFeature.getClient(DOMAIN)

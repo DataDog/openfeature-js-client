@@ -550,7 +550,7 @@ The provider and the Datadog send path share that one cache, so `shouldSend()` a
 always agree. `DatadogCoreProvider.initialize()` waits for the shared cache to load, so evaluations after
 `setProviderAndWait` see persisted entries; still call `tracking.initialize()` before evaluating so the recording
 hooks are active. Without the `exposureCache` option, evaluations carry no exposure verdict and the tracking
-hooks behave exactly as before.
+hooks cannot emit exposures because there is no immutable cache-admission decision.
 
 ### Experimentation opt-out
 
@@ -650,7 +650,7 @@ const client = OpenFeature.getClient()
 const enabled = client.getBooleanValue('new-feature', false)
 ```
 
-Only boolean `true` suppresses new evaluation events, evaluation counts, and automatic RUM flag annotations. Missing, false, null, and other types preserve telemetry. Without explicit activation, the attribute does not suppress telemetry.
+Only boolean `true` removes subject identity and evaluation context from new evaluation events and counts. Automatic RUM flag annotations remain enabled because they contain only the flag key and variant. Missing, false, null, and other types preserve full evaluation telemetry. Without explicit activation, the attribute does not anonymize telemetry.
 
 Use `OpenFeature.setContext()` to update the decision. Preserve the subject and its other attributes:
 
@@ -866,7 +866,7 @@ const tracking = composeDatadogTrackingHooks(
 
 await tracking.initialize()
 
-const provider = new DatadogCoreProvider()
+const provider = new DatadogCoreProvider({ exposureCache: tracking.exposureCache })
 provider.setConfiguration(configuration)
 
 await OpenFeature.setProviderAndWait('datadog-core', provider, context)

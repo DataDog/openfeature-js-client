@@ -503,16 +503,16 @@ describe('DatadogCoreProvider precomputed configuration', () => {
         client.getBooleanDetails('test-flag', false, context),
         client.getBooleanDetails('test-flag', false, context),
       ])
-      expect(results.map((result) => result.flagMetadata.__dd_exposure_cache_hit).sort()).toEqual([false, true])
-      expect(sink.publish).toHaveBeenCalledTimes(1)
+      expect(results.map((result) => result.flagMetadata.__dd_exposure_cache_hit).sort()).toEqual([false, false])
+      expect(sink.publish).toHaveBeenCalledTimes(2)
       expect(results[0].flagMetadata).toMatchObject({ __dd_observe_full_evaluation_data: consent })
       provider.setConfiguration(configuration)
       await client.getBooleanValue('test-flag', false, context)
-      expect(sink.publish).toHaveBeenCalledTimes(1)
+      expect(sink.publish).toHaveBeenCalledTimes(2)
       configuration.precomputed!.response.data.attributes.createdAt = new Date(Date.now() + 1).toISOString()
       provider.setConfiguration(configuration)
       await client.getBooleanValue('test-flag', false, context)
-      expect(sink.publish).toHaveBeenCalledTimes(2)
+      expect(sink.publish).toHaveBeenCalledTimes(3)
     }
   )
 

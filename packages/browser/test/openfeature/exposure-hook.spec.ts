@@ -233,7 +233,34 @@ describe('ExposureHook', () => {
     expect(evaluations[1].shouldSend()).toBe(true)
   })
 
-  it('reports selected dependencies before the root with the shared exposure decisions', async () => {
+  it('keeps the allocation fact separate from telemetry policy', async () => {
+    const provider = await startProvider()
+    const evaluations: ExposureEvaluation[] = []
+    new ExposureHook((evaluation) => evaluations.push(evaluation)).finally(
+      {
+        context: { targetingKey: 'subject' },
+        providerMetadata: provider.metadata,
+      } as HookContext,
+      {
+        flagKey: 'policy-disabled',
+        value: true,
+        variant: 'on',
+        reason: 'TARGETING_MATCH',
+        flagMetadata: {
+          __dd_allocation_key: 'allocation',
+          __dd_do_log: true,
+          __dd_exposure_cache_hit: false,
+          '__dd_telemetry_policy.exposures': 'NONE',
+        },
+      }
+    )
+
+    expect(evaluations[0].isExposure()).toBe(true)
+    expect(evaluations[0].isCacheHit()).toBe(false)
+    expect(evaluations[0].shouldSend()).toBe(false)
+  })
+
+  it('keeps the public BYOL hook root-only', async () => {
     await startProvider()
     const evaluations: ExposureEvaluation[] = []
     OpenFeature.addHooks(new ExposureHook((evaluation) => evaluations.push(evaluation)))
@@ -241,15 +268,10 @@ describe('ExposureHook', () => {
 
     client.getBooleanDetails('dependent-root', false)
 
-    expect(evaluations.map((evaluation) => evaluation.flagKey)).toEqual([
-      'dependency-parent',
-      'dependency-silent-parent',
-      'dependent-root',
-    ])
-    expect(evaluations.map((evaluation) => evaluation.isExposure())).toEqual([true, false, true])
-    expect(evaluations.map((evaluation) => evaluation.shouldSend())).toEqual([true, false, true])
+    expect(evaluations.map((evaluation) => evaluation.flagKey)).toEqual(['dependent-root'])
+    expect(evaluations.map((evaluation) => evaluation.isExposure())).toEqual([true])
+    expect(evaluations.map((evaluation) => evaluation.shouldSend())).toEqual([true])
     expect(evaluations[0].details.value).toBe(true)
-    expect(evaluations[0].getFeatures()).toEqual({ 'dependency.hook': 'parent' })
   })
 
   it('uses the root provider-bound RUM subject for dependency callbacks', async () => {
@@ -263,7 +285,7 @@ describe('ExposureHook', () => {
 
     OpenFeature.getClient().getBooleanDetails('dependent-root', false)
 
-    expect(evaluations.map((evaluation) => evaluation.targetingKey)).toEqual(['rum-user', 'rum-user', 'rum-user'])
+    expect(evaluations.map((evaluation) => evaluation.targetingKey)).toEqual(['rum-user'])
     expect(evaluations[0].context).toMatchObject({ targetingKey: 'rum-user', plan: 'pro' })
   })
 
@@ -301,12 +323,12 @@ describe('ExposureHook', () => {
 
     OpenFeature.getClient().getBooleanDetails('dependent-root', false)
 
-    expect(flagKeys).toEqual(['dependency-parent', 'dependency-silent-parent', 'dependent-root'])
+    expect(flagKeys).toEqual(['dependent-root'])
   })
 
   it('keeps reached dependency telemetry when an application after hook rejects the root', async () => {
     await startProvider()
-    const addEvaluation = jest.spyOn(FlagEvaluationAggregator.prototype, 'addEvaluation')
+    const addEvaluation = jest.spyOn(FlagEvaluationAggregator.prototype, 'addDatadogEvaluation')
     OpenFeature.addHooks({
       after: () => {
         throw new Error('application hook failed')
@@ -331,9 +353,9 @@ describe('ExposureHook', () => {
 
     OpenFeature.getClient().getBooleanDetails('dependent-silent-root', false)
 
-    expect(evaluations.map((evaluation) => evaluation.flagKey)).toEqual(['dependency-parent', 'dependent-silent-root'])
-    expect(evaluations.map((evaluation) => evaluation.isExposure())).toEqual([true, false])
-    expect(evaluations.map((evaluation) => evaluation.shouldSend())).toEqual([true, false])
+    expect(evaluations.map((evaluation) => evaluation.flagKey)).toEqual(['dependent-silent-root'])
+    expect(evaluations.map((evaluation) => evaluation.isExposure())).toEqual([false])
+    expect(evaluations.map((evaluation) => evaluation.shouldSend())).toEqual([false])
   })
 
   it('keeps customer edits to the context out of later evaluations', async () => {
