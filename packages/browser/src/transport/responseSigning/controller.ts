@@ -4,8 +4,8 @@ import type { DebugLogger } from '../../debug'
 
 /**
  * The seam between the flags fetch, the provider and the IndexedDB cache on one side, and response signing on the
- * other. The fetch, the provider and the cache use only this interface. No public option builds a controller yet, so
- * only tests pass one. PR C implements it with the chain verifier (`chain/`) and the RFC 9421 verifier.
+ * other. The fetch, the provider and the cache use only this interface. `signingController.ts` implements it with the
+ * chain verifier (`chain/`) and the RFC 9421 verifier. No public option builds a controller yet, so only tests pass one.
  */
 
 export { signingContextKey } from './context'
@@ -23,11 +23,62 @@ export type VerificationFailure =
   | 'invalid-certificate'
   | 'invalid-signature'
   | 'expired-proof'
+  // Browser only: the verifier loads as a separate chunk.
+  | 'verifier-unavailable'
+  // DRAFT: the leaf starts before the signed minimum not-before of its root.
+  | 'revoked-certificate'
+
+/**
+ * The shared reason-code table of iOS, Android and the browser: what failed, then a fix hint.
+ * `revoked-certificate` is a draft rule and keeps its earlier text.
+ */
+const FAILURES: Record<Exclude<VerificationFailure, 'revoked-certificate'>, [string, string]> = {
+  'unsupported-request': [
+    'The SDK cannot sign this request shape',
+    'Use the default flags endpoint and request options',
+  ],
+  'unavailable-crypto': ['The platform crypto API is not available', 'Use a secure (HTTPS) context'],
+  'missing-anchor': [
+    'No trusted root is configured for this site',
+    'Use the default flags endpoint without flaggingProxy',
+  ],
+  'missing-proof': [
+    'The response has no signature headers',
+    'A proxy, CDN or custom endpoint removed the signature headers, or the organization is not enrolled',
+  ],
+  'invalid-proof': ['The signature headers are present but not valid', 'A proxy or CDN changed the response headers'],
+  'response-too-large': ['The body is larger than the signed size limit', 'Contact Datadog support'],
+  'invalid-certificate': [
+    'The certificate chain does not chain to the pinned root, or a chain rule fails',
+    'The response did not come from Datadog, or the network intercepts TLS. Contact Datadog support',
+  ],
+  'invalid-signature': ['The signature does not match the request and response', 'The response changed in transit'],
+  'expired-proof': ['The proof is expired or not yet valid', 'Check the device clock'],
+  'unsupported-site': [
+    'Signing is not available on this Datadog site',
+    'Response signing supports only the staging site in this release. Production is not supported yet',
+  ],
+  // Browser only: the verifier loads as a separate chunk.
+  'verifier-unavailable': [
+    'The response signing verifier did not load',
+    'Check that the page can load the SDK chunk files',
+  ],
+}
+/** `Flag response signing failed (<code>): <what failed>. <fix hint>.` The console message of a failure. */
+export function signingFailureMessage(reason: VerificationFailure): string {
+  if (reason === 'revoked-certificate') return `Response signing: ${reason}`
+  const [what, hint] = FAILURES[reason]
+  return `Flag response signing failed (${reason}): ${what}. ${hint}.`
+}
 
 // Errors contain only fixed diagnostic codes, never request or certificate contents.
 export class ResponseVerificationError extends GeneralError {
-  constructor(readonly reason: VerificationFailure) {
-    super(`Response signing: ${reason}`)
+  constructor(
+    readonly reason: VerificationFailure,
+    /** The fixed rule code of the check that failed (the corpus `rule_code`). Debug logs only. */
+    readonly rule?: string
+  ) {
+    super(signingFailureMessage(reason))
     Object.setPrototypeOf(this, new.target.prototype)
     this.name = 'ResponseVerificationError'
   }
@@ -51,8 +102,17 @@ export interface ResponseSigningController {
   readonly mode: ResponseSigningMode
   /** The cache key prefix of this signing scope, or undefined when the cache must not persist. */
   cacheNamespace(): Promise<string | undefined>
-  /** The signed request for a flags fetch, or undefined to send the request unsigned (observe mode). */
-  prepare(url: string, headers: Record<string, string>, body: string, logger?: DebugLogger): SigningRequest | undefined
+  /**
+   * The signed request for a flags fetch, or undefined to send the request unsigned (observe mode). Async: it loads
+   * the verifier chunk and computes the request digest and the root pins.
+   */
+  prepare(
+    url: string,
+    headers: Record<string, string>,
+    body: string,
+    logger?: DebugLogger,
+    signal?: AbortSignal
+  ): Promise<SigningRequest | undefined>
   /** Read and verify the response. In required mode, a failure throws ResponseVerificationError. */
   read(
     response: Response,

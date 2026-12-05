@@ -13,7 +13,11 @@ import {
 import type { ExperimentationOptOutConfiguration } from '../openfeature/experimentation-opt-out'
 import type { DDRum } from '../openfeature/rumIntegration'
 import { createFlagsConfigurationFetcher } from '../transport/fetchConfiguration'
-import { type ResponseSigningController } from '../transport/responseSigning/controller'
+import type { ResponseSigningController } from '../transport/responseSigning/controller'
+import {
+  createResponseSigningController,
+  type SigningControllerOptions,
+} from '../transport/responseSigning/signingController'
 
 export interface EvaluationTelemetryOptOutConfiguration {
   /**
@@ -287,6 +291,14 @@ function normalizeAgeLimit(value: unknown): number | undefined {
   return typeof value === 'number' && value !== Number.POSITIVE_INFINITY ? Math.max(0, value) || 0 : undefined
 }
 
+/**
+ * INTERNAL: response signing has no public option yet. The integration tests build a signing controller through this
+ * field; it is not part of the package types.
+ */
+export interface InternalResponseSigningInit {
+  internalResponseSigning?: SigningControllerOptions
+}
+
 export function validateAndBuildFlaggingConfiguration(
   initConfiguration: FlaggingInitConfiguration,
   debug = createDebugLogger(initConfiguration.debugMode)
@@ -300,11 +312,17 @@ export function validateAndBuildFlaggingConfiguration(
   if (!trackingConfiguration) return
   if (staleAfter !== undefined && expireAfter !== undefined && staleAfter >= expireAfter)
     display.warn('`staleAfter` is not less than `expireAfter`, so flags expire before they become stale.')
-  // Response signing has no public option yet, so the provider never builds a signing controller.
+  // Response signing has no public option yet: only the internal field builds a signing controller.
+  const signingOptions = (initConfiguration as FlaggingInitConfiguration & InternalResponseSigningInit)
+    .internalResponseSigning
+  const responseSigning = signingOptions
+    ? createResponseSigningController(signingOptions, { ...initConfiguration }, debug)
+    : undefined
   return {
     staleAfter,
     expireAfter,
-    fetchFlagsConfiguration: createFlagsConfigurationFetcher(initConfiguration, undefined, debug),
+    responseSigning,
+    fetchFlagsConfiguration: createFlagsConfigurationFetcher(initConfiguration, responseSigning, debug),
     ...trackingConfiguration,
   }
 }

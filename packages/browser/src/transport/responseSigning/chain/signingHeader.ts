@@ -1,5 +1,5 @@
 import { ChainError, decodeBase64, decodeCertificate, spkiPin } from './certificate'
-import { chainTrustForEndpoint } from './endpoints'
+import { type ChainTrust, chainTrustForEndpoint } from './endpoints'
 
 /**
  * The `x-dd-feature-flags-signing` request header: the profiles this build verifies and the `pin-sha256` of each
@@ -17,7 +17,11 @@ const PROFILES = ['feature-flags-v1']
  */
 export async function signingHeaderValue(endpoint: URL): Promise<string | undefined> {
   const trust = chainTrustForEndpoint(endpoint)
-  if (!trust) return undefined
+  return trust && signingHeaderValueForTrust(trust)
+}
+
+/** The `x-dd-feature-flags-signing` value for these roots, or undefined when no root decodes. */
+export async function signingHeaderValueForTrust(trust: ChainTrust): Promise<string | undefined> {
   const pins: string[] = []
   for (const root of trust.roots) {
     try {

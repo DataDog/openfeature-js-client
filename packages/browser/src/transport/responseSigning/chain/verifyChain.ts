@@ -96,14 +96,15 @@ async function checkChain(
   requireCondition(intermediateDers.length >= 1 && intermediateDers.length <= MAX_INTERMEDIATES, 'chain-count')
   cryptoProvider()
   // Try only the bundled roots; never learn roots from the response. A root that does not decode is skipped.
-  const anchors = roots.flatMap((root) => {
+  // A loop, not flatMap: the CDN bundle targets ES2018.
+  const anchors: Uint8Array[] = []
+  for (const root of roots) {
     try {
-      return [decodeBase64(root, Number.MAX_SAFE_INTEGER)]
+      anchors.push(decodeBase64(root, Number.MAX_SAFE_INTEGER))
     } catch (error) {
       if (!(error instanceof ChainError)) throw error
-      return []
     }
-  })
+  }
   requireCondition(anchors.length > 0, 'missing-anchor')
   // The first root that verifies the chain wins. Else report the first failure that is not chain-root, and
   // chain-root only when every root gives it, as Android. With one root, this is that root's failure.
