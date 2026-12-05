@@ -36,9 +36,9 @@ import {
 } from '../../../../src/transport/responseSigning/chain/certificate'
 import { chainTrustForEndpoint } from '../../../../src/transport/responseSigning/chain/endpoints'
 import stagingRoot from '../../../../src/transport/responseSigning/chain/staging-root.json'
-import previousStagingRoot from './previous-staging-root.json'
 import { verifyChain, verifyChainWithTrust } from '../../../../src/transport/responseSigning/chain/verifyChain'
 import { bytes, loadCases, useNodeWebCrypto } from './corpus'
+import previousStagingRoot from './previous-staging-root.json'
 
 useNodeWebCrypto()
 
