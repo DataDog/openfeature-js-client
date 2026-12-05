@@ -13,7 +13,7 @@ import {
 import type { ExperimentationOptOutConfiguration } from '../openfeature/experimentation-opt-out'
 import type { DDRum } from '../openfeature/rumIntegration'
 import { createFlagsConfigurationFetcher } from '../transport/fetchConfiguration'
-import type { ResponseSigningController } from '../transport/responseSigning/controller'
+import type { ResponseSigningConfiguration, ResponseSigningController } from '../transport/responseSigning/controller'
 import {
   createResponseSigningController,
   type SigningControllerOptions,
@@ -151,6 +151,16 @@ export interface FlaggingInitConfiguration
    * configuration is loaded. See the README for the limits.
    */
   flagSelection?: FlagSelection
+
+  /**
+   * Experimental. Response signing is in preview and works only on the Datadog staging site. The API can change or be
+   * removed in a minor release, based on customer feedback.
+   *
+   * Opt-in verification of the signed assignment responses. Default: off. The verifier loads as a separate chunk only
+   * in `observe` and `required`; CDN users serve the `chunks/` directory next to `datadog-openfeature-browser.js`.
+   * @experimental
+   */
+  experimentalResponseSigning?: ResponseSigningConfiguration
 
   /**
    * Age in milliseconds at which served flags become stale (default: no limit). The age counts from when the request
@@ -292,8 +302,8 @@ function normalizeAgeLimit(value: unknown): number | undefined {
 }
 
 /**
- * INTERNAL: response signing has no public option yet. The integration tests build a signing controller through this
- * field; it is not part of the package types.
+ * INTERNAL: the integration tests build a signing controller with test roots through this field. It is not part of
+ * the package types; customers use `experimentalResponseSigning`.
  */
 export interface InternalResponseSigningInit {
   internalResponseSigning?: SigningControllerOptions
@@ -312,9 +322,10 @@ export function validateAndBuildFlaggingConfiguration(
   if (!trackingConfiguration) return
   if (staleAfter !== undefined && expireAfter !== undefined && staleAfter >= expireAfter)
     display.warn('`staleAfter` is not less than `expireAfter`, so flags expire before they become stale.')
-  // Response signing has no public option yet: only the internal field builds a signing controller.
-  const signingOptions = (initConfiguration as FlaggingInitConfiguration & InternalResponseSigningInit)
-    .internalResponseSigning
+  // The public option, or the internal field of the integration tests (it also accepts test roots).
+  const signingOptions =
+    (initConfiguration as FlaggingInitConfiguration & InternalResponseSigningInit).internalResponseSigning ??
+    (initConfiguration.experimentalResponseSigning && { mode: initConfiguration.experimentalResponseSigning.mode })
   const responseSigning = signingOptions
     ? createResponseSigningController(signingOptions, { ...initConfiguration }, debug)
     : undefined
