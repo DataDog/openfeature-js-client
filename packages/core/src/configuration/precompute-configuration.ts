@@ -176,6 +176,7 @@ export function precomputeConfiguration(
         )
         const copy = cloneJson({
           ...assignment,
+          variationType: result.metadataVariationType,
           ...(dependencyEvaluations.length === 0 ? {} : { dependencyEvaluations }),
         }) as PrecomputedFlag
         if (Array.isArray(features)) {

@@ -14,6 +14,9 @@ import { fetchRulesConfiguration } from '../../src/transport/fetchRulesConfigura
 import precomputed from '../data/precomputed-v1.json'
 import rulesWire from '../data/rules-v1-wire.json'
 
+const fullPrecomputed = structuredClone(precomputed)
+Object.assign(fullPrecomputed.data.attributes, { observeFullEvaluationData: true })
+
 const logger = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() }
 const options = {
   clientToken: 'transport-secret',
@@ -571,6 +574,7 @@ describe('browser debug-mode scenarios', () => {
   })
 
   it('explains RUM enrichment and exposure deduplication at the OpenFeature boundary', async () => {
+    fetch.mockResolvedValue(response(fullPrecomputed))
     const rum = {
       getUser: () => ({
         id: 'rum-user',
@@ -606,6 +610,7 @@ describe('browser debug-mode scenarios', () => {
   })
 
   it.each([false, true])('reads the RUM method once per handoff with debugMode=%s', async (debugMode) => {
+    fetch.mockResolvedValue(response(fullPrecomputed))
     let reads = 0
     const annotate = jest.fn(function (this: unknown) {
       expect(this).toBe(rum)
@@ -646,7 +651,13 @@ describe('browser debug-mode scenarios', () => {
     OpenFeature.getClient('debug-opt-out').getStringValue('string-flag', 'default')
     expect(events('tracking.policy').some((record) => record.details.allowed === false)).toBe(true)
     expect(events('tracking.policy').slice(-1)[0].details.reason).toBe('evaluation_telemetry_opt_out')
-    expect(events('evaluation.aggregated')).toHaveLength(0)
+    expect(events('evaluation.aggregated')).toEqual([
+      expect.objectContaining({
+        details: expect.objectContaining({
+          details: expect.objectContaining({ telemetryPolicy: { evaluations: 'ANONYMOUS', exposures: 'FULL' } }),
+        }),
+      }),
+    ])
     expect(events('exposure.decision').slice(-1)[0].details.outcome).toBe('record_only')
   })
 

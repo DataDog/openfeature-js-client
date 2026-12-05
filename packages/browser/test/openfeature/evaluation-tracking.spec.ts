@@ -43,22 +43,25 @@ describe.each(['core', 'online'] as const)('%s provider evaluation tracking', (k
     }
 
     if (kind === 'core') {
-      const provider = new DatadogCoreProvider()
-      provider.setConfiguration(configurationFromString(JSON.stringify(rulesWire)))
-      await OpenFeature.setProviderAndWait(domain, provider, { targetingKey: 'core-user', country: 'US' })
+      const exposure = createDatadogExposureLoggingHook(options)
       tracking = composeDatadogTrackingHooks(
-        createDatadogExposureLoggingHook(options),
+        exposure,
         createDatadogEvaluationLoggingHook(options),
         createDatadogRumTrackingHook()
       )
       await tracking.initialize()
+      const configuration = configurationFromString(JSON.stringify(rulesWire))
+      if (configuration.rules) configuration.rules.response.observeFullEvaluationData = true
+      const provider = new DatadogCoreProvider({ exposureCache: exposure.exposureCache })
+      provider.setConfiguration(configuration)
+      await OpenFeature.setProviderAndWait(domain, provider, { targetingKey: 'core-user', country: 'US' })
       client.addHooks(...tracking.hooks)
     } else {
+      const response = structuredClone(precomputedResponse)
+      Object.assign(response.data.attributes, { observeFullEvaluationData: true })
       const provider = new DatadogProvider({
         ...options,
-        flagConfigurationFetch: jest
-          .fn()
-          .mockResolvedValue({ ok: true, text: async () => JSON.stringify(await precomputedResponse) }),
+        flagConfigurationFetch: jest.fn().mockResolvedValue({ ok: true, text: async () => JSON.stringify(response) }),
       })
       await OpenFeature.setProviderAndWait(domain, provider, { country: 'US' })
     }
@@ -129,7 +132,7 @@ describe.each(['core', 'online'] as const)('%s provider evaluation tracking', (k
         evaluation_count: 2,
         runtime_default_used: true,
         error: { message: errorCode },
-        ...expectedContext(),
+        ...expectedContext(errorCode !== 'GENERAL'),
       })
       expect(events[0].variant).toBeUndefined()
       expect(JSON.stringify(events)).not.toContain('private@example.com')
@@ -187,7 +190,7 @@ describe.each(['core', 'online'] as const)('%s provider evaluation tracking', (k
           evaluation_count: 2,
           runtime_default_used: true,
           error: { message: 'GENERAL' },
-          ...expectedContext(),
+          ...expectedContext(false),
         }),
       ])
     )
@@ -219,7 +222,7 @@ describe.each(['core', 'online'] as const)('%s provider evaluation tracking', (k
           evaluation_count: 1,
           runtime_default_used: true,
           error: { message: 'GENERAL' },
-          ...expectedContext(),
+          ...expectedContext(stage === 'after' && kind === 'online'),
         }),
       ])
       expect(JSON.stringify(events)).not.toContain('private@example.com')
@@ -307,12 +310,21 @@ describe.each(['core', 'online'] as const)('%s provider evaluation tracking', (k
       )
   }
 
-  function expectedContext() {
-    return {
-      targeting_key: `sha256_${createHash('sha256')
-        .update(kind === 'core' ? 'core-user' : 'rum-user')
-        .digest('hex')}`,
-      context: expect.not.objectContaining({ evaluation: expect.anything() }),
-    }
+  function expectedContext(full = true) {
+    const targetingKey = kind === 'core' ? 'core-user' : 'rum-user'
+    return full
+      ? {
+          targeting_key: targetingKey,
+          context: expect.objectContaining({
+            evaluation: {
+              country: 'US',
+              ...(kind === 'online' ? { user_email: 'rum@example.com' } : {}),
+            },
+          }),
+        }
+      : {
+          targeting_key: `sha256_${createHash('sha256').update(targetingKey).digest('hex')}`,
+          context: expect.not.objectContaining({ evaluation: expect.anything() }),
+        }
   }
 })

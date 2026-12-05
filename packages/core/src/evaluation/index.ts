@@ -14,6 +14,7 @@ export {
 } from './evaluation'
 export * from './evaluationMetadata'
 export * from './experimentation-opt-out'
+export * from './extended-evaluation-details'
 export * from './matchesShard'
 export * from './precomputed-evaluation'
 export * from './rules'

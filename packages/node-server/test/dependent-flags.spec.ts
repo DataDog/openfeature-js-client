@@ -1,12 +1,21 @@
 import type { Channel } from 'node:diagnostics_channel'
-import { type ExposureEvent, type Flag, OperatorType, type UniversalFlagConfigurationV1 } from '@datadog/flagging-core'
+import {
+  type DatadogFlagEvaluationDetails,
+  type ExposureEvent,
+  encodeExtendedEvaluationDetails,
+  type Flag,
+  OperatorType,
+  rehydrateEvaluationDetails,
+  type UniversalFlagConfigurationV1,
+} from '@datadog/flagging-core'
 import type { EvaluationContext, EvaluationDetails, FlagValue } from '@openfeature/core'
 import { type JsonValue, OpenFeature } from '@openfeature/server-sdk'
-import { DatadogNodeServerProvider, DependencyTelemetrySidecar } from '../src/provider'
+import { DatadogNodeServerProvider } from '../src/provider'
+import { ExposureLoggingHook } from '../src/tracking'
 
 type DependencyEvaluationEvent = {
   context: EvaluationContext
-  details: EvaluationDetails<FlagValue>
+  details: DatadogFlagEvaluationDetails
 }
 
 describe('dependent flag exposures', () => {
@@ -20,6 +29,36 @@ describe('dependent flag exposures', () => {
     await OpenFeature.clearProviders()
   })
 
+  it('suppresses parent exposure emission when the root reason is ERROR without an error code', () => {
+    const exposureChannel = channel<ExposureEvent>()
+    const hook = new ExposureLoggingHook(undefined, exposureChannel)
+    const envelope = encodeExtendedEvaluationDetails({
+      version: 1,
+      parentEvaluations: [
+        {
+          flagKey: 'parent',
+          value: true,
+          valueType: 'boolean',
+          variant: 'on',
+          reason: 'TARGETING_MATCH',
+          doLog: true,
+          isPresentInAssignment: true,
+          exposureCacheHit: false,
+        },
+      ],
+    })
+    expect(envelope).toBeDefined()
+
+    hook.finally({ flagKey: 'root', context: { targetingKey: 'subject' } } as never, {
+      flagKey: 'root',
+      value: false,
+      reason: 'ERROR',
+      flagMetadata: { __dd_extended_evaluation_details: envelope! },
+    })
+
+    expect(exposureChannel.publish).not.toHaveBeenCalled()
+  })
+
   async function clientFor(provider: DatadogNodeServerProvider) {
     await OpenFeature.setProviderAndWait(providerName, provider)
     return OpenFeature.getClient(providerName)
@@ -29,25 +68,19 @@ describe('dependent flag exposures', () => {
     exposureChannel: Channel<ExposureEvent>,
     dependencyEvaluationChannel: Channel<DependencyEvaluationEvent>
   ): DatadogNodeServerProvider {
-    const sidecar = new DependencyTelemetrySidecar()
-    const provider = new DatadogNodeServerProvider({ exposureChannel, dependencyTelemetrySidecar: sidecar })
+    const provider = new DatadogNodeServerProvider({ exposureChannel })
+    type HookTelemetry = { parents: DatadogFlagEvaluationDetails[] }
     const publishDependencyEvaluations = (
       hookContext: { context: EvaluationContext },
-      evaluationDetails: EvaluationDetails<FlagValue>
+      evaluationDetails: EvaluationDetails<FlagValue>,
+      retainedParents: readonly DatadogFlagEvaluationDetails[] = []
     ) => {
-      for (const evaluation of sidecar.takeDependencyEvaluations(
-        evaluationDetails.flagMetadata,
-        hookContext,
-        hookContext.context
-      )) {
+      const currentParents = rehydrateEvaluationDetails(evaluationDetails).parentEvaluations
+      for (const evaluation of currentParents.length === 0 ? retainedParents : currentParents) {
         try {
           dependencyEvaluationChannel.publish({
             context: structuredClone(hookContext.context),
-            details: {
-              ...evaluation.details,
-              flagKey: evaluation.flagKey,
-              flagMetadata: evaluation.details.flagMetadata ?? {},
-            },
+            details: evaluation,
           })
         } catch {
           // Test hook mirrors the integration writer's best-effort per-record boundary.
@@ -56,26 +89,17 @@ describe('dependent flag exposures', () => {
     }
     provider.hooks?.push({
       after: (hookContext, evaluationDetails) => {
-        sidecar.associateDependencyEvaluations(hookContext, evaluationDetails.flagMetadata)
-        publishDependencyEvaluations(hookContext, evaluationDetails)
+        hookContext.hookData.set('parents', rehydrateEvaluationDetails(evaluationDetails).parentEvaluations)
       },
-      finally: publishDependencyEvaluations,
+      finally: (hookContext, evaluationDetails) =>
+        publishDependencyEvaluations(
+          hookContext,
+          evaluationDetails,
+          (hookContext.hookData as { get(key: 'parents'): HookTelemetry['parents'] | undefined }).get('parents') ?? []
+        ),
     })
     return provider
   }
-
-  it('recovers dependency evaluations by alias exactly once after metadata is replaced', () => {
-    const sidecar = new DependencyTelemetrySidecar()
-    const metadata = {}
-    const context = {}
-    const alias = {}
-    const evaluations = [{ flagKey: 'leaf', details: { value: true, reason: 'STATIC' } }]
-    sidecar.stage(metadata, context, { dependencyEvaluations: evaluations, dependencyExposures: [] })
-    sidecar.associateDependencyEvaluations(alias, metadata)
-
-    expect(sidecar.takeDependencyEvaluations({}, alias)).toEqual(evaluations)
-    expect(sidecar.takeDependencyEvaluations(metadata, alias, context)).toEqual([])
-  })
 
   it('publishes successful dependency exposures depth-first before the root', async () => {
     const exposureChannel = channel<ExposureEvent>()
@@ -153,7 +177,7 @@ describe('dependent flag exposures', () => {
       }
     )
 
-    expect(events).toEqual(['dependency:leaf', 'root-hook'])
+    expect(events).toEqual(['root-hook', 'dependency:leaf'])
   })
 
   it('keeps publishing a returned dependency batch when a subscriber throws', async () => {
@@ -451,7 +475,7 @@ describe('dependent flag exposures', () => {
     expect(exposureChannel.publish).not.toHaveBeenCalled()
   })
 
-  it('does not snapshot dependency values without evaluation subscribers', async () => {
+  it('serializes dependency values into stateless evaluation details', async () => {
     let valueReads = 0
     const value: Record<string, JsonValue> = {}
     Object.defineProperty(value, 'nested', {
@@ -475,7 +499,7 @@ describe('dependent flag exposures', () => {
       value: true,
       variant: 'on',
     })
-    expect(valueReads).toBe(0)
+    expect(valueReads).toBe(1)
   })
 
   it('isolates caller and later exposure contexts from telemetry subscriber mutation', async () => {
@@ -560,11 +584,10 @@ describe('dependent flag exposures', () => {
     ])
   })
 
-  it('preserves dependency evaluations when a hook fails before a later telemetry hook', async () => {
+  it('does not fabricate dependency evaluations when an earlier hook prevents the observer after stage', async () => {
     const exposureChannel = channel<ExposureEvent>()
     const dependencyEvaluationChannel = channel<DependencyEvaluationEvent>()
-    const sidecar = new DependencyTelemetrySidecar()
-    const provider = new DatadogNodeServerProvider({ exposureChannel, dependencyTelemetrySidecar: sidecar })
+    const provider = new DatadogNodeServerProvider({ exposureChannel })
     provider.setConfiguration(
       configuration({
         root: dependentFlag('root', ['leaf']),
@@ -576,28 +599,14 @@ describe('dependent flag exposures', () => {
       hookContext: { context: EvaluationContext },
       evaluationDetails: EvaluationDetails<FlagValue>
     ) => {
-      for (const evaluation of sidecar.takeDependencyEvaluations(
-        evaluationDetails.flagMetadata,
-        hookContext,
-        hookContext.context
-      )) {
+      for (const evaluation of rehydrateEvaluationDetails(evaluationDetails).parentEvaluations) {
         dependencyEvaluationChannel.publish({
           context: hookContext.context,
-          details: {
-            ...evaluation.details,
-            flagKey: evaluation.flagKey,
-            flagMetadata: evaluation.details.flagMetadata ?? {},
-          },
+          details: evaluation,
         })
       }
     }
-    client.addHooks({
-      after: (hookContext, evaluationDetails) => {
-        sidecar.associateDependencyEvaluations(hookContext, evaluationDetails.flagMetadata)
-        publishDependencyEvaluations(hookContext, evaluationDetails)
-      },
-      finally: publishDependencyEvaluations,
-    })
+    client.addHooks({ finally: publishDependencyEvaluations })
 
     const failed = await client.getBooleanDetails(
       'root',
@@ -619,7 +628,7 @@ describe('dependent flag exposures', () => {
       dependencyEvaluationChannel.publish.mock.calls.map(
         ([event]) => (event as DependencyEvaluationEvent).details.flagKey
       )
-    ).toEqual(['leaf'])
+    ).toEqual([])
     expect(exposureChannel.publish).not.toHaveBeenCalled()
   })
 

@@ -101,14 +101,14 @@ export function evaluateProtobufConfiguration<T extends FlagValueType>(
       ...featureEntries,
       ...(hasEvaluationFeatures ? { [HAS_EVALUATION_FEATURES_METADATA_KEY]: true } : {}),
       allocationKey: assignment.allocationKey,
-      variationType: assignment.variationType,
+      variationType: result.metadataVariationType,
       doLog: assignment.doLog,
     } as PrecomputedFlagMetadata,
   }
 }
 
 type RulesAssignmentResult =
-  | { kind: 'assignment'; assignment: PrecomputedFlag }
+  | { kind: 'assignment'; assignment: PrecomputedFlag; metadataVariationType: FlagValueType | 'integer' }
   | { kind: 'unassigned' }
   | { kind: 'error'; errorCode: ErrorCode; errorMessage?: string }
 
@@ -203,6 +203,8 @@ export function resolveProtobufAssignment(
       logger.debug('evaluated a flag', { flagKey, targetingKey, assignment: value })
       return {
         kind: 'assignment',
+        metadataVariationType:
+          (flag.variationType as number) === UFC_VARIATION_TYPE.INTEGER ? 'integer' : flagValueType,
         assignment: {
           variationValue: value,
           variationKey,

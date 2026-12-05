@@ -1,8 +1,8 @@
 import { type Context, getGlobalObject } from '@datadog/browser-core'
+import { rehydrateEvaluationDetails } from '@datadog/flagging-core'
 import type { EvaluationContext, EvaluationDetails, FlagValue, Hook, HookContext } from '@openfeature/web-sdk'
 import { createDebugLogger, type DebugConfiguration, type DebugLogger, evaluationDebug, NO_DEBUG } from '../debug'
 import { type EvaluationTelemetryPolicy, withEvaluationTelemetryPolicy } from './evaluation-telemetry-policy'
-import { getPrecomputedDependencyEvaluations } from './precomputed-dependencies'
 import type { DatadogTrackingHook } from './tracking'
 
 export interface DDRum {
@@ -84,12 +84,19 @@ export function createRumTrackingHook(policy?: EvaluationTelemetryPolicy, debug:
             evaluation.event('rum.annotation_failed', () => ({ flagKey, value: variant, error }))
           }
         }
-        for (const dependency of getPrecomputedDependencyEvaluations(details)) {
-          if (dependency.isPresentInAssignment && dependency.variant != null) {
+        const extended = rehydrateEvaluationDetails(details)
+        for (const dependency of extended.parentEvaluations) {
+          if (
+            dependency.telemetryPolicy.evaluations !== 'NONE' &&
+            dependency.errorCode === undefined &&
+            dependency.reason !== 'ERROR' &&
+            dependency.isPresentInAssignment &&
+            dependency.variant != null
+          ) {
             record(dependency.flagKey, dependency.variant)
           }
         }
-        record(details.flagKey, details.variant)
+        if (extended.telemetryPolicy.evaluations !== 'NONE') record(extended.flagKey, extended.variant!)
       },
     },
     policy,

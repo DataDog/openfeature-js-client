@@ -156,8 +156,13 @@ for (const [format, registration] of [
           results.map((result) => result.value),
           [true, true]
         )
-        assert.deepEqual(results.map((result) => result.flagMetadata.__dd_exposure_cache_hit).sort(), [false, true])
-        assert.equal(exposures.length, 1)
+        // Concurrent evaluations both retain their evaluation-time miss. The
+        // final hooks may therefore deliver duplicates before either inserts.
+        assert.deepEqual(
+          results.map((result) => result.flagMetadata.__dd_exposure_cache_hit),
+          [false, false]
+        )
+        assert.equal(exposures.length, 2)
         const retryContext = { ...context, targetingKey: 'retry-subject' }
         if (format === 'precomputed') provider.setConfiguration(precomputeConfiguration(rules, retryContext))
         const failed = await client.getBooleanDetails('test-flag', false, retryContext, {
@@ -170,9 +175,9 @@ for (const [format, registration] of [
           ],
         })
         assert.equal(failed.errorCode, 'GENERAL')
-        assert.equal(exposures.length, 1)
-        await client.getBooleanValue('test-flag', false, retryContext)
         assert.equal(exposures.length, 2)
+        await client.getBooleanValue('test-flag', false, retryContext)
+        assert.equal(exposures.length, 3)
         const changed = []
         client.addHandler('PROVIDER_CONFIGURATION_CHANGED', () => changed.push(true))
         provider.setConfiguration(configurationFromRulesBinary(new Uint8Array()))

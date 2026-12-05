@@ -110,7 +110,7 @@ const initPromise: Promise<void> = provider.initialize()
 // to `any`, making the call a type-check no-op.
 //
 // Run against the minimum supported SDK version to catch regressions early:
-//   OF_SERVER_SDK_VERSION=1.15.0 OF_CORE_VERSION=1.3.0 \
+//   OF_SERVER_SDK_VERSION=1.17.0 OF_CORE_VERSION=1.6.0 \
 //     yarn test:node-install:with-of
 //
 // biome-ignore lint/suspicious/noTsIgnore: This import must compile both with and without the optional SDK.

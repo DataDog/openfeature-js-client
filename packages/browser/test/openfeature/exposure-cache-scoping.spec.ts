@@ -79,9 +79,9 @@ describe('IndexedDB exposure cache isolation', () => {
       try {
         let provider: DatadogCoreProvider | DatadogProvider
         if (providerKind === 'core') {
-          provider = new DatadogCoreProvider()
-          provider.setConfiguration(configurationFromString(JSON.stringify(rulesWire)))
           await exposure!.initialize()
+          provider = new DatadogCoreProvider({ exposureCache: exposure!.exposureCache })
+          provider.setConfiguration(configurationFromString(JSON.stringify(rulesWire)))
         } else {
           provider = new DatadogProvider({
             ...options,

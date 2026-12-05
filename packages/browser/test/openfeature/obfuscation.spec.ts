@@ -202,8 +202,10 @@ describe('browser flag-key obfuscation', () => {
     jest.useFakeTimers()
     const rum = jest.fn()
     getGlobalObject<{ DD_RUM?: DDRum }>().DD_RUM = { addFeatureFlagEvaluation: rum }
+    const payload = response()
+    Object.assign(payload.data.attributes, { observeFullEvaluationData: true })
     fetchMock.mockImplementation(async (url: string) =>
-      url.includes('precompute-assignments') ? fetchResponse(response()) : { ok: true, status: 200 }
+      url.includes('precompute-assignments') ? fetchResponse(payload) : { ok: true, status: 200 }
     )
     await OpenFeature.setProviderAndWait(
       new DatadogProvider({
@@ -259,7 +261,7 @@ describe('browser flag-key obfuscation', () => {
         // this scenario asserts the send path, so opt back in explicitly.
         tracking = createDatadogExposureLoggingHook({ ...options, trackExposures: true })
         await tracking.initialize()
-        const core = new DatadogCoreProvider()
+        const core = new DatadogCoreProvider({ exposureCache: tracking.exposureCache })
         core.setConfiguration(await fetchPrecomputedConfiguration({ ...options, context }))
         provider = core
       }

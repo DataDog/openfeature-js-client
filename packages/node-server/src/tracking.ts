@@ -1,115 +1,22 @@
 import {
   type AssignmentCache,
   completeExposureDecision,
-  createExposureEvent,
-  type DependencyEvaluation,
-  type DependencyExposureCandidate,
+  createExposureEventFromEvaluationDetails,
+  type DatadogFlagEvaluationDetails,
   type ExposureEvent,
-  featuresWithPrefix,
-  METADATA_EXPOSURE_FEATURE_PREFIX,
   prepareExposureDecision,
+  rehydrateEvaluationDetails,
   timeStampNow,
+  updateParentExposureCacheVerdicts,
 } from '@datadog/flagging-core'
-import type { EvaluationContext, FlagMetadata } from '@openfeature/core'
-import type { EvaluationDetails, FlagValue, Hook, HookContext, ResolutionDetails } from '@openfeature/server-sdk'
-
-type PreparedDependencyExposure = {
-  details: Omit<EvaluationDetails<FlagValue>, 'value'> & { value?: FlagValue }
-  event: ExposureEvent
-}
-
-type PreparedDependencyTelemetry = {
-  dependencyEvaluations: readonly DependencyEvaluation[]
-  dependencyExposures: readonly PreparedDependencyExposure[]
-}
-
-type StagedDependencyTelemetry = PreparedDependencyTelemetry & {
-  rootMetadata: object
-  rootContext: object
-}
-
-/**
- * Associates a completed dependency trace with the root result's metadata and evaluation context.
- * Evaluation and exposure hooks consume their respective batches from the same root lifecycle.
- * @internal
- */
-export class DependencyTelemetrySidecar {
-  private readonly batchesByMetadata = new WeakMap<object, StagedDependencyTelemetry>()
-  private readonly batchesByContext = new WeakMap<object, StagedDependencyTelemetry>()
-  private readonly evaluationAliases = new WeakMap<object, StagedDependencyTelemetry>()
-
-  constructor(readonly collectDependencyEvaluations = true) {}
-
-  stage(rootMetadata: object, rootContext: object, telemetry: PreparedDependencyTelemetry): void {
-    if (telemetry.dependencyEvaluations.length > 0 || telemetry.dependencyExposures.length > 0) {
-      const batch = { ...telemetry, rootMetadata, rootContext }
-      this.batchesByMetadata.set(rootMetadata, batch)
-      this.batchesByContext.set(rootContext, batch)
-    }
-  }
-
-  associateDependencyEvaluations(alias: object, metadata: object | undefined): void {
-    const batch = metadata === undefined ? undefined : this.batchesByMetadata.get(metadata)
-    if (batch !== undefined && batch.dependencyEvaluations.length > 0) {
-      this.evaluationAliases.set(alias, batch)
-    }
-  }
-
-  takeDependencyEvaluations(
-    metadata: object | undefined,
-    alias?: object,
-    context?: object
-  ): readonly DependencyEvaluation[] {
-    const batch =
-      (metadata === undefined ? undefined : this.batchesByMetadata.get(metadata)) ??
-      (alias === undefined ? undefined : this.evaluationAliases.get(alias)) ??
-      (context === undefined ? undefined : this.batchesByContext.get(context))
-    if (batch === undefined) {
-      return []
-    }
-    if (alias !== undefined) this.evaluationAliases.delete(alias)
-    const evaluations = batch.dependencyEvaluations
-    batch.dependencyEvaluations = []
-    if (batch.dependencyExposures.length === 0) {
-      this.deleteBatch(batch)
-    }
-    return evaluations
-  }
-
-  takeDependencyExposures(metadata: object | undefined): readonly PreparedDependencyExposure[] {
-    if (metadata === undefined) {
-      return []
-    }
-    const batch = this.batchesByMetadata.get(metadata)
-    if (batch === undefined) return []
-    const exposures = batch.dependencyExposures
-    batch.dependencyExposures = []
-    if (batch.dependencyEvaluations.length === 0) this.deleteBatch(batch)
-    return exposures
-  }
-
-  discardDependencyExposures(metadata: object | undefined): void {
-    if (metadata === undefined) {
-      return
-    }
-    const batch = this.batchesByMetadata.get(metadata)
-    if (batch === undefined) {
-      return
-    }
-    batch.dependencyExposures = []
-    if (batch.dependencyEvaluations.length === 0) {
-      this.deleteBatch(batch)
-    }
-  }
-
-  private deleteBatch(batch: StagedDependencyTelemetry): void {
-    if (this.batchesByMetadata.get(batch.rootMetadata) === batch) this.batchesByMetadata.delete(batch.rootMetadata)
-    if (this.batchesByContext.get(batch.rootContext) === batch) this.batchesByContext.delete(batch.rootContext)
-  }
-}
-
-/** Structural contract: separately bundled entrypoints must not depend on class-private identity. @internal */
-export type DependencyTelemetrySidecarApi = Pick<DependencyTelemetrySidecar, keyof DependencyTelemetrySidecar>
+import type {
+  EvaluationContext,
+  EvaluationDetails,
+  FlagMetadata,
+  FlagValue,
+  Hook,
+  HookContext,
+} from '@openfeature/server-sdk'
 
 export function stripAssignmentToken(context: EvaluationContext): EvaluationContext {
   if (!('dd_assignment_token' in context)) return context
@@ -121,44 +28,34 @@ export function stripAssignmentToken(context: EvaluationContext): EvaluationCont
   )
 }
 
-export function stageDependencyTelemetry(
+/** Capture immutable parent cache verdicts in the serialized evaluation result. */
+export function prepareParentExposureDecisions(
   context: EvaluationContext,
-  rootDetails: ResolutionDetails<FlagValue>,
-  dependencyEvaluations: readonly DependencyEvaluation[],
-  exposureCandidates: readonly DependencyExposureCandidate[],
-  exposureCache: AssignmentCache | undefined,
-  sidecar: DependencyTelemetrySidecarApi
+  details: { flagMetadata?: FlagMetadata },
+  exposureCache: AssignmentCache | undefined
 ): void {
-  const rootMetadata = rootDetails.flagMetadata
-  if (rootMetadata === undefined) {
-    return
-  }
-  const prepared: PreparedDependencyExposure[] = []
-  for (const evaluation of exposureCandidates) {
-    const details = {
-      ...evaluation.details,
-      flagKey: evaluation.flagKey,
-      flagMetadata: (evaluation.details.flagMetadata ?? {}) as FlagMetadata,
-    }
-    const exposure = prepareExposure(context, details, exposureCache)
-    if (exposure !== undefined) prepared.push(exposure)
-  }
-  sidecar.stage(rootMetadata, context, {
-    dependencyEvaluations,
-    dependencyExposures: prepared,
+  const metadata = details.flagMetadata
+  if (metadata === undefined || exposureCache === undefined) return
+  updateParentExposureCacheVerdicts(metadata, (parent) => {
+    const event = createExposureEventFromEvaluationDetails(stripAssignmentToken(context), parent)
+    return event === undefined ? undefined : exposureCache.has(event)
   })
 }
 
 export function prepareExposure(
   context: EvaluationContext,
-  details: PreparedDependencyExposure['details'],
+  details: Pick<EvaluationDetails<FlagValue>, 'flagKey' | 'variant' | 'flagMetadata'>,
   exposureCache: AssignmentCache | undefined
-): PreparedDependencyExposure | undefined {
+): void {
   try {
-    const event = createExposureEvent(stripAssignmentToken(context), details)
+    const extended = rehydrateEvaluationDetails({
+      ...details,
+      value: false,
+      reason: 'UNKNOWN',
+    } as EvaluationDetails<boolean>)
+    const event = createExposureEventFromEvaluationDetails(stripAssignmentToken(context), extended)
     if (event === undefined) return
-    if (exposureCache) prepareExposureDecision(details.flagMetadata, exposureCache, event)
-    return { details, event }
+    if (exposureCache && details.flagMetadata) prepareExposureDecision(details.flagMetadata, exposureCache, event)
   } catch {
     // Exposure preparation is best effort and must not affect assignment or evaluation telemetry.
     return
@@ -176,71 +73,42 @@ export interface ExposureSink {
  * channel, so the verdict stays correct with Datadog exposure logging off.
  */
 export class ExposureLoggingHook implements Hook {
-  private readonly pending = new WeakMap<Readonly<HookContext<FlagValue>>, EvaluationDetails<FlagValue>>()
-
   constructor(
     private readonly exposureCache: AssignmentCache | undefined,
-    private readonly exposureChannel: ExposureSink,
-    private readonly dependencyTelemetrySidecar: DependencyTelemetrySidecarApi
+    private readonly exposureChannel: ExposureSink
   ) {}
 
-  after(hookContext: Readonly<HookContext<FlagValue>>, evaluationDetails: EvaluationDetails<FlagValue>): void {
-    this.pending.set(hookContext, evaluationDetails)
-  }
-
-  error(hookContext: Readonly<HookContext<FlagValue>>): void {
-    const evaluationDetails = this.pending.get(hookContext)
-    const metadata = evaluationDetails?.flagMetadata
-    // A later hook failure rolls back transactional exposures, but dependency
-    // evaluation telemetry remains observable from the root finally lifecycle.
-    this.dependencyTelemetrySidecar.discardDependencyExposures(metadata)
-    this.pending.delete(hookContext)
-  }
-
-  finally(hookContext: Readonly<HookContext<FlagValue>>): void {
-    // Older supported OpenFeature versions pass only hook hints to finally.
-    // Capture the successful result in after and discard it on any later error.
-    const evaluationDetails = this.pending.get(hookContext)
-    this.pending.delete(hookContext)
-    if (evaluationDetails == null || evaluationDetails.errorCode !== undefined) {
+  finally(hookContext: Readonly<HookContext<FlagValue>>, evaluationDetails: EvaluationDetails<FlagValue>): void {
+    if (
+      evaluationDetails == null ||
+      evaluationDetails.errorCode !== undefined ||
+      evaluationDetails.reason === 'ERROR'
+    ) {
       return
     }
-    const metadata = evaluationDetails.flagMetadata as FlagMetadata | undefined
-    if (metadata !== undefined) {
-      const dependencyExposures = this.dependencyTelemetrySidecar.takeDependencyExposures(metadata)
-      for (const dependencyExposure of dependencyExposures) {
-        this.completeExposure(dependencyExposure.details, dependencyExposure.event)
-      }
-    }
-    const details: EvaluationDetails<FlagValue> = {
+    const details = {
       ...evaluationDetails,
       flagKey: evaluationDetails.flagKey ?? hookContext?.flagKey ?? '',
     }
-    const exposureEvent = createExposureEvent(stripAssignmentToken(hookContext?.context ?? {}), details)
-    if (exposureEvent !== undefined) {
-      this.completeExposure(details, exposureEvent)
+    // Complete the root's shared decision before reading its final immutable verdict.
+    completeExposureDecision(details)
+    const extended = rehydrateEvaluationDetails(details)
+    const context = stripAssignmentToken(hookContext?.context ?? {})
+    for (const record of extended.parentEvaluations) {
+      const exposureEvent = createExposureEventFromEvaluationDetails(context, record)
+      if (exposureEvent !== undefined) this.completeExposure(record, exposureEvent)
     }
+    const rootExposureEvent = createExposureEventFromEvaluationDetails(context, extended)
+    if (rootExposureEvent !== undefined) this.completeExposure(extended, rootExposureEvent)
   }
 
-  private completeExposure(
-    details: Omit<EvaluationDetails<FlagValue>, 'value'> & { value?: FlagValue },
-    exposureEvent: ExposureEvent
-  ): void {
-    // One check-and-record after successful finalization; concurrent or nested
-    // evaluations of the same assignment cannot both be admitted.
+  private completeExposure(details: DatadogFlagEvaluationDetails, exposureEvent: ExposureEvent): void {
     try {
-      const sharedDecision = completeExposureDecision(details)
-      const metadata = details.flagMetadata as FlagMetadata | undefined
-      if (metadata?.__dd_do_log !== true || metadata.__dd_exposure_cache_hit !== false) {
-        return
-      }
+      if (details.telemetryPolicy.exposures !== 'FULL' || details.exposureCacheHit !== false) return
       if (this.exposureChannel.hasSubscribers) {
-        // Features stay off the cache entry: a features change must not turn a
-        // repeat exposure into a new one.
-        const features = featuresWithPrefix(metadata, METADATA_EXPOSURE_FEATURE_PREFIX)
         const exposure = {
           ...exposureEvent,
-          ...(features && { features }),
+          ...(details.features?.exposureEvent && { features: details.features.exposureEvent }),
           timestamp: timeStampNow(),
         }
         // Never publish caller-owned objects. If structured cloning rejects an
@@ -248,7 +116,7 @@ export class ExposureLoggingHook implements Hook {
         const telemetryExposure = cloneForTelemetry(exposure)
         if (telemetryExposure !== undefined) this.exposureChannel.publish(telemetryExposure)
       }
-      if (!sharedDecision) this.exposureCache?.set(exposureEvent)
+      this.exposureCache?.set(exposureEvent)
     } catch {
       // Exposure reporting must never break the evaluation.
     }

@@ -6,6 +6,7 @@ import {
   configurationToPrecomputedString,
 } from '../../src/configuration/precomputed-wire'
 import { parsePrecomputedConfigurationResponse } from '../../src/configuration/wire-validation'
+import { rehydrateEvaluationDetails } from '../../src/evaluation/extended-evaluation-details'
 import { getPrecomputedDependencyEvaluations } from '../../src/evaluation/precomputed-dependencies'
 import { evaluatePrecomputedConfiguration } from '../../src/evaluation/precomputed-evaluation'
 
@@ -758,5 +759,14 @@ describe('precomputed dependent flags', () => {
         },
       },
     ])
+    expect(
+      rehydrateEvaluationDetails({ ...result, flagKey: 'root', flagMetadata: result.flagMetadata ?? {} })
+        .parentEvaluations[0]
+    ).toMatchObject({
+      flagKey: 'parent',
+      reason: 'ERROR',
+      errorCode: 'GENERAL',
+      errorMessage: 'Path-specific failure',
+    })
   })
 })
