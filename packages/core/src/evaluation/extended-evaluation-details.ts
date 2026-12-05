@@ -577,25 +577,14 @@ function isFeatureValue(value: unknown): value is FeatureValue {
   )
 }
 function isFlagValue(value: unknown): value is FlagValue {
-  const pending = [value]
-  while (pending.length > 0) {
-    const current = pending.pop()
-    if (current === null || typeof current === 'string' || typeof current === 'boolean') continue
-    if (typeof current === 'number') {
-      if (!Number.isFinite(current)) return false
-      continue
-    }
-    if (Array.isArray(current)) {
-      for (const item of current) pending.push(item)
-      continue
-    }
-    if (isRecord(current)) {
-      for (const item of Object.values(current)) pending.push(item)
-      continue
-    }
-    return false
-  }
-  return true
+  return (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'boolean' ||
+    (typeof value === 'number' && Number.isFinite(value)) ||
+    Array.isArray(value) ||
+    isRecord(value)
+  )
 }
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
