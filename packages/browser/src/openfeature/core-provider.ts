@@ -1,3 +1,4 @@
+import { display } from '@datadog/browser-core'
 import type {
   AssignmentCache,
   EvaluationDiagnostics,
@@ -120,8 +121,34 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     return this.flagsConfiguration
   }
 
-  setConfiguration(configuration: FlagsConfiguration): void {
+  /**
+   * Return true after installing a decoded capability; context and opt-out validation still apply.
+   * Return false without changing the active configuration when no capability was decoded.
+   */
+  setConfiguration(configuration: FlagsConfiguration): boolean {
+    if (
+      typeof configuration !== 'object' ||
+      configuration === null ||
+      (!configuration.rules && !configuration.precomputed)
+    ) {
+      this.debug.event('configuration.rejected', () => ({
+        reason: 'no_decoded_capability',
+        stage: 'installation',
+        action: 'retain_previous_configuration',
+        configurationError: configuration?.configurationError,
+        rulesError: configuration?.rulesError,
+        precomputedError: configuration?.precomputedError,
+      }))
+      display.warn(
+        'DatadogCoreProvider rejected a configuration with no decoded capability; active configuration unchanged'
+      )
+      return false
+    }
     const hadEvaluatableConfiguration = this.canEvaluateCurrentContext()
+    const error =
+      this.context === undefined
+        ? undefined
+        : toOpenFeatureError(getFlagsConfigurationError(configuration, this.context, this.experimentationOptOutMode))
     this.flagsConfiguration = configuration
     this.flagsConfigurationId = this.computeConfigurationId(configuration)
     this.debug.event('configuration.installed', () => ({
@@ -131,20 +158,18 @@ export class DatadogCoreProvider extends DatadogProviderBase {
       context: this.context,
     }))
 
-    if (this.context === undefined) return
+    if (this.context === undefined) return true
 
-    const error = toOpenFeatureError(
-      getFlagsConfigurationError(configuration, this.context, this.experimentationOptOutMode)
-    )
     if (error) {
       this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
-      return
+      return true
     }
 
     if (!hadEvaluatableConfiguration) {
       this.events.emit(ProviderEvents.Ready)
     }
     this.events.emit(ProviderEvents.ConfigurationChanged)
+    return true
   }
 
   protected debugEvaluationFields(): Record<string, unknown> {
