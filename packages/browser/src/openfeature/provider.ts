@@ -63,6 +63,7 @@ import { createLifecycleTelemetry } from './lifecycleTelemetry'
 import { DatadogProviderBase } from './provider-base'
 import { createProviderTracking, type ProviderTracking } from './provider-tracking'
 import { enrichEvaluationContextWithRumUser } from './rumIntegration'
+import { omitEvaluationTimestamp } from './stable-flag-metadata'
 import { runTrackingLifecycleOperation } from './tracking'
 
 /**
@@ -861,15 +862,17 @@ export class DatadogProvider extends DatadogProviderBase {
           errorCode: ErrorCode.GENERAL,
           errorMessage: verificationMessage,
         }
-      : evaluatePrecomputedConfiguration(
-          unverified ? undefined : this.flagsConfiguration,
-          type,
-          flagKey,
-          defaultValue,
-          context,
-          this.experimentationOptOutMode,
-          _logger,
-          diagnostics
+      : omitEvaluationTimestamp(
+          evaluatePrecomputedConfiguration(
+            unverified ? undefined : this.flagsConfiguration,
+            type,
+            flagKey,
+            defaultValue,
+            context,
+            this.experimentationOptOutMode,
+            _logger,
+            diagnostics
+          )
         )
     // A well-formed context is waiting for usable assignments, not invalid.
     const awaitingAssignments =
