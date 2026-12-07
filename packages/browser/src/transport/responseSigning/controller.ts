@@ -5,7 +5,7 @@ import type { DebugLogger } from '../../debug'
 /**
  * The seam between the flags fetch, the provider and the IndexedDB cache on one side, and response signing on the
  * other. The fetch, the provider and the cache use only this interface. `signingController.ts` implements it with the
- * chain verifier (`chain/`) and the RFC 9421 verifier. No public option builds a controller yet, so only tests pass one.
+ * chain verifier (`chain/`) and the RFC 9421 verifier. The `experimentalResponseSigning` option builds one.
  */
 
 export { signingContextKey } from './context'
@@ -122,7 +122,8 @@ export interface VerifiedResponse {
 }
 
 export interface ResponseSigningController {
-  readonly mode: ResponseSigningMode
+  /** A controller means signing is on: for `off`, pass no controller. */
+  readonly mode: Exclude<ResponseSigningMode, 'off'>
   /** The cache key prefix of this signing scope, or undefined when the cache must not persist. */
   cacheNamespace(): Promise<string | undefined>
   /**

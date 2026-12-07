@@ -32,7 +32,7 @@ export const VERIFIER_LOAD_TIMEOUT_MS = 5000
 
 const OBSERVE_UNSUPPORTED_SITE_MESSAGE = `${signingFailureMessage('unsupported-site')} Flags are not verified, and requests are sent without signing.`
 
-/** INTERNAL: no public option builds a controller yet. */
+/** The controller options that `experimentalResponseSigning` gives, and test-only trust. */
 export interface SigningControllerOptions {
   mode: ResponseSigningMode
   /** @internal Tests only: roots and host instead of the endpoint table. */

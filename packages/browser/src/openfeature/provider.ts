@@ -191,11 +191,13 @@ export class DatadogProvider extends DatadogProviderBase {
     this.hooks = this.tracking.hooks
     this.exposureCache = this.tracking.exposureCache
 
-    if (hasIndexedDB() && this.configuration?.responseSigning?.mode !== 'required') {
+    const signing = this.configuration?.responseSigning
+    if (hasIndexedDB() && signing?.mode !== 'required') {
       this.flagsCache = new IndexedDBFlagsCache(
         options.clientToken,
         canonicalizeFlagSelection(options.flagSelection).selection,
-        this.configuration?.responseSigning?.cacheNamespace,
+        // Bound: the cache calls it without the controller as `this`.
+        signing && (() => signing.cacheNamespace()),
         this.debug
       )
     }
