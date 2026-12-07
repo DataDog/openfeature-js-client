@@ -1,11 +1,5 @@
 import { AsnConvert } from '@peculiar/asn1-schema'
-import {
-  AuthorityKeyIdentifier,
-  Certificate,
-  ExtendedKeyUsage,
-  KeyUsage,
-  SubjectKeyIdentifier,
-} from '@peculiar/asn1-x509'
+import { Certificate, ExtendedKeyUsage, KeyUsage, SubjectKeyIdentifier } from '@peculiar/asn1-x509'
 import type { VerificationFailure } from '../controller'
 
 /**
@@ -241,16 +235,39 @@ function checkDer(bytes: Uint8Array): void {
 }
 /** An extension value that checkDer has accepted, as `schema`. A schema or round-trip failure is `rule`. */
 function parseDer<T>(bytes: Uint8Array, schema: new () => T, rule: ChainRule): T {
-  let value: T
   try {
-    value = AsnConvert.parse(buffer(bytes), schema, {
+    const value = AsnConvert.parse(buffer(bytes), schema, {
       berOptions: { maxDepth: 24, maxNodes: 512, maxContentLength: MAX_CERTIFICATE },
     })
-  } catch {
-    throw new ChainError(rule)
+    // serialize can throw too, for example on an iPAddress GeneralName that is not 4, 8 or 16 bytes.
+    if (equal(bytes, AsnConvert.serialize(value))) return value
+  } catch {}
+  throw new ChainError(rule)
+}
+/** The [start, end) content bounds of a minimal DER header at `offset`, inside `limit`, or undefined. */
+function header(der: Uint8Array, offset: number, limit: number): [number, number] | undefined {
+  if (offset + 2 > limit) return undefined
+  let length = der[offset + 1]
+  let start = offset + 2
+  if (length & 128) {
+    const count = length & 127
+    if (count < 1 || count > 3 || start + count > limit || der[start] === 0) return undefined
+    length = 0
+    for (let i = 0; i < count; i++) length = length * 256 + der[start++]
+    if (length < 128) return undefined
   }
-  requireCondition(equal(bytes, AsnConvert.serialize(value)), rule)
-  return value
+  return start + length <= limit ? [start, start + length] : undefined
+}
+/**
+ * The keyIdentifier of an AKI value, as libdd-rc reads it (x509-parser): a SEQUENCE that starts with [0]. libdd-rc
+ * ignores the fields and bytes after [0] (authorityCertIssuer, authorityCertSerialNumber, other data), so this does
+ * not read them. Undefined when the value is not a SEQUENCE or [0] is not its first item.
+ */
+function authorityKeyIdentifier(der: Uint8Array): Uint8Array | undefined {
+  const sequence = der[0] === 48 ? header(der, 0, der.length) : undefined
+  if (!sequence || der[sequence[0]] !== 128) return undefined
+  const identifier = header(der, sequence[0], sequence[1])
+  return identifier && der.slice(identifier[0], identifier[1])
 }
 
 /** Convert strictly minimal, positive P-256 DER integers to WebCrypto's fixed-width signature, or undefined. */
@@ -402,7 +419,8 @@ export function checkProfile(decoded: DecodedCertificate, role: Role, index = 0)
   const extensions = new Map<string, Extension>()
   for (const extension of decoded.certificate.tbsCertificate.extensions!) {
     encoding(!extensions.has(extension.extnID))
-    checkDer(new Uint8Array(extension.extnValue.buffer))
+    // libdd-rc reads only the start of the AKI (see authorityKeyIdentifier), so its other bytes have no DER rule.
+    if (extension.extnID !== '2.5.29.35') checkDer(new Uint8Array(extension.extnValue.buffer))
     requireCondition(!FORBIDDEN_EXTENSIONS.includes(extension.extnID), 'unsupported-constraint')
     requireCondition(!extension.critical || KNOWN_EXTENSIONS.includes(extension.extnID), 'critical-extension')
     extensions.set(extension.extnID, extension)
@@ -425,14 +443,8 @@ export function checkProfile(decoded: DecodedCertificate, role: Role, index = 0)
   }
   let aki: Uint8Array | undefined
   if (akiExtension) {
-    const identifier = parseDer(value(akiExtension), AuthorityKeyIdentifier, 'key-identifier')
-    aki = identifier.keyIdentifier ? new Uint8Array(identifier.keyIdentifier.buffer) : undefined
-    requireCondition(
-      identifier.authorityCertIssuer === undefined &&
-        identifier.authorityCertSerialNumber === undefined &&
-        keyIdentifier(aki),
-      'key-identifier'
-    )
+    aki = authorityKeyIdentifier(value(akiExtension))
+    requireCondition(keyIdentifier(aki), 'key-identifier')
   }
   // RC profile: nameConstraints only on an intermediate, critical (RFC 5280 section 4.2.1.10), permitted only.
   let permitted: string[] | undefined

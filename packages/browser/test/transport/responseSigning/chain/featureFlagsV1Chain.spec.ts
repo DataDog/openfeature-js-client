@@ -19,8 +19,8 @@ const FILES: Record<string, { sha256: string; cases: number }> = {
   'v1-alg-mixed.json': { sha256: '295c6425484a2c857096c1d91add09ac8abe97410c62b14c3e2b3e4a87b7b48e', cases: 81 },
   'v1-cert-ecdsa.json': { sha256: '969f011dd13a22102f67223dec24d8f2315512b22de00874ebda607b80f8485b', cases: 11 },
   'v1-der.json': { sha256: '5346fad154a96df36a9f06f87beb37b32c709ba2ec5be622fc07a7f665fcd197', cases: 97 },
-  'v1-fuzz-regressions.json': { sha256: '2770352ca7f7ed9cffdefb4023fc290c69869709398594f12b3b8912b45331fb', cases: 83 },
-  'v1-integers.json': { sha256: '4c4165aab1539e2f22f1916e0b741a72fddc2bcc6932d92d5b26eeebb2c003fc', cases: 58 },
+  'v1-fuzz-regressions.json': { sha256: 'a55a0abe09233c8b4367ade4e840e889402ee73a67a8f71d3763f7d4247220ed', cases: 83 },
+  'v1-integers.json': { sha256: 'befb8ab02da65d27dfef178c91d20cbedc3723591be18521c403fcaefece06d0', cases: 63 },
   'v1-limbo.json': { sha256: '88426134267af31abd28fff71a1834a3a7d4b26d5b18ff846de7f759ab606fc8', cases: 297 },
   'v1-rc-profile.json': { sha256: '78e03ad3cea48d15555b63979e9764119368ac1a64bf469749e4829667a40263', cases: 131 },
   'v1-rules.json': { sha256: '28bcf6c927cc3e976a2164f1c668886a5f732d8b10c502070e3739fdb0c477fe', cases: 83 },
@@ -50,7 +50,7 @@ async function run(vector: Case) {
   )
 }
 
-test('the case files match the pinned hashes and counts: 1,135 cases', () => {
+test('the case files match the pinned hashes and counts: 1,140 cases', () => {
   expect(
     readdirSync(CORPUS_DIRECTORY)
       .filter((name) => name.endsWith('.json'))
@@ -61,7 +61,7 @@ test('the case files match the pinned hashes and counts: 1,135 cases', () => {
     expect([name, createHash('sha256').update(raw).digest('hex')]).toEqual([name, sha256])
     expect([name, JSON.parse(raw.toString()).cases.length]).toEqual([name, cases])
   }
-  expect(Object.values(FILES).reduce((total, { cases }) => total + cases, 0)).toBe(1135)
+  expect(Object.values(FILES).reduce((total, { cases }) => total + cases, 0)).toBe(1140)
 })
 
 describe.each(Object.keys(FILES))('%s', (name) => {

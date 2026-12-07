@@ -351,6 +351,43 @@ describe('certificate profile', () => {
   )
   test('a leaf AKI that is not the intermediate SKI is rejected', () =>
     rejects({ leaf: [eku(CODE_SIGNING), akiExtension(new Uint8Array(20).fill(0x42))] }, 'key-identifier'))
+  // libdd-rc (x509-parser) reads the [0] keyIdentifier at the start of the AKI SEQUENCE and ignores what follows.
+  describe('AKI fields after the keyIdentifier, as libdd-rc reads them', () => {
+    const der = (tag: string, hex: string) => `${tag}${(hex.length / 2).toString(16).padStart(2, '0')}${hex}`
+    /** A leaf AKI of `before`, [0] intermediate SKI and `after` in a SEQUENCE, then `trailing`. */
+    const leafAki = (nodes: Nodes, before: string, after: string, trailing = '') => {
+      const identifier = der('80', Buffer.from(nodes.intermediates[0].ski).toString('hex'))
+      const aki = new Extension({
+        extnID: '2.5.29.35',
+        critical: false,
+        extnValue: new OctetString(Buffer.from(der('30', before + identifier + after) + trailing, 'hex')),
+      })
+      nodes.leaf = forge(templates.leaf, nodes.intermediates[0], [eku(CODE_SIGNING), aki], [], LEAF_LIFETIME)
+    }
+    test.each([
+      ['a 7-byte iPAddress authorityCertIssuer', der('a1', der('87', '01020304050607'))],
+      ['an authorityCertIssuer without a serial number', der('a1', der('87', '01020304'))],
+      ['an authorityCertSerialNumber without an issuer', der('82', '2a')],
+      ['an empty authorityCertIssuer', der('a1', '')],
+      ['an authorityCertIssuer that is not DER', der('a1', 'ff0500')],
+      ['an unknown [3] field', der('83', '00')],
+    ])('%s is accepted', async (_name, after) => {
+      expect(await verify({}, (nodes) => leafAki(nodes, '', after))).toMatchObject({ ok: true })
+    })
+    test('bytes after the AKI SEQUENCE are accepted', async () => {
+      expect(await verify({}, (nodes) => leafAki(nodes, '', '', '0500'))).toMatchObject({ ok: true })
+    })
+    test.each([
+      ['an authorityCertIssuer', der('a1', der('87', '01020304'))],
+      ['an authorityCertSerialNumber', der('82', '2a')],
+    ])('%s before the keyIdentifier is key-identifier', async (_name, before) => {
+      expect(await verify({}, (nodes) => leafAki(nodes, before, ''))).toEqual({
+        ok: false,
+        reason: 'invalid-certificate',
+        rule: 'key-identifier',
+      })
+    })
+  })
   test.each([
     ['intermediate', (nodes: Nodes) => nodes.intermediates[0].ski],
     ['root', (nodes: Nodes) => nodes.root.ski],
