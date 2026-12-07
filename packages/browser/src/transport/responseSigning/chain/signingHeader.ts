@@ -27,7 +27,8 @@ export async function signingHeaderValueForTrust(trust: ChainTrust): Promise<str
     try {
       pins.push(await spkiPin(decodeCertificate(decodeBase64(root, Number.MAX_SAFE_INTEGER))))
     } catch (error) {
-      // As verifyChain: a root that does not decode is skipped. Without WebCrypto there is no pin either.
+      // A root that is not canonical base64 or fails the certificate encoding rules gets no pin, as verifyChain
+      // skips it. Without WebCrypto there is no pin either.
       if (!(error instanceof ChainError)) throw error
     }
   }

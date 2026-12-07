@@ -483,6 +483,31 @@ describe('certificate profile', () => {
       anchorKey: pin(nodes.root.der),
     })
   })
+  // 'AAAA' is canonical base64 (3 bytes) but not a certificate.
+  test('a bundled root with bad DER is skipped when another root decodes', async () => {
+    const nodes = chain()
+    expect(
+      await verifyChainWithTrust(
+        nodes.leaf.der,
+        nodes.intermediates.map(({ der }) => der),
+        { roots: ['AAAA', b64(nodes.root)], host: HOST },
+        NOW,
+        AT_NOW
+      )
+    ).toMatchObject({ ok: true, anchorKey: pin(nodes.root.der) })
+  })
+  test('when no bundled root decodes, the first one fails its encoding rule', async () => {
+    const nodes = chain()
+    expect(
+      await verifyChainWithTrust(
+        nodes.leaf.der,
+        nodes.intermediates.map(({ der }) => der),
+        { roots: ['AAAA'], host: HOST },
+        NOW,
+        AT_NOW
+      )
+    ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'certificate-encoding' })
+  })
   test('a leaf without the endpoint host is leaf-site-host', async () => {
     const nodes = chain()
     expect(

@@ -99,7 +99,9 @@ async function checkChain(
 ): Promise<{ leaf: ParsedCertificate; leafKey: CryptoKey; anchorKey: string }> {
   requireCondition(intermediateDers.length >= 1 && intermediateDers.length <= MAX_INTERMEDIATES, 'chain-count')
   cryptoProvider()
-  // Try only the bundled roots; never learn roots from the response. A root that does not decode is skipped.
+  // Try only the bundled roots; never learn roots from the response. A root that is not canonical base64 is
+  // skipped here, and missing-anchor means none is left. checkPath skips a root with bad DER, unless no root
+  // decodes: then the first one fails its encoding rule, as in the reference verifier.
   // A loop, not flatMap: the CDN bundle targets ES2018.
   const anchors: Uint8Array[] = []
   for (const root of roots) {
