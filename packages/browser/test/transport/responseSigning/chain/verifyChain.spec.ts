@@ -1118,7 +1118,11 @@ describe('names and DER bounds of the reference reader (ci/response_signing_cert
     return `3082${(content.length / 2).toString(16).padStart(4, '0')}${content}`
   }
   const privateExtension = (hex: string) =>
-    new Extension({ extnID: '1.3.6.1.4.1.99999.2', critical: false, extnValue: new OctetString(Buffer.from(hex, 'hex')) })
+    new Extension({
+      extnID: '1.3.6.1.4.1.99999.2',
+      critical: false,
+      extnValue: new OctetString(Buffer.from(hex, 'hex')),
+    })
   test('a noncritical extension value nested to depth 24 is accepted', () =>
     accepts({ leaf: [eku(CODE_SIGNING), privateExtension(nested(25))] }))
   test('a noncritical extension value nested to depth 25 is certificate-encoding', () =>
@@ -1133,14 +1137,19 @@ describe('names and DER bounds of the reference reader (ci/response_signing_cert
 
 describe('strict DER in a noncritical private extension value (PROFILE.md Check order 2.1)', () => {
   const privateValue = (hex: string) =>
-    new Extension({ extnID: '1.3.6.1.4.1.99999.3', critical: false, extnValue: new OctetString(Buffer.from(hex, 'hex')) })
+    new Extension({
+      extnID: '1.3.6.1.4.1.99999.3',
+      critical: false,
+      extnValue: new OctetString(Buffer.from(hex, 'hex')),
+    })
   test('a minimal value is accepted', () => accepts({ leaf: [eku(CODE_SIGNING), privateValue('30020500')] }))
   test.each([
     ['a long-form length below 128 (30 81 02)', '3081020500'],
     ['a long-form length with a leading zero octet (30 82 00 80)', `30820080${'0500'.repeat(64)}`],
     ['a high-tag-number form (1f 01 00)', '30031f0100'],
   ])('%s is certificate-encoding', (_name, hex) =>
-    rejects({ leaf: [eku(CODE_SIGNING), privateValue(hex)] }, 'certificate-encoding'))
+    rejects({ leaf: [eku(CODE_SIGNING), privateValue(hex)] }, 'certificate-encoding')
+  )
 })
 
 describe('check order (PROFILE.md Check order 2.4, 6 and 7)', () => {
@@ -1180,11 +1189,20 @@ describe('check order (PROFILE.md Check order 2.4, 6 and 7)', () => {
 // libdd-rc has one set of roots: the path ends at the root whose SKI is the next AKI, and no other root is checked.
 describe('several bundled roots', () => {
   const run = (nodes: Nodes, roots: string[], host = HOST) =>
-    verifyChainWithTrust(nodes.leaf.der, nodes.intermediates.map(({ der }) => der), { roots, host }, NOW, AT_NOW)
+    verifyChainWithTrust(
+      nodes.leaf.der,
+      nodes.intermediates.map(({ der }) => der),
+      { roots, host },
+      NOW,
+      AT_NOW
+    )
   test('a root off the path that fails its own profile is not checked', async () => {
     const nodes = chain()
     const badRoot = forge(templates.root, 'self', [caBasic(2), eku(PRIVATE_EKU)])
-    expect(await run(nodes, [b64(badRoot), b64(nodes.root)])).toMatchObject({ ok: true, anchorKey: pin(nodes.root.der) })
+    expect(await run(nodes, [b64(badRoot), b64(nodes.root)])).toMatchObject({
+      ok: true,
+      anchorKey: pin(nodes.root.der),
+    })
   })
   test('a root off the path first does not hide a later failure under the issuing root', async () => {
     const nodes = chain()
