@@ -565,6 +565,35 @@ describe('evaluation telemetry opt-out', () => {
     expect(events('exposures')[0]).toMatchObject({ subject: { attributes: { [attribute]: true } } })
   })
 
+  it.each([
+    { optedOut: true, expireAfter: 1000 },
+    { optedOut: false, expireAfter: 1000 },
+    { optedOut: true, expireAfter: 0 },
+    { optedOut: false, expireAfter: 0 },
+  ])('keeps the subject decision when expireAfter retires flags with %p', async ({ optedOut, expireAfter }) => {
+    const provider = new DatadogProvider({
+      ...options,
+      enableEvaluationTelemetryOptOutParameter: true,
+      expireAfter,
+      flagConfigurationFetch: jest
+        .fn()
+        .mockResolvedValue({ ok: true, text: async () => JSON.stringify(await precomputedResponse) }),
+    })
+    const ready = OpenFeature.setProviderAndWait(domain, provider, { targetingKey: 'user', [attribute]: optedOut })
+    // A limit of 0 rejects the flags at installation; otherwise the timer retires them.
+    if (expireAfter === 0) await expect(ready).rejects.toThrow('The flags are older than expireAfter')
+    else await ready
+    jest.advanceTimersByTime(expireAfter)
+
+    expect(provider.status).toBe(ProviderStatus.ERROR)
+    expect(OpenFeature.getClient(domain).getBooleanDetails('boolean-flag', false)).toMatchObject({
+      value: false,
+      reason: 'ERROR',
+    })
+    jest.advanceTimersByTime(31_000)
+    expect(evaluationCount()).toBe(optedOut ? 0 : 1)
+  })
+
   function events(track: string): Record<string, unknown>[] {
     return uploads.mock.calls
       .filter(([url]) => url.includes(`/${track}`))

@@ -1,11 +1,21 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
+const path = require('node:path')
 const { evaluate } = require('@datadog/flagging-core')
-const { getClientFingerprint } = require('../packages/browser/cjs')
+const { loadOpenFeature } = require('./openfeature.cjs')
+const { getClientFingerprint } = require(
+  path.join(process.env.NODE_INSTALL_REPOSITORY, 'packages/browser/cjs/client-fingerprint')
+)
 const { configurationFromString, configurationToString } = require('@datadog/openfeature-node-server/rules-based')
-const fixture = require('../packages/browser/test/data/rules-v1-wire.json')
-const providerConfiguration = require('../packages/core/test/ffe-system-test-data/ufc-config.json')
+const fixture = require('./fixtures/rules-v1-wire.json')
+const providerConfiguration = require('./fixtures/ufc-config.json')
 const logger = { debug() {}, info() {}, warn() {}, error() {} }
+
+assert.equal(loadOpenFeature(require), undefined)
+assert.equal(
+  Object.keys(require.cache).some((file) => /[/\\]@openfeature[/\\]/.test(file)),
+  false
+)
 
 for (const name of ['precomputed-fetch', 'precomputed-fetch-rules-based']) {
   test(`${name} bundle fetches compatible precomputed assignments without protobuf`, async () => {

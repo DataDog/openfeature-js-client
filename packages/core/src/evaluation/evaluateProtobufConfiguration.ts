@@ -27,6 +27,7 @@ import { DependencyGraphError, FlagConfigurationError, InvalidContextError, Targ
 import { createEvaluationTimestampMetadata } from './evaluationMetadata'
 import { type ExperimentationOptOutPolicy, excludesExperimentAt, needsActivation } from './experimentation-opt-out'
 import { getOwnProperty } from './getOwnProperty'
+import { MIN_INDEXED_LIST_LENGTH } from './membership-index'
 import type { DependencyExposureTransaction } from './rules'
 import { compareVersions, isParsedVersion, parseVersion } from './semver'
 import { sha256 } from './sha256'
@@ -646,8 +647,48 @@ function variationValueCase(
   throw new FlagConfigurationError('Unsupported variation type')
 }
 
+type InternedStringIndex = {
+  /** The string table the members were read from. */
+  strings: string[]
+  /** The strings before the first invalid index: the only ones the scan can reach. */
+  members: ReadonlySet<string>
+  /** The first invalid string index. The scan throws there unless an earlier element matches. */
+  invalidIndex: number | undefined
+}
+
+// Decoded configurations are not mutated after decoding, so the index list's identity is the
+// key. The index also records its string table, and a list read through another table is
+// indexed again.
+const internedStringIndexes = new WeakMap<number[], InternedStringIndex>()
+const sha256Indexes = new WeakMap<Uint8Array[], ReadonlySet<string>>()
+const SHA256_DIGEST_LENGTH = 32
+
 function containsInternedString(indexes: number[], value: string, strings: string[]): boolean {
-  return indexes.some((index) => atIndex(strings, index, 'condition string') === value)
+  if (indexes.length < MIN_INDEXED_LIST_LENGTH) {
+    return indexes.some((index) => atIndex(strings, index, 'condition string') === value)
+  }
+  let index = internedStringIndexes.get(indexes)
+  if (index?.strings !== strings) {
+    const members = new Set<string>()
+    let invalidIndex: number | undefined
+    for (let position = 0; position < indexes.length; position++) {
+      // Skip holes, as the scan's Array.some does.
+      if (!(position in indexes)) continue
+      const stringIndex = indexes[position]
+      const member = strings[stringIndex]
+      if (member === undefined) {
+        invalidIndex = stringIndex
+        break
+      }
+      members.add(member)
+    }
+    index = { strings, members, invalidIndex }
+    internedStringIndexes.set(indexes, index)
+  }
+  if (index.members.has(value)) return true
+  // Throw the scan's error at the element where the scan throws.
+  if (index.invalidIndex !== undefined) atIndex(strings, index.invalidIndex, 'condition string')
+  return false
 }
 
 function safeInteger(value: bigint, description: string): number {
@@ -683,5 +724,21 @@ function jsonValueAt(configuration: PreparedRulesResponse, index: number): FlagV
 }
 
 function containsBytes(values: Uint8Array[], value: Uint8Array): boolean {
-  return values.some((candidate) => compareBytes(candidate, value) === 0)
+  if (values.length < MIN_INDEXED_LIST_LENGTH) {
+    return values.some((candidate) => compareBytes(candidate, value) === 0)
+  }
+  let index = sha256Indexes.get(values)
+  if (!index) {
+    // Only a 32-byte entry can equal a digest, so other entries are not keyed.
+    index = new Set(values.filter((candidate) => candidate.length === SHA256_DIGEST_LENGTH).map(bytesKey))
+    sha256Indexes.set(values, index)
+  }
+  return index.has(bytesKey(value))
+}
+
+/** One UTF-16 code unit per byte: equal keys mean equal length and equal bytes, as compareBytes. */
+function bytesKey(bytes: Uint8Array): string {
+  let key = ''
+  for (let index = 0; index < bytes.length; index++) key += String.fromCharCode(bytes[index])
+  return key
 }

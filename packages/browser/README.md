@@ -130,6 +130,80 @@ backoff is added; responses that request a longer delay are not retried. It does
 network, CORS, and CSP failures as `TypeError`, so the wrapper cannot separate those causes. For timeout only, pass
 `withTimeout(globalThis.fetch, 5_000)` directly as `flagConfigurationFetch`.
 
+### Flag age limits
+
+Two optional limits control how long the provider uses flags without a fresh response from the server. Both are in
+milliseconds, and both are off by default.
+
+| Limit         | Past the limit                       | Status  | Reason  | Error code |
+| ------------- | ------------------------------------ | ------- | ------- | ---------- |
+| `staleAfter`  | The provider still serves the flags. | `STALE` | `STALE` | none       |
+| `expireAfter` | The provider serves default values.  | `ERROR` | `ERROR` | `GENERAL`  |
+
+```javascript
+new DatadogProvider({
+  ...options,
+  staleAfter: 60 * 60 * 1000, // 1 hour: serve with reason STALE
+  expireAfter: 24 * 60 * 60 * 1000, // 24 hours: serve defaults
+})
+```
+
+- `expireAfter` limits how long a network that blocks, drops or stalls flag responses can keep old flags in use.
+  `staleAfter` only tells the application that the flags are old.
+- The values are in milliseconds: `60` means 60 ms, not 60 seconds. A negative value or `NaN` is treated as 0.
+  `staleAfter: 0` marks every served value `STALE`. `expireAfter: 0` serves no flags. `Infinity`, or a value that is not
+  a number, such as a string, means no limit.
+- If `staleAfter` is not less than `expireAfter`, the provider logs a warning. The flags then expire without a stale
+  period: at the same age, `expireAfter` wins.
+- Both ages count from when the request for the flags was sent, the stored fetch time. This also applies to flags from
+  the persisted cache or `initialFlagsConfiguration`, so after a reload the provider waits only for the rest of each
+  limit. Flags without a stored fetch time count from when the provider first uses them.
+
+Past `staleAfter`:
+
+- Evaluations return the flag value and variant with reason `STALE` and no error code. `STALE` replaces the server
+  reason. Exposures, evaluation telemetry and RUM record these evaluations.
+- From `READY`, the provider changes to `STALE` and emits `PROVIDER_STALE` one time. It logs one info message.
+- During a context change, the status stays `RECONCILING`, and the provider emits no `PROVIDER_STALE`. Evaluations can
+  still return `STALE`. When the change ends, the status comes from the result: `READY` for a response younger than
+  `staleAfter`, and `STALE` for an older response or for a fallback after a failed fetch.
+- A response that arrives already past `staleAfter`, but younger than `expireAfter`, is installed and cached. The
+  initialize or context change call succeeds, and the provider changes to `STALE`.
+- After a failed refresh, the provider is already `STALE` while it serves the previous flags. Those flags keep their
+  reason until they reach `staleAfter`, and then return `STALE`. The provider emits no new event.
+- Only a new response younger than `staleAfter` restores `READY`.
+
+Past `expireAfter`:
+
+- The provider changes to `ERROR`, emits `PROVIDER_ERROR`, and returns default values with reason `ERROR` and error code
+  `GENERAL`. This also happens while a refresh is still in flight. A new successful response restores `READY`, or
+  `STALE` if it is already past `staleAfter`.
+- After the provider has signaled the limit, a context change moves it to `RECONCILING`. If its request stalls, it stays
+  `RECONCILING`. Evaluations still return default values.
+- Once the limit passes, a failed refresh for the same context reports the `expireAfter` error, except an assignment
+  authorization rejection, which is reported as itself. A failure for another context reports its own error.
+- The provider does not install flags that are already at or past the limit when they arrive: cached flags, or a network
+  response whose stored fetch time is at least `expireAfter` old. It also does not install cached flags that have a
+  stored fetch time that is not a finite number. When such flags are the configuration to install, the initialize or
+  context change call rejects, and the provider returns default values until it receives new flags. The provider does
+  not write such a response to the persisted cache.
+- The provider fetches flags only at initialization and when the evaluation context changes. It does not refresh on its
+  own. Call `OpenFeature.setContext(...)` more often than `expireAfter`, or every flag returns its default value once the
+  limit passes.
+
+Timers and clocks, for both limits:
+
+- After the provider installs flags, its timer uses a monotonic clock. A device clock that is set back during the
+  session can still extend a limit when the provider reinstalls flags from memory, or when an evaluation runs before a
+  late timer. The age of flags at installation, for example flags from the persisted cache after a reload, comes from
+  the device clock: a device clock that is set back before then can extend it. In some browsers the monotonic clock does
+  not advance while the device sleeps. If the device clock was also set back during the session, a limit can then pass
+  late, by up to the time the device slept.
+- While the tab or device sleeps, timers can run late, so event handlers can receive `PROVIDER_STALE` or
+  `PROVIDER_ERROR` late. Evaluations still return `STALE` or default values on time, unless the device clock was set
+  back during the session. Reaching `expireAfter` can produce more than one `PROVIDER_ERROR` event, for example when a
+  context change then fails.
+
 ### Flag selection
 
 Use `flagSelection` to load only the flags that match a set of tags or key patterns:
@@ -363,7 +437,7 @@ OpenFeature.addHooks(
 ```
 
 - `isExposure()` is true when the evaluation succeeded and selected an allocation that logs exposures, repeats
-  included.
+  included. It is false for every evaluation through a provider created with `recordExposures: false`.
 - `isCacheHit()` is true when this subject was already exposed to the same flag, allocation, variant and serial ID.
 - `shouldSend()` is true for a new or changed exposure: exactly what the SDK sends to Datadog.
 - `getFeatures()` returns the read-only `HOOK` features of the selected split, such as `holdout.key` and
@@ -379,6 +453,57 @@ hit, so `shouldSend()` stays false and Datadog does not log the exposure again.
 Set `trackExposures: false` to stop sending exposure events to Datadog only. The hook still receives every
 evaluation, `shouldSend()` keeps its results, and the cache keeps recording. `enableExposureLogging` is deprecated
 and superseded by `trackExposures`; when both are set, `trackExposures` wins.
+
+#### Evaluate without recording (peeking)
+
+To evaluate a flag now, for example to choose content, and record the exposure later, create a second provider
+with `recordExposures: false` and `trackEvaluations: false`, and register it under its own domain. Both options
+default to `true` and apply only to that provider, on `DatadogProvider` and `DatadogCoreProvider`:
+
+- `recordExposures: false`: the provider's evaluations are not exposures. Nothing is sent to the exposure intake,
+  the exposure cache is neither read nor written, and `ExposureHook` reports `isExposure()`, `isCacheHit()` and
+  `shouldSend()` as false. This is stronger than `trackExposures: false`, which still records exposures without
+  sending them.
+- `trackEvaluations: false`: no flag evaluation events are sent and no RUM feature flag evaluations are added. With
+  `DatadogProvider`, the RUM user still enriches the evaluation context. `DatadogCoreProvider` never reads the RUM
+  user.
+
+Both also apply to shared hooks from `createDatadogExposureLoggingHook`, `createDatadogEvaluationLoggingHook` and
+`createDatadogRumTrackingHook`. They can only turn recording off: they do not re-enable tracking that other options
+turn off. Flag values and assignments are unchanged, and a later evaluation of the same flag through a provider with
+the defaults records the exposure as new.
+
+These options are not aliases of the existing tracking options. `trackEvaluations` is not a successor of
+`enableFlagEvaluationTracking` the way `trackExposures` is of `enableExposureLogging`:
+
+| Option                                | Exposure intake | Exposure cache and `ExposureHook`         | Flag evaluation events          | RUM feature flag evaluations    | RUM user in the context (`DatadogProvider`) |
+| ------------------------------------- | --------------- | ----------------------------------------- | ------------------------------- | ------------------------------- | ------------------------------------------- |
+| `trackExposures: false`               | Off             | Still recorded                            | Unchanged                       | Unchanged                       | Unchanged                                   |
+| `recordExposures: false`              | Off             | Not read or written; `isExposure()` false | Unchanged                       | Unchanged                       | Unchanged                                   |
+| `enableFlagEvaluationTracking: false` | Unchanged       | Unchanged                                 | Off for the provider's own hook | Unchanged                       | Unchanged                                   |
+| `enableRumFeatureFlagTracking: false` | Unchanged       | Unchanged                                 | Unchanged                       | Off for the provider's own hook | Off                                         |
+| `trackEvaluations: false`             | Unchanged       | Unchanged                                 | Off, also through shared hooks  | Off, also through shared hooks  | Unchanged                                   |
+
+```javascript
+const options = { clientToken: 'client-token', applicationId: 'application-id', site: 'datadoghq.com' }
+await OpenFeature.setProviderAndWait(new DatadogProvider(options), context)
+// No context of its own: the peek domain follows the global context.
+await OpenFeature.setProviderAndWait(
+  'peek',
+  new DatadogProvider({ ...options, recordExposures: false, trackEvaluations: false })
+)
+
+const variant = OpenFeature.getClient('peek').getStringValue('checkout-layout', 'control') // nothing recorded
+// Later, when the subject sees the content:
+OpenFeature.getClient().getStringValue('checkout-layout', 'control') // records the exposure
+```
+
+Register the peek domain without a context of its own. `OpenFeature.setContext()` does not update a domain that
+was given its own context, so after a login the peek client would keep evaluating for the previous subject.
+
+Each `DatadogProvider` fetches its assignments separately, so a peek provider doubles the assignment requests. Around a
+configuration publish, the two providers can hold different assignments, and the peeked variant can differ from the
+one recorded later.
 
 Exposures require a Datadog provider registered directly with OpenFeature, or wrapped in `DatadogDevtools`.
 Composed providers such as OpenFeature's `MultiProvider` are not supported: their child hooks finish before the
@@ -771,6 +896,8 @@ await tracking.shutdown()
 The exposure controller accepts the same `trackExposures` option as `DatadogProvider` (default `true`; the deprecated
 `enableExposureLogging` alias behaves identically). With `trackExposures: false` it runs record-only: nothing is
 sent to Datadog, but the shared cache keeps recording so `ExposureHook` verdicts stay correct.
+`recordExposures` is a provider option, not a controller option: pass it to `DatadogCoreProvider`. The controller
+ignores it.
 
 `tracking.initialize()` loads the exposure deduplication cache and starts the included hooks' transports, timers, and subscriptions. Exposure and evaluation hooks do not collect events until initialization completes; creating their controllers does not start those resources. Initialization is a no-op for hooks without a lifecycle, such as RUM tracking.
 
