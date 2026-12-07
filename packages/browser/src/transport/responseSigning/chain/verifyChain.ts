@@ -28,8 +28,11 @@ import { type ChainTrust, chainTrustForEndpoint } from './endpoints'
 
 /** The chain header entries, and the intermediates of a built path (libdd-rc `MAX_INTERMEDIATES`). */
 const MAX_INTERMEDIATES = 6
-/** The longest leaf validity, notAfter - notBefore, in seconds: 72 h + 5 min. */
-const MAX_LEAF_LIFETIME_SECONDS = 259_500
+/**
+ * The longest leaf validity, notAfter - notBefore, in seconds: 120 days + 5 min. It was 72 h; it is 120 days until
+ * the leaf rotator ships.
+ */
+const MAX_LEAF_LIFETIME_SECONDS = 120 * 86_400 + 300
 
 /** The RFC 9421 `created` and `expires` of the proof, Unix seconds. Every certificate validity must contain them. */
 export interface ProofWindow {
@@ -196,7 +199,7 @@ async function checkPath(
     'name-constraints-permitted'
   )
   requireCondition(leaf.names!.includes(host), 'leaf-site-host')
-  // As the edge and the issuance policy: a leaf lives at most 72 h, plus 5 min of backdating. Leaf only.
+  // A leaf lives at most 120 days, plus 5 min of backdating, until the leaf rotator ships. Leaf only.
   requireCondition(leaf.notAfter - leaf.notBefore <= MAX_LEAF_LIFETIME_SECONDS, 'leaf-lifetime')
   // not_before <= now < not_after, not_before <= created, expires <= not_after, for every certificate.
   requireCondition(

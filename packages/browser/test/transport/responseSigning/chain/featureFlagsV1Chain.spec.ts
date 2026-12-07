@@ -23,8 +23,8 @@ const FILES: Record<string, { sha256: string; cases: number }> = {
   'v1-integers.json': { sha256: 'befb8ab02da65d27dfef178c91d20cbedc3723591be18521c403fcaefece06d0', cases: 63 },
   'v1-limbo.json': { sha256: '88426134267af31abd28fff71a1834a3a7d4b26d5b18ff846de7f759ab606fc8', cases: 297 },
   'v1-rc-profile.json': { sha256: 'cf335afddc0f5a42055135519132d3f951e34f3a311af1595332f47cfb5ea9c8', cases: 131 },
-  'v1-rules.json': { sha256: '522890ff18683e411082758dab0f6a3c851b19f1aac61baac844b781f968692e', cases: 95 },
-  'v1-validity.json': { sha256: '61e495ffba9e6c32dfe875b44391222804187b6226530d7161a8a12f2ea28083', cases: 32 },
+  'v1-rules.json': { sha256: '5d51463b6dac79042b95adadda1f277420af30063f1f395398b50b1c2d5ed70b', cases: 95 },
+  'v1-validity.json': { sha256: '51f62568c6da7e86114abe4332bcf4ff607ff3c7670fcbd7c62fb81f370cee6d', cases: 32 },
   'v1-wycheproof-p1363.json': {
     sha256: 'db437ab9399e92e1d70e3199dc1c80d92e219f3823d0e23fd05c59cd8ebf1871',
     cases: 262,

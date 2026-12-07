@@ -18,7 +18,7 @@ const directory = join(__dirname, '../../ffe-response-signing-v1-data/response-s
  * ffe-system-test-data#95 at 97dbcf6c9a042de4ab6740ee95daffdff44d10ab. Update with the submodule pin, after a review of
  * the corpus changes.
  */
-const MANIFEST_SHA256 = 'e5885b7ba51e09f07c31585c334d7c0b209d29b8a631e69aa243246d27108207'
+const MANIFEST_SHA256 = 'c60a1079c1321f841de6edc0889d602d90b89d5cf3e84a7b6cfeff812fee10df'
 /** The chain rules of PROFILE.md rule 8, which the caller checks after the RFC 9421 verifier. */
 const CHAIN_RULES = new Set([
   'certificate-encoding',

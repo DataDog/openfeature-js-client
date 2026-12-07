@@ -78,7 +78,7 @@ const akiExtension = (value: Uint8Array) =>
   ext('2.5.29.35', false, new AuthorityKeyIdentifier({ keyIdentifier: new KeyIdentifier(value) }))
 const rawExtension = (id: string, hex: string) =>
   new Extension({ extnID: id, critical: true, extnValue: new OctetString(Buffer.from(hex, 'hex')) })
-/** forge() starts a leaf 1 h before NOW, so this lifetime gives a 72 h leaf, inside the 72 h + 5 min limit. */
+/** forge() starts a leaf 1 h before NOW, so this lifetime gives a 72 h leaf, inside the 120 days + 5 min limit. */
 const LEAF_LIFETIME = 71 * 3600
 function forge(
   templateBase64: string,
@@ -227,12 +227,23 @@ describe('limits', () => {
       rule: 'certificate-size',
     })
   })
-  test('a leaf lifetime of 72 h + 5 min + 1 s is rejected', async () => {
-    expect(
-      await verify({}, (nodes) => {
-        nodes.leaf = forge(templates.leaf, nodes.intermediates[0], [eku(CODE_SIGNING)], [], 3600 * 71 + 301)
-      })
-    ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'leaf-lifetime' })
+  describe('the leaf lifetime limit: 120 days + 5 min, until the leaf rotator ships', () => {
+    const LIMIT = 120 * 86_400 + 300
+    // The CAs live 200 days, so the leaf stays inside their validity. forge() starts a leaf 1 h before NOW.
+    const withLeafSpan = (span: number) => {
+      const long = 200 * 86_400
+      const root = forge(templates.root, 'self', [caBasic(2)], [], long)
+      const upper = forge(templates.upper, root, [caBasic(1)], [], long)
+      const lower = forge(templates.lower, upper, [caBasic(0)], [], long)
+      const leaf = forge(templates.leaf, lower, [eku(CODE_SIGNING)], [], span - 3600)
+      return verifyNodes({ root, intermediates: [lower, upper], leaf })
+    }
+    test('a leaf of exactly 120 days + 5 min is accepted', async () => {
+      expect(await withLeafSpan(LIMIT)).toMatchObject({ ok: true })
+    })
+    test('a leaf of 120 days + 5 min + 1 s is rejected', async () => {
+      expect(await withLeafSpan(LIMIT + 1)).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'leaf-lifetime' })
+    })
   })
 })
 
