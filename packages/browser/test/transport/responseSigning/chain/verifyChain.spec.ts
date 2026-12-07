@@ -35,6 +35,7 @@ import { chainTrustForEndpoint } from '../../../../src/transport/responseSigning
 import stagingRoot from '../../../../src/transport/responseSigning/chain/staging-root.json'
 import { verifyChain, verifyChainWithTrust } from '../../../../src/transport/responseSigning/chain/verifyChain'
 import { bytes, loadCases, useNodeWebCrypto } from './corpus'
+import stagingUs1 from './staging-us1-chain.json'
 
 useNodeWebCrypto()
 
@@ -680,8 +681,9 @@ describe('feature-flags-v1 algorithm rules', () => {
 })
 
 describe('endpoint table', () => {
-  const STAGING_ROOT_SHA256 = 'ea20c4296cb15a5ca06ab2a66fa477bc46084cc35793a2d7484128d134156d0b'
-  test('the staging root is the Remote Config test root Attestation Root R1, without an AKI', () => {
+  // The Remote Config root R1: the same certificate as r1.crt of libdd-rc rc-x509-roots.
+  const STAGING_ROOT_SHA256 = 'dd6943ca4f8395eb7ea2cccae04cab3274db9b4b5808d66ad89665ea2a04c681'
+  test('the staging root is the Remote Config root Attestation Root R1, with its own SKI as AKI', () => {
     const der = Buffer.from(stagingRoot.certificateDerBase64, 'base64')
     expect(createHash('sha256').update(der).digest('hex')).toBe(STAGING_ROOT_SHA256)
     expect(stagingRoot.sha256).toBe(STAGING_ROOT_SHA256)
@@ -692,9 +694,27 @@ describe('endpoint table', () => {
     expect(certificate.verify(certificate.publicKey)).toBe(true)
     const anchor = parseCertificate(decodeBase64(stagingRoot.certificateDerBase64, 4096), 'anchor')
     expect(Buffer.from(anchor.ski).toString('hex')).toBe(stagingRoot.subjectKeyIdentifier)
-    // No pathLenConstraint, and no AKI: the root AKI is optional in the profile.
+    // No pathLenConstraint. Self-signed: the AKI is its own SKI.
     expect(anchor.pathLength).toBeUndefined()
-    expect(anchor.aki).toBeUndefined()
+    expect(Buffer.from(anchor.aki!).toString('hex')).toBe(stagingRoot.subjectKeyIdentifier)
+  })
+  test('the us1 staging chain (leaf, A1, S1) verifies under the staging root, inside the leaf validity', async () => {
+    const at = (iso: string) => Date.parse(iso) / 1000
+    for (const [now, expected] of [
+      [at('2026-12-08T00:00:00Z'), { ok: true }],
+      [at('2027-03-07T16:18:11Z'), { ok: true }],
+      [at('2027-03-07T16:18:12Z'), { ok: false, reason: 'expired-proof', rule: 'certificate-time' }],
+    ] as const) {
+      expect(
+        await verifyChain(
+          bytes(stagingUs1.leaf_b64),
+          stagingUs1.intermediates_b64.map(bytes),
+          new URL('https://preview.ff-cdn.datad0g.com/precompute-assignments'),
+          now,
+          { created: now, expires: now }
+        )
+      ).toMatchObject(expected)
+    }
   })
   test('the staging endpoint has exactly the staging root and host; no other endpoint has trust', () => {
     expect(chainTrustForEndpoint(new URL('https://preview.ff-cdn.datad0g.com/precompute-assignments'))).toEqual({
