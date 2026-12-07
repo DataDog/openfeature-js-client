@@ -34,9 +34,12 @@ const flagValue = await client.getBooleanValue('my-flag', false)
 ## Context updates
 
 `OpenFeature.setContext()` compares the context after RUM user enrichment and the normalized assignment
-token (`dd_assignment_token`). Equivalent updates share a pending assignment download. Once the provider
-is ready, an equivalent update reuses the current assignments without downloading again.
+token (`dd_assignment_token`). An equivalent update joins a pending assignment download and can remain
+pending if the same transport request stalls. The SDK relies on the transport's timeout behavior by
+default. For npm installations, see
+[how to bound each request attempt with `withTimeout`](https://docs.datadoghq.com/feature_flags/client/javascript/#set-a-timeout-and-retries-for-flag-configuration-requests).
 
+Once the provider is ready, an equivalent update reuses the current assignments without downloading again.
 A change to the effective context or assignment token downloads new assignments. An equivalent update
 also retries after an error or a stale cache fallback. Contexts that use custom JSON serialization skip
 deduplication. The browser provider has no dedicated forced-refresh method for unchanged inputs.

@@ -5,6 +5,7 @@
 import { TextDecoder, TextEncoder } from 'node:util'
 import * as browserCore from '@datadog/browser-core'
 import { display } from '@datadog/browser-core'
+import { ProviderStatus } from '@openfeature/web-sdk'
 import type { DebugLogger } from '../../../src/debug'
 import type { FlaggingInitConfiguration } from '../../../src/domain/configuration'
 import { DatadogProvider } from '../../../src/openfeature/provider'
@@ -122,6 +123,26 @@ test('the request has Accept-Signature and Content-Digest, and no transcript hea
     /^feature-flags=\("@status" .*;nonce="[0-9a-f]{32}";tag="datadog\.feature-flags\.precomputed-assignments\.v1";alg="ecdsa-p256-sha256"$/
   )
   expect(headers.get('content-digest')).toMatch(/^sha-256=:[A-Za-z0-9+/]{43}=:$/)
+})
+
+test('required refreshes an equal context once the current proof expires', async () => {
+  const proofExpiresAt = FIXTURE_NOW + 60
+  const refreshedAt = proofExpiresAt + 1
+  global.fetch = edge({ now: refreshedAt }).mockImplementationOnce(edge({ expires: proofExpiresAt }))
+  const subject = provider('required')
+
+  await subject.initialize(context)
+  expect(subject.status).toBe(ProviderStatus.READY)
+  await subject.onContextChange(context, { ...context })
+  expect(assignmentCalls()).toHaveLength(1)
+
+  jest.mocked(Date.now).mockReturnValue(refreshedAt * 1000)
+  expect(subject.status).toBe(ProviderStatus.READY)
+  await subject.onContextChange(context, { ...context })
+
+  expect(assignmentCalls()).toHaveLength(2)
+  expect(subject.status).toBe(ProviderStatus.READY)
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
 })
 
 test('required rejects a changed body', async () => {
