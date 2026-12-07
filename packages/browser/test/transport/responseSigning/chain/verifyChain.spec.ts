@@ -201,7 +201,7 @@ test('the test EKU OIDs have the expected DER', () => {
 })
 
 describe('limits', () => {
-  test.each([0, 4])('%i intermediates is chain-count', async (count) => {
+  test.each([0, 7])('%i intermediates is chain-count', async (count) => {
     const nodes = chain()
     const intermediates = Array.from({ length: count }, (_, index) => nodes.intermediates[index % 2].der)
     expect(
@@ -210,6 +210,8 @@ describe('limits', () => {
   })
   test('three intermediates are accepted', () =>
     accepts({ root: [caBasic(3)], intermediates: [[caBasic(0)], [caBasic(1)], [caBasic(2)]] }))
+  test('six intermediates are accepted', () =>
+    accepts({ root: [caBasic(6)], intermediates: [0, 1, 2, 3, 4, 5].map((pathLength) => [caBasic(pathLength)]) }))
   test('a root pathLen below the intermediate count is rejected', () =>
     rejects({ root: [caBasic(1)] }, 'root-path-length'))
   test.each(['leaf', 'intermediate'])('a %s of 4097 bytes is certificate-size', async (role) => {
@@ -244,8 +246,12 @@ describe('time', () => {
   test('a time after the root notAfter is certificate-time', async () => {
     const nodes = chain()
     nodes.root = forge(templates.root, 'self', [caBasic(2)], [], 1)
-    // The new root has a new key, so the old chain does not link to it. Re-issue the chain under the short root.
-    expect(await verifyNodes(nodes, NOW + 2)).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'chain-root' })
+    // The new root has a new key and SKI, so the old chain does not reach it. Re-issue the chain under the short root.
+    expect(await verifyNodes(nodes, NOW + 2)).toEqual({
+      ok: false,
+      reason: 'invalid-certificate',
+      rule: 'key-identifier',
+    })
     const upper = forge(templates.upper, nodes.root, [caBasic(1)], [], 1)
     const lower = forge(templates.lower, upper, [caBasic(0)], [], 1)
     const leaf = forge(templates.leaf, lower, [eku(CODE_SIGNING)], [], 1)
@@ -388,21 +394,35 @@ describe('certificate profile', () => {
       })
     })
   })
-  test.each([
-    ['intermediate', (nodes: Nodes) => nodes.intermediates[0].ski],
-    ['root', (nodes: Nodes) => nodes.root.ski],
-  ])('a leaf SKI that is the %s SKI is rejected', async (_name, ski) => {
+  const leafWithSki = (ski: (nodes: Nodes) => Uint8Array) => (nodes: Nodes) => {
+    nodes.leaf = forge(
+      templates.leaf,
+      nodes.intermediates[0],
+      [eku(CODE_SIGNING), skiExtension(ski(nodes))],
+      [],
+      LEAF_LIFETIME
+    )
+  }
+  // libdd-rc selects the leaf by its SKI among the sent certificates; the pinned root is not one of them.
+  test('a leaf SKI that is the intermediate SKI is rejected', async () => {
     expect(
-      await verify({}, (nodes) => {
-        nodes.leaf = forge(
-          templates.leaf,
-          nodes.intermediates[0],
-          [eku(CODE_SIGNING), skiExtension(ski(nodes))],
-          [],
-          LEAF_LIFETIME
-        )
-      })
-    ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'key-identifier' })
+      await verify(
+        {},
+        leafWithSki((nodes) => nodes.intermediates[0].ski)
+      )
+    ).toEqual({
+      ok: false,
+      reason: 'invalid-certificate',
+      rule: 'key-identifier',
+    })
+  })
+  test('a leaf SKI that is the root SKI is accepted', async () => {
+    expect(
+      await verify(
+        {},
+        leafWithSki((nodes) => nodes.root.ski)
+      )
+    ).toMatchObject({ ok: true })
   })
   test('every link is checked: intermediate[0] not issued by intermediate[1] is rejected', async () => {
     expect(
@@ -412,12 +432,42 @@ describe('certificate profile', () => {
         nodes.intermediates[0] = other.intermediates[0]
         nodes.leaf = forge(templates.leaf, other.intermediates[0], [eku(CODE_SIGNING)], [], LEAF_LIFETIME)
       })
-    ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'chain-link' })
+    ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'key-identifier' })
   })
   test('a chain under another root is rejected', async () => {
     const nodes = chain()
     nodes.root = chain().root
-    expect(await verifyNodes(nodes)).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'chain-root' })
+    expect(await verifyNodes(nodes)).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'key-identifier' })
+  })
+  // libdd-rc builds the path by AKI from the sent certificates.
+  describe('the path that libdd-rc builds', () => {
+    const withIntermediates = (pick: (nodes: Nodes) => Uint8Array[]) =>
+      verify({}, (nodes) => {
+        const ders = pick(nodes)
+        nodes.intermediates = ders.map((der) => ({ ...nodes.intermediates[0], der }))
+      })
+    test('the intermediates in reverse order are accepted', async () => {
+      expect(
+        await withIntermediates((nodes) => [nodes.intermediates[1].der, nodes.intermediates[0].der])
+      ).toMatchObject({ ok: true })
+    })
+    test('a copy of the pinned root (pathLen 2) after the intermediates is accepted', async () => {
+      expect(
+        await withIntermediates((nodes) => [nodes.intermediates[0].der, nodes.intermediates[1].der, nodes.root.der])
+      ).toMatchObject({ ok: true })
+    })
+    test('an unused certificate is accepted', async () => {
+      expect(
+        await withIntermediates((nodes) => [chain().intermediates[0].der, ...nodes.intermediates.map(({ der }) => der)])
+      ).toMatchObject({ ok: true })
+    })
+    test('a missing intermediate is key-identifier', async () => {
+      expect(await withIntermediates((nodes) => [nodes.intermediates[0].der])).toEqual({
+        ok: false,
+        reason: 'invalid-certificate',
+        rule: 'key-identifier',
+      })
+    })
   })
   test('the first root that links is used: an unrelated root first, then the chain root', async () => {
     const nodes = chain()
@@ -639,7 +689,7 @@ describe('endpoint table', () => {
         NOW,
         AT_NOW
       )
-    ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'chain-root' })
+    ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'key-identifier' })
     expect(await verifyChain(leafDer, intermediateDers, new URL('https://proxy.test/assign'), NOW, AT_NOW)).toEqual({
       ok: false,
       reason: 'unsupported-site',
@@ -949,7 +999,7 @@ describe('browser codes and the reference order', () => {
       Object.defineProperty(globalThis, 'crypto', descriptor)
     }
   })
-  test('with several roots, a failure that is not chain-root wins over chain-root, in either order', async () => {
+  test('with several roots, the path ends at the root that the chain reaches, in either order', async () => {
     const nodes = chain({ root: [caBasic(2), eku(PRIVATE_EKU)] })
     const other = b64(chain().root)
     for (const roots of [

@@ -356,6 +356,39 @@ export interface ParsedCertificate extends DecodedCertificate {
 }
 export type Role = 'leaf' | 'intermediate' | 'anchor'
 
+const extensionValue = (extension: Extension) => new Uint8Array(extension.extnValue.buffer)
+/** libdd-rc: an SKI and an AKI keyIdentifier have 16 to 64 bytes. */
+function keyIdentifier(identifier?: Uint8Array): identifier is Uint8Array {
+  return identifier !== undefined && identifier.length >= MIN_KEY_IDENTIFIER && identifier.length <= MAX_KEY_IDENTIFIER
+}
+/** The SKI of a decoded certificate, or undefined when it has none or it does not parse. */
+export function subjectKeyIdentifier(decoded: DecodedCertificate): Uint8Array | undefined {
+  let ski: Uint8Array | undefined
+  for (const extension of decoded.certificate.tbsCertificate.extensions ?? []) {
+    if (extension.extnID !== '2.5.29.14') continue
+    try {
+      checkDer(extensionValue(extension))
+      ski = new Uint8Array(parseDer(extensionValue(extension), SubjectKeyIdentifier, 'key-identifier').buffer)
+    } catch (error) {
+      if (!(error instanceof ChainError)) throw error
+      ski = undefined
+    }
+  }
+  return ski
+}
+/**
+ * The SKI under which libdd-rc caches a sent certificate, or undefined. libdd-rc caches a certificate only when it
+ * has an SKI and an AKI keyIdentifier of 16 to 64 bytes; it ignores the others.
+ */
+export function cacheIdentifier(decoded: DecodedCertificate): Uint8Array | undefined {
+  let aki: Uint8Array | undefined
+  for (const extension of decoded.certificate.tbsCertificate.extensions ?? []) {
+    if (extension.extnID === '2.5.29.35') aki = authorityKeyIdentifier(extensionValue(extension))
+  }
+  const ski = subjectKeyIdentifier(decoded)
+  return keyIdentifier(ski) && keyIdentifier(aki) ? ski : undefined
+}
+
 const KNOWN_EXTENSIONS = ['2.5.29.19', '2.5.29.15', '2.5.29.37', '2.5.29.14', '2.5.29.35', '2.5.29.17', '2.5.29.30']
 /** Policy mappings, policy constraints and inhibitAnyPolicy. */
 const FORBIDDEN_EXTENSIONS = ['2.5.29.33', '2.5.29.36', '2.5.29.54']
@@ -425,7 +458,7 @@ export function checkProfile(decoded: DecodedCertificate, role: Role, index = 0)
     requireCondition(!extension.critical || KNOWN_EXTENSIONS.includes(extension.extnID), 'critical-extension')
     extensions.set(extension.extnID, extension)
   }
-  const value = (extension: Extension) => new Uint8Array(extension.extnValue.buffer)
+  const value = extensionValue
   const basic = extensions.get('2.5.29.19'),
     usage = extensions.get('2.5.29.15'),
     eku = extensions.get('2.5.29.37'),
@@ -433,9 +466,6 @@ export function checkProfile(decoded: DecodedCertificate, role: Role, index = 0)
     akiExtension = extensions.get('2.5.29.35'),
     san = extensions.get('2.5.29.17'),
     constraints = extensions.get('2.5.29.30')
-  /** libdd-rc: an SKI and an AKI keyIdentifier have 16 to 64 bytes. */
-  const keyIdentifier = (identifier?: Uint8Array) =>
-    identifier !== undefined && identifier.length >= MIN_KEY_IDENTIFIER && identifier.length <= MAX_KEY_IDENTIFIER
   let ski: Uint8Array | undefined
   if (skiExtension) {
     ski = new Uint8Array(parseDer(value(skiExtension), SubjectKeyIdentifier, 'key-identifier').buffer)
