@@ -64,6 +64,10 @@ test('the case files match the pinned hashes and counts: 1,152 cases', () => {
   expect(Object.values(FILES).reduce((total, { cases }) => total + cases, 0)).toBe(1152)
 })
 
+test.each(Object.entries(FILES))('loadCases returns every case of %s', (name, { cases }) => {
+  expect(loadCases(name)).toHaveLength(cases)
+})
+
 describe.each(Object.keys(FILES))('%s', (name) => {
   test.each(loadCases(name).map((vector) => [vector.name, vector] as const))('%s', async (_, vector) => {
     const expected = vector.expected['feature-flags-v1']

@@ -1,4 +1,6 @@
 import {
+  type BundledRoot,
+  bundledRoot,
   ChainError,
   type ChainFailure,
   type ChainRule,
@@ -6,7 +8,6 @@ import {
   checkProfile,
   cryptoProvider,
   type DecodedCertificate,
-  decodeBase64,
   decodeCertificate,
   equal,
   importPublicKey,
@@ -106,13 +107,10 @@ async function checkChain(
   // skipped here, and missing-anchor means none is left. checkPath skips a root with bad DER, unless no root
   // decodes: then the first one fails its encoding rule, as in the reference verifier.
   // A loop, not flatMap: the CDN bundle targets ES2018.
-  const anchors: Uint8Array[] = []
+  const anchors: BundledRoot[] = []
   for (const root of roots) {
-    try {
-      anchors.push(decodeBase64(root, Number.MAX_SAFE_INTEGER))
-    } catch (error) {
-      if (!(error instanceof ChainError)) throw error
-    }
+    const anchor = bundledRoot(root)
+    if (anchor) anchors.push(anchor)
   }
   requireCondition(anchors.length > 0, 'missing-anchor')
   const { leaf, leafKey, anchor } = await checkPath(leafDer, intermediateDers, anchors, host, now, window)
@@ -135,7 +133,7 @@ const identifierKey = (identifier: Uint8Array) =>
 async function checkPath(
   leafDer: Uint8Array,
   intermediateDers: readonly Uint8Array[],
-  anchorDers: readonly Uint8Array[],
+  anchorRoots: readonly BundledRoot[],
   host: string,
   now: number,
   { created, expires }: ProofWindow
@@ -145,14 +143,12 @@ async function checkPath(
   // does not decode is skipped; when none decodes, its failure is the result.
   const anchors: { decoded: DecodedCertificate; ski?: Uint8Array }[] = []
   let anchorFailure: ChainError | undefined
-  for (const der of anchorDers) {
-    try {
-      const decoded = decodeCertificate(der)
-      anchors.push({ decoded, ski: subjectKeyIdentifier(decoded) })
-    } catch (error) {
-      if (!(error instanceof ChainError)) throw error
-      if (!anchorFailure) anchorFailure = error
+  for (const root of anchorRoots) {
+    if (root instanceof ChainError) {
+      if (!anchorFailure) anchorFailure = root
+      continue
     }
+    anchors.push({ decoded: root, ski: subjectKeyIdentifier(root) })
   }
   if (anchors.length === 0) throw anchorFailure
   const cache = new Map<string, DecodedCertificate>()

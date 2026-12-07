@@ -399,8 +399,10 @@ export function decodeCertificate(der: Uint8Array): DecodedCertificate {
   checkDer(der)
   let certificate: Certificate
   try {
+    // checkDer bounds the nodes as the reference reader: 512, without the nested extension values. The library
+    // counts those too, so its own bound must not decide first.
     certificate = AsnConvert.parse(buffer(der), Certificate, {
-      berOptions: { maxDepth: 24, maxNodes: 512, maxContentLength: MAX_CERTIFICATE },
+      berOptions: { maxDepth: 24, maxNodes: MAX_CERTIFICATE, maxContentLength: MAX_CERTIFICATE },
     })
     // The library preserves raw TBS bytes. Reconstruct without that shortcut so the full DER/schema is checked.
     encoding(
@@ -425,7 +427,9 @@ export function decodeCertificate(der: Uint8Array): DecodedCertificate {
       tbs.issuerUniqueID === undefined &&
       tbs.subjectUniqueID === undefined &&
       tbs.extensions !== undefined &&
-      certificate.tbsCertificateRaw !== undefined
+      certificate.tbsCertificateRaw !== undefined &&
+      // As the reference: each RDN has at least one attribute.
+      [tbs.issuer, tbs.subject].every((name) => name.every((rdn) => rdn.length > 0))
   )
   for (const algorithm of [tbs.signature, certificate.signatureAlgorithm]) {
     encoding(algorithm.algorithm === ECDSA_SHA256 && algorithm.parameters === undefined)
@@ -442,6 +446,32 @@ export function decodeCertificate(der: Uint8Array): DecodedCertificate {
   const notAfter = tbs.validity.notAfter.getTime().getTime() / 1000
   encoding(Number.isSafeInteger(notBefore) && Number.isSafeInteger(notAfter) && notBefore < notAfter)
   return { certificate, notBefore, notAfter }
+}
+
+/** A bundled root: its decoded certificate, or the ChainError of its encoding rules. */
+export type BundledRoot = DecodedCertificate | ChainError
+const bundledRoots = new Map<string, BundledRoot | undefined>()
+/**
+ * The bundled root `root`, decoded once per module instance: the roots are constants. Undefined when its base64 is not
+ * canonical. An encoding failure is kept, and the caller throws it at its place in the check order.
+ */
+export function bundledRoot(root: string): BundledRoot | undefined {
+  if (!bundledRoots.has(root)) {
+    let value: BundledRoot | undefined
+    try {
+      const der = decodeBase64(root, Number.MAX_SAFE_INTEGER)
+      try {
+        value = decodeCertificate(der)
+      } catch (error) {
+        if (!(error instanceof ChainError)) throw error
+        value = error
+      }
+    } catch (error) {
+      if (!(error instanceof ChainError)) throw error
+    }
+    bundledRoots.set(root, value)
+  }
+  return bundledRoots.get(root)
 }
 
 /**
