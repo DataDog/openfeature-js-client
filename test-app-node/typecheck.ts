@@ -35,6 +35,7 @@ import {
   configurationFromRulesBinary,
   configurationFromString,
   configurationToString,
+  DatadogCoreProvider,
   type FlagSelection,
   type FlagsConfiguration,
   fetchRulesConfiguration,
@@ -138,6 +139,11 @@ const pendingConfiguration: Promise<FlagsConfiguration> = fetchRulesConfiguratio
 const timeoutCode: ConfigurationFetchErrorCode = 'timeout'
 void fetchRulesConfiguration(clientOptions)
 const decoded: FlagsConfiguration = configurationFromRulesBinary(new Uint8Array())
+OpenFeature.setProvider('offline', new DatadogCoreProvider({ configuration: decoded }))
+// @ts-expect-error: Synchronous registration requires an initial configuration in the options object.
+new DatadogCoreProvider({})
+// @ts-expect-error: Configuration is supplied through options, not as a positional argument.
+new DatadogCoreProvider(decoded)
 const serialized: string = configurationToString(decoded)
 const restored: FlagsConfiguration = configurationFromString(serialized)
 const precomputeOptions: PrecomputeConfigurationOptions = {

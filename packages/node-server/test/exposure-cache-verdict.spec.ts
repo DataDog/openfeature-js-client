@@ -1,5 +1,5 @@
 import type { Channel } from 'node:diagnostics_channel'
-import type { ExposureEvent } from '@datadog/flagging-core'
+import { type ExposureEvent, OperatorType } from '@datadog/flagging-core'
 import { type EvaluationContext, type Logger, OpenFeature } from '@openfeature/server-sdk'
 import type { UniversalFlagConfigurationV1 } from '../src/configuration/ufc-v1'
 import { DatadogNodeServerProvider } from '../src/provider'
@@ -105,6 +105,40 @@ describe('exposure cache verdict', () => {
 
     const repeat = await evaluate(provider, configuration, 'subject-1')
     expect(repeat.flagMetadata?.__dd_exposure_cache_hit).toBe(true)
+    expect(channel.publish).toHaveBeenCalledTimes(1)
+  })
+
+  it('excludes assignment tokens from exposures and deduplication without changing legacy targeting', async () => {
+    const channel = exposureChannel(true)
+    const provider = new DatadogNodeServerProvider({ exposureChannel: channel })
+    const configuration = baseConfiguration()
+    configuration.flags['holdout-flag'].allocations[0].rules = [
+      {
+        conditions: [
+          { attribute: 'dd_assignment_token', operator: OperatorType.ONE_OF, value: ['first-token', 'rotated-token'] },
+        ],
+      },
+    ]
+    provider.setConfiguration(configuration)
+    await OpenFeature.setProviderAndWait(providerName, provider)
+    const client = OpenFeature.getClient(providerName)
+    const context: EvaluationContext = { targetingKey: 'subject-1', plan: 'pro', dd_assignment_token: 'first-token' }
+
+    const first = await client.getBooleanDetails('holdout-flag', true, context)
+    const repeat = await client.getBooleanDetails('holdout-flag', true, {
+      ...context,
+      dd_assignment_token: 'rotated-token',
+    })
+
+    expect(first.value).toBe(false)
+    expect(repeat.value).toBe(false)
+    expect(first.flagMetadata?.__dd_exposure_cache_hit).toBe(false)
+    expect(repeat.flagMetadata?.__dd_exposure_cache_hit).toBe(true)
+    expect(channel.publish).toHaveBeenCalledTimes(1)
+    expect(publishedEvent(channel, 0).subject).toEqual({ id: 'subject-1', attributes: { plan: 'pro' } })
+    await expect(
+      client.getBooleanValue('holdout-flag', true, { targetingKey: 'subject-1', plan: 'pro' })
+    ).resolves.toBe(true)
     expect(channel.publish).toHaveBeenCalledTimes(1)
   })
 

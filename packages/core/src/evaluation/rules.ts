@@ -1,6 +1,7 @@
 import type { EvaluationContext, EvaluationContextValue } from '@openfeature/core'
 import { coerceToNumber, coerceToString, compileRegex } from './condition-helpers'
 import { type EvaluationDiagnostics, traceEvaluation } from './diagnostics'
+import { isValidStringList, stringListIndex } from './membership-index'
 import { compareSemver, parseSemver } from './semver'
 
 export type ConditionValueType = EvaluationContextValue | EvaluationContextValue[]
@@ -142,7 +143,7 @@ function isValidOperatorOperand(operator: string, value: unknown): boolean {
     return typeof value === 'number' && Number.isFinite(value)
   }
   if (operator === OperatorType.ONE_OF || operator === OperatorType.NOT_ONE_OF) {
-    return Array.isArray(value) && value.every((item) => typeof item === 'string')
+    return isValidStringList(value)
   }
   if (operator === OperatorType.IS_NULL) {
     return typeof value === 'boolean'
@@ -338,7 +339,10 @@ function evaluateSemverCondition(
 }
 
 function isOneOf(attributeValue: string, conditionValues: string[]) {
-  return conditionValues.includes(attributeValue)
+  // Set.has and Array.includes both use SameValueZero, so the index gives the scan's result.
+  // Lists that skipped validation (direct matchesRule callers) keep the scan.
+  const index = stringListIndex(conditionValues)
+  return index ? index.has(attributeValue) : conditionValues.includes(attributeValue)
 }
 
 function isNotOneOf(attributeValue: string, conditionValues: string[]) {

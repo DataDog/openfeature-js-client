@@ -37,12 +37,14 @@ import {
 import { buildConfigurationUrl } from './configurationEndpoint'
 import { debugFetch } from './debugFetch'
 
-import { reportDroppedFlagSelection, reportIgnoredFlagSelection } from './flagSelection'
+import {
+  reportDroppedFlagSelection,
+  reportIgnoredFlagSelection,
+  reportIgnoredFlagSelectionValue,
+} from './flagSelection'
 import { serializeRequestBody } from './requestDiagnostics'
 import { cloneSigningContext } from './responseSigning/context'
-import type { ResponseSigningController } from './responseSigning/controller'
-
-import { ResponseVerificationError } from './responseSigning/verification'
+import { type ResponseSigningController, ResponseVerificationError } from './responseSigning/controller'
 
 export { buildConfigurationUrl } from './configurationEndpoint'
 
@@ -242,7 +244,10 @@ async function requestPrecomputedConfiguration(
     },
     options.signal
   )
-  const signingRequest = signing?.prepare(url.toString(), defaultHeaders, body, debug)
+  // Await only with signing on, so that the default path starts the fetch in the same tick as before.
+  const signingRequest = signing
+    ? await signing.prepare(url.toString(), defaultHeaders, body, debug, options.signal)
+    : undefined
   const fetchImplementation = options.fetch ?? globalThis.fetch
   debug.event('context.normalized', () => ({
     rawContext: options.context,
@@ -364,7 +369,13 @@ async function requestPrecomputedConfiguration(
     },
   }
   signing?.admit(configuration, options.context, signedResponse?.proof, options.signal, debug)
-  if (flagSelection) reportIgnoredFlagSelection(response)
+  if (flagSelection) {
+    // A verified proof reports only its verified value: the raw header can differ from what the edge signed.
+    const proof = signedResponse?.proof as { verifiedResponseHeaders?: Record<string, string> } | undefined
+    if (proof?.verifiedResponseHeaders)
+      reportIgnoredFlagSelectionValue(proof.verifiedResponseHeaders['dd-flag-selection-ignored'])
+    else reportIgnoredFlagSelection(response)
+  }
   return configuration
 }
 
