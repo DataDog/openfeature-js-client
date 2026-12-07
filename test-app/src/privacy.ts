@@ -34,7 +34,6 @@ async function run() {
   let online: DatadogProvider | undefined
   let core: DatadogCoreProvider | undefined
   let tracking: DatadogTrackingHooks | undefined
-  let refreshCount = 0
   const configure = async (consent: boolean) => {
     if (mode === 'rules') {
       const configuration = configurationFromString(JSON.stringify(rulesWire))
@@ -89,7 +88,7 @@ async function run() {
         }
       },
       refresh: async (consent: boolean) => {
-        if (online) await online.onContextChange(context, { ...context, privacyRefresh: ++refreshCount })
+        if (online) await online.onContextChange(context, context)
         else await configure(consent)
       },
       close: async () => {

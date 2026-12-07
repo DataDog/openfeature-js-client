@@ -39,10 +39,9 @@ pending if the same transport request stalls. The SDK relies on the transport's 
 default. For npm installations, see
 [how to bound each request attempt with `withTimeout`](https://docs.datadoghq.com/feature_flags/client/javascript/#set-a-timeout-and-retries-for-flag-configuration-requests).
 
-Once the provider is ready, an equivalent update reuses the current assignments without downloading again.
-A change to the effective context or assignment token downloads new assignments. An equivalent update
-also retries after an error or a stale cache fallback. Contexts that use custom JSON serialization skip
-deduplication. The browser provider has no dedicated forced-refresh method for unchanged inputs.
+After the pending request completes, even an equivalent update starts a new download. A change to the
+effective context or assignment token starts a new download as well. Contexts that use custom JSON
+serialization skip deduplication.
 
 ## Configuration
 

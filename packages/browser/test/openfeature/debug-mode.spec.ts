@@ -453,7 +453,7 @@ describe('browser debug-mode scenarios', () => {
     const value = provider()
     await value.initialize(context)
     fetch.mockRejectedValue(new TypeError('offline'))
-    await value.onContextChange(context, { ...context, dd_assignment_token: 'refresh.token' })
+    await value.onContextChange(context, context)
     expect(value.status).toBe(ProviderStatus.STALE)
     expect(events('cache.fallback').slice(-1)[0].details).toMatchObject({ source: 'memory', requestedContext: context })
     await expect(value.onContextChange(context, { targetingKey: 'another-user' })).rejects.toThrow('offline')
@@ -480,16 +480,13 @@ describe('browser debug-mode scenarios', () => {
     expect(value.resolveStringEvaluation('string-flag', 'default', context, logger).value).toBe('red')
   })
 
-  it('records equal updates that join a pending request or reuse a ready configuration', async () => {
+  it('records equal updates that join a pending request', async () => {
     const value = provider()
     await Promise.all([value.initialize(context), value.onContextChange(context, { ...context })])
     await value.onContextChange(context, { ...context })
 
-    expect(fetch).toHaveBeenCalledTimes(1)
-    expect(events('context.coalesced').map((record) => [record.contextRevision, record.details.action])).toEqual([
-      [2, 'join_pending_update'],
-      [3, 'reuse_ready_configuration'],
-    ])
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(events('context.coalesced').map((record) => record.contextRevision)).toEqual([2])
   })
 
   it('keeps the selected update when a coalescing log synchronously starts another update', async () => {
@@ -504,13 +501,15 @@ describe('browser debug-mode scenarios', () => {
       }
     })
 
+    const originalUpdate = value.onContextChange(context, { ...context })
     const equivalentUpdate = value.onContextChange(context, { ...context })
     download.resolve(response())
     await Promise.all([equivalentUpdate, newerUpdate])
 
     expect(newerUpdate).toBeDefined()
+    expect(equivalentUpdate).toBe(originalUpdate)
     expect(equivalentUpdate).not.toBe(newerUpdate)
-    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(fetch).toHaveBeenCalledTimes(3)
   })
 
   it('reports rejected numeric sources and excludes them from the accepted count', async () => {

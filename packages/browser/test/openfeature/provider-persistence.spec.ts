@@ -259,7 +259,7 @@ describe('DatadogProvider IndexedDB persistence', () => {
   })
 
   describe('current configuration fallback', () => {
-    it('should reuse current configuration when a credential refresh fails for the same context', async () => {
+    it('should reuse current configuration when a refresh fails for the same context', async () => {
       const context = { targetingKey: 'user-1' }
 
       // Initialize successfully for user-1
@@ -271,7 +271,7 @@ describe('DatadogProvider IndexedDB persistence', () => {
       expect(provider.status).toBe(ProviderStatus.READY)
 
       global.fetch = failingFetchMock()
-      await provider.onContextChange(context, { ...context, dd_assignment_token: 'refresh.token' })
+      await provider.onContextChange(context, context)
 
       expect(provider.status).toBe(ProviderStatus.STALE)
       const mockLogger = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() }
@@ -279,7 +279,7 @@ describe('DatadogProvider IndexedDB persistence', () => {
       expect(result.value).toBe('red')
 
       global.fetch = successfulFetchMock()
-      await provider.onContextChange(context, { ...context, dd_assignment_token: 'refresh.token' })
+      await provider.onContextChange(context, context)
       expect(provider.status).toBe(ProviderStatus.READY)
     })
   })

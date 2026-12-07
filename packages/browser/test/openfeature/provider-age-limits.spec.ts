@@ -15,8 +15,6 @@ const EXPIRED_MESSAGE = 'The flags are older than expireAfter'
 
 describe('DatadogProvider age limits', () => {
   const context = { targetingKey: 'user-1' }
-  // Removing the initial token forces a fetch while keeping the targeting context identical for fallback.
-  const contextWithToken = { ...context, dd_assignment_token: 'initial.token' }
   const logger = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() }
   const options: FlaggingInitConfiguration = {
     clientToken: 'xxx',
@@ -154,7 +152,7 @@ describe('DatadogProvider age limits', () => {
 
   it('returns defaults for retained flags past the limit after a failed refresh', async () => {
     const provider = create({ expireAfter: LIMIT })
-    await provider.initialize(contextWithToken)
+    await provider.initialize(context)
     fail()
     await provider.onContextChange(context, context)
     expect(provider.status).toBe(ProviderStatus.STALE)
@@ -338,7 +336,7 @@ describe('DatadogProvider age limits', () => {
 
   it('keeps the original fetch time on memory fallback', async () => {
     const provider = create({ expireAfter: LIMIT })
-    await provider.initialize(contextWithToken)
+    await provider.initialize(context)
     jest.advanceTimersByTime(LIMIT / 2)
     fail()
     await provider.onContextChange(context, context)
@@ -387,7 +385,7 @@ describe('DatadogProvider age limits', () => {
 
   it('emits one stale error when a refresh in flight past the limit falls back to the same flags', async () => {
     const provider = create({ expireAfter: LIMIT })
-    await provider.initialize(contextWithToken)
+    await provider.initialize(context)
     const onError = jest.fn()
     provider.events.addHandler(ProviderEvents.Error, onError)
     let release: () => void = () => undefined
@@ -772,7 +770,7 @@ describe('DatadogProvider age limits', () => {
 
     it('F1, F3: a fallback younger than staleAfter keeps its reason until staleAfter, with no new event', async () => {
       const provider = create({ staleAfter: SOFT })
-      await provider.initialize(contextWithToken)
+      await provider.initialize(context)
       jest.advanceTimersByTime(SOFT / 2)
       fail()
       await provider.onContextChange(context, context)
@@ -803,7 +801,7 @@ describe('DatadogProvider age limits', () => {
 
     it('F4: a fallback that is STALE changes to ERROR at expireAfter', async () => {
       const provider = create({ staleAfter: SOFT, expireAfter: LIMIT })
-      await provider.initialize(contextWithToken)
+      await provider.initialize(context)
       fail()
       await provider.onContextChange(context, context)
       expect(provider.status).toBe(ProviderStatus.STALE)
@@ -833,7 +831,7 @@ describe('DatadogProvider age limits', () => {
 
     it('R1: staleAfter during a context change keeps RECONCILING with no event, and serves reason STALE', async () => {
       const provider = create({ staleAfter: SOFT, expireAfter: LIMIT })
-      await provider.initialize(contextWithToken)
+      await provider.initialize(context)
       const events = track(provider)
       const release = gatedFetch(response)
       const refreshed = provider.onContextChange(context, context)
@@ -850,7 +848,7 @@ describe('DatadogProvider age limits', () => {
 
     it('R2: a fresh response younger than staleAfter after RECONCILING restores READY', async () => {
       const provider = create({ staleAfter: SOFT, expireAfter: LIMIT })
-      await provider.initialize(contextWithToken)
+      await provider.initialize(context)
       jest.advanceTimersByTime(SOFT / 2)
       const release = gatedFetch(response)
       const refreshed = provider.onContextChange(context, context)
@@ -867,7 +865,7 @@ describe('DatadogProvider age limits', () => {
 
     it('R3, R5: staleAfter during a context change with no evaluation, then a failed fetch gives STALE', async () => {
       const provider = create({ staleAfter: SOFT, expireAfter: LIMIT })
-      await provider.initialize(contextWithToken)
+      await provider.initialize(context)
       const events = track(provider)
       const release = gatedFetch(networkError)
       const refreshed = provider.onContextChange(context, context)

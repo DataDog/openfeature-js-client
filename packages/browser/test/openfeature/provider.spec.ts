@@ -403,8 +403,7 @@ describe('DatadogProvider', () => {
       class NativeDate extends Date {}
       const context = () => ({ targetingKey: 'user', profile: { toJSON: 'data' }, date: new NativeDate(0) })
 
-      await provider.onContextChange({}, context())
-      await provider.onContextChange({}, context())
+      await Promise.all([provider.onContextChange({}, context()), provider.onContextChange({}, context())])
 
       expect(fetchMock).toHaveBeenCalledTimes(1)
     })
@@ -414,8 +413,7 @@ describe('DatadogProvider', () => {
       const first = { targetingKey: 'user', date: timestamp('first') }
       const next = { targetingKey: 'user', date: timestamp('next') }
 
-      await provider.onContextChange({}, first)
-      await provider.onContextChange(first, next)
+      await Promise.all([provider.onContextChange({}, first), provider.onContextChange(first, next)])
 
       expect(
         fetchMock.mock.calls.map(
@@ -437,7 +435,7 @@ describe('DatadogProvider', () => {
       }
 
       try {
-        await provider.onContextChange({}, { user_email: 'explicit@example.com' })
+        const updating = provider.onContextChange({}, { user_email: 'explicit@example.com' })
 
         const [, requestOptions] = fetchMock.mock.calls[0]
         const requestBody = JSON.parse(requestOptions.body)
@@ -450,8 +448,8 @@ describe('DatadogProvider', () => {
           },
         })
 
-        // Explicitly supplying the existing RUM defaults leaves the effective request unchanged.
-        await provider.onContextChange(
+        // Explicitly supplying the existing RUM defaults joins the same pending request.
+        const duplicate = provider.onContextChange(
           {},
           {
             targetingKey: 'rum-user',
@@ -459,6 +457,7 @@ describe('DatadogProvider', () => {
             company_name: 'Example, Inc.',
           }
         )
+        await Promise.all([updating, duplicate])
         expect(fetchMock).toHaveBeenCalledTimes(1)
 
         globalObject.DD_RUM.getUser = () => ({ id: 'next-rum-user' })
@@ -524,7 +523,7 @@ describe('DatadogProvider', () => {
       return { mock, calls }
     }
 
-    it('shares pending assignments and skips another fetch once the effective context is ready', async () => {
+    it('shares pending assignments and fetches again once the request settles', async () => {
       const provider = new DatadogProvider(options)
       const { mock, calls } = mockFetchDeferred()
       const first = { targetingKey: 'user', profile: { plan: 'team', dates: [new Date(0)] } }
@@ -539,15 +538,18 @@ describe('DatadogProvider', () => {
 
         calls[0].resolve(makeFetchResponse(makeResponse('ready')))
         await Promise.all([initializing, duplicate])
-        await provider.onContextChange(first, equal)
-        expect(mock).toHaveBeenCalledTimes(1)
-        expect(signal.aborted).toBe(false)
         expect(provider.status).toBe(ProviderStatus.READY)
+
+        const refreshing = provider.onContextChange(first, equal)
+        expect(mock).toHaveBeenCalledTimes(2)
+        calls[1].resolve(makeFetchResponse(makeResponse('refreshed')))
+        await refreshing
+        expect(provider.resolveStringEvaluation('string-flag', 'default', {}, console).value).toBe('refreshed')
 
         first.profile.dates[0].setTime(1000)
         const changed = provider.onContextChange(equal, first)
-        expect(mock).toHaveBeenCalledTimes(2)
-        calls[1].resolve(makeFetchResponse(makeResponse('changed')))
+        expect(mock).toHaveBeenCalledTimes(3)
+        calls[2].resolve(makeFetchResponse(makeResponse('changed')))
         await changed
       } finally {
         await provider.onClose()
@@ -715,9 +717,6 @@ describe('DatadogProvider', () => {
       calls[0].resolve(makeFetchResponse(makeResponse('superseded')))
       calls[1].resolve(makeFetchResponse(makeResponse('ready')))
       await Promise.all([updating, duplicate, changed])
-      await provider.onContextChange(replacement, { ...replacement })
-      expect(mock).toHaveBeenCalledTimes(2)
-
       const removed = provider.onContextChange(replacement, { targetingKey: 'user' })
       expect(mock).toHaveBeenCalledTimes(3)
       expect(new Headers(mock.mock.calls[2][1].headers).has('DD-Assignment-Token')).toBe(false)

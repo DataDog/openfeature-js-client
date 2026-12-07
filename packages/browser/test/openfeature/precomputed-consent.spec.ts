@@ -104,7 +104,7 @@ describe.each([false, true])('browser consent (obfuscated: %s)', (obfuscated) =>
             finish = resolve
           })
       )
-      const refresh = provider.onContextChange(context, { ...context, country: 'CA' })
+      const refresh = provider.onContextChange(context, context)
       expect(provider.resolveBooleanEvaluation(flagKey, false, context, logger).flagMetadata?.[metadataKey]).toBe(
         consent
       )
