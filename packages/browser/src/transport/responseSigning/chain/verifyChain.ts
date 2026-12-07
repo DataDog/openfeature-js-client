@@ -1,10 +1,11 @@
 import {
+  type BundledRoot,
+  bundledRoot,
   ChainError,
   type ChainFailure,
   type ChainRule,
   checkProfile,
   cryptoProvider,
-  decodeBase64,
   decodeCertificate,
   equal,
   importPublicKey,
@@ -95,23 +96,21 @@ async function checkChain(
 ): Promise<{ leaf: ParsedCertificate; leafKey: CryptoKey; anchorKey: string }> {
   requireCondition(intermediateDers.length >= 1 && intermediateDers.length <= MAX_INTERMEDIATES, 'chain-count')
   cryptoProvider()
-  // Try only the bundled roots; never learn roots from the response. A root that does not decode is skipped.
+  // Try only the bundled roots; never learn roots from the response. A root that is not canonical base64 is
+  // skipped; a root with bad DER fails its encoding rule, as the reference verifier.
   // A loop, not flatMap: the CDN bundle targets ES2018.
-  const anchors: Uint8Array[] = []
+  const anchors: BundledRoot[] = []
   for (const root of roots) {
-    try {
-      anchors.push(decodeBase64(root, Number.MAX_SAFE_INTEGER))
-    } catch (error) {
-      if (!(error instanceof ChainError)) throw error
-    }
+    const anchor = bundledRoot(root)
+    if (anchor) anchors.push(anchor)
   }
   requireCondition(anchors.length > 0, 'missing-anchor')
   // The first root that verifies the chain wins. Else report the first failure that is not chain-root, and
   // chain-root only when every root gives it, as Android. With one root, this is that root's failure.
   let failure: ChainError | undefined
-  for (const anchorDer of anchors) {
+  for (const anchorRoot of anchors) {
     try {
-      const { leaf, leafKey, anchor } = await checkPath(leafDer, intermediateDers, anchorDer, host, now, window)
+      const { leaf, leafKey, anchor } = await checkPath(leafDer, intermediateDers, anchorRoot, host, now, window)
       return { leaf, leafKey, anchorKey: await spkiPin(anchor) }
     } catch (error) {
       if (!(error instanceof ChainError)) throw error
@@ -130,12 +129,15 @@ async function checkChain(
 async function checkPath(
   leafDer: Uint8Array,
   intermediateDers: readonly Uint8Array[],
-  anchorDer: Uint8Array,
+  anchorRoot: BundledRoot,
   host: string,
   now: number,
   { created, expires }: ProofWindow
 ): Promise<{ leaf: ParsedCertificate; leafKey: CryptoKey; anchor: ParsedCertificate }> {
-  const decoded = [leafDer, ...intermediateDers, anchorDer].map(decodeCertificate)
+  const decoded = [leafDer, ...intermediateDers].map(decodeCertificate)
+  // The bundled root is decoded once; its encoding failure, if any, comes after those of the response.
+  if (anchorRoot instanceof ChainError) throw anchorRoot
+  decoded.push(anchorRoot)
   const leaf = checkProfile(decoded[0], 'leaf')
   const intermediates = decoded
     .slice(1, -1)

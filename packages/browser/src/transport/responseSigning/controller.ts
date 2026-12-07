@@ -99,7 +99,8 @@ export interface VerifiedResponse {
 }
 
 export interface ResponseSigningController {
-  readonly mode: ResponseSigningMode
+  /** A controller means signing is on: for `off`, pass no controller. */
+  readonly mode: Exclude<ResponseSigningMode, 'off'>
   /** The cache key prefix of this signing scope, or undefined when the cache must not persist. */
   cacheNamespace(): Promise<string | undefined>
   /**
