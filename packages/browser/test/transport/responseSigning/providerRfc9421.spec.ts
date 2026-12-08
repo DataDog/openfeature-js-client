@@ -5,7 +5,6 @@
 import { TextDecoder, TextEncoder } from 'node:util'
 import * as browserCore from '@datadog/browser-core'
 import { display } from '@datadog/browser-core'
-import type { TimeStamp } from '@datadog/js-core/time'
 import type { DebugLogger } from '../../../src/debug'
 import type { FlaggingInitConfiguration } from '../../../src/domain/configuration'
 import { DatadogProvider } from '../../../src/openfeature/provider'
@@ -161,19 +160,14 @@ describe('refetchAfter', () => {
     expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
   })
 
-  test('required fetches when the only young flags are unverified', async () => {
-    global.fetch = edge()
-    const unverified = {
-      precomputed: {
-        response: JSON.parse(payload),
-        context,
-        fetchedAt: (FIXTURE_NOW * 1000 - 1000) as TimeStamp,
-      },
-    }
-    const subject = provider('required', { refetchAfter: 60_000, initialFlagsConfiguration: unverified })
+  test('required fetches when the proof of the flags in memory expired before refetchAfter', async () => {
+    global.fetch = edge({ expires: FIXTURE_NOW + 30 })
+    const subject = provider('required', { refetchAfter: 60_000 })
     await subject.initialize(context)
+    jest.spyOn(Date, 'now').mockReturnValue((FIXTURE_NOW + 40) * 1000)
 
-    expect(assignmentCalls()).toHaveLength(1)
+    await subject.onContextChange(context, context).catch(() => undefined)
+    expect(assignmentCalls()).toHaveLength(2)
   })
 })
 

@@ -197,9 +197,10 @@ Timers and clocks, for both limits:
 ### Reuse recent flags without a request
 
 By default, the provider requests flags on initialization and on every context change. Set `refetchAfter` (in
-milliseconds, default `0`) to reuse flags the provider already has for the same context, in memory or in the persisted
-cache, until they reach that age. Younger flags are used without a request. Applications that reload often, or that
-set the same context again, send fewer flag configuration requests.
+milliseconds, default `0`) to reuse flags the provider already has for the same context, until they reach that age.
+These are flags in memory, including `initialFlagsConfiguration`, or in the persisted cache. Younger flags are used
+without a request. Applications that reload often, or that set the same context again, send fewer flag configuration
+requests.
 
 ```javascript
 const provider = new DatadogProvider({
@@ -210,14 +211,18 @@ const provider = new DatadogProvider({
 })
 ```
 
-- Keep `refetchAfter` < `staleAfter` < `expireAfter`. Otherwise the provider logs a warning.
+- Set `refetchAfter` lower than `staleAfter` and `expireAfter`. When it is not, the provider logs a warning, and flags
+  past those limits are fetched as usual.
 - The provider checks the age only on initialization and on context changes. It does not refetch on a timer. Flag
   changes made on the server reach the application at the first initialization or context change after the stored flags
-  reach `refetchAfter`.
+  reach `refetchAfter`. Until then, `setContext` with the same context does not refresh the flags.
 - Flags used this way have status `READY`.
 - The provider fetches as usual when it has no flags for the context, when the stored flags have no fetch time, or
   when they are past `staleAfter` or `expireAfter`.
-- A context that carries an assignment token always fetches.
+- `Infinity` reuses stored flags until they reach `staleAfter` or `expireAfter`. Without either limit, they are never
+  fetched again.
+- A context that carries a usable assignment token always fetches. Flags downloaded with an assignment token, or kept
+  after an authorization rejection, are not reused this way: the next request goes to the server.
 
 ### Flag selection
 

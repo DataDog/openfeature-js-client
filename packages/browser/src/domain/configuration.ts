@@ -172,11 +172,14 @@ export interface FlaggingInitConfiguration
   /**
    * Age in milliseconds at which stored flags are fetched again (default: 0, always fetch). The provider checks the age
    * only on initialization and on context changes; it does not refetch on a timer. At those points, if the provider has
-   * flags for the same context in memory or in the persisted cache, and they are younger than this age, it uses them and
-   * sends no request. Otherwise it fetches as usual. The age counts from when the request for the flags was sent.
-   * Flags with no fetch time, or a fetch time in the future, are always fetched again. Flags past `staleAfter` or
-   * `expireAfter` are also fetched again, so set this option lower than both. Requests that carry an assignment token
-   * always fetch. A negative value, NaN, or a value that is not a number is treated as 0.
+   * flags for the same context in memory (including `initialFlagsConfiguration`) or in the persisted cache, and they
+   * are younger than this age, it uses them and sends no request. Otherwise it fetches as usual. The age counts from
+   * when the request for the flags was sent. Flags with no fetch time, or a fetch time in the future, are always fetched
+   * again. Flags past `staleAfter` or `expireAfter` are also fetched again, so set this option lower than both. Infinity
+   * reuses stored flags of any age until they reach `staleAfter` or `expireAfter`; without either limit, they are never
+   * fetched again. Requests that carry a usable assignment token always fetch. Flags downloaded with an assignment
+   * token, or kept after an authorization rejection, are not reused this way. A negative value, NaN, or a value that is
+   * not a number is treated as 0.
    */
   refetchAfter?: number
 }
@@ -333,7 +336,11 @@ export function validateAndBuildFlaggingConfiguration(
   if (staleAfter !== undefined && expireAfter !== undefined && staleAfter >= expireAfter)
     display.warn('`staleAfter` is not less than `expireAfter`, so flags expire before they become stale.')
   const ageLimit = Math.min(staleAfter ?? Number.POSITIVE_INFINITY, expireAfter ?? Number.POSITIVE_INFINITY)
-  if (refetchAfter > 0 && refetchAfter >= ageLimit)
+  if (refetchAfter === Number.POSITIVE_INFINITY && ageLimit === Number.POSITIVE_INFINITY)
+    display.warn(
+      '`refetchAfter` is Infinity and neither `staleAfter` nor `expireAfter` is set, so stored flags are never fetched again.'
+    )
+  else if (refetchAfter > 0 && refetchAfter >= ageLimit)
     display.warn(
       '`refetchAfter` is not less than `staleAfter` or `expireAfter`, so stored flags past those limits are refetched.'
     )

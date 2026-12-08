@@ -4,6 +4,7 @@ import type { TimeStamp } from '@datadog/js-core/time'
 import { ProviderEvents, ProviderStatus, StandardResolutionReasons } from '@openfeature/web-sdk'
 import { IDBFactory } from 'fake-indexeddb'
 import { IndexedDBFlagsCache } from '../../src/cache/indexeddb-flags-cache'
+import { ASSIGNMENT_AUTHORIZATION_FAILED } from '../../src/domain/assignment-token'
 import type { FlaggingInitConfiguration } from '../../src/domain/configuration'
 import { DatadogProvider } from '../../src/openfeature/provider'
 import precomputedResponse from '../data/precomputed-v1.json'
@@ -47,6 +48,14 @@ describe('DatadogProvider refetchAfter', () => {
     await new IndexedDBFlagsCache(options.clientToken).set(config, cachedContext)
     jest.useFakeTimers({ now: START })
   }
+  /** Lets fire-and-forget IndexedDB writes finish; fake-indexeddb schedules on real timers. */
+  const settlePersistence = async () => {
+    jest.useRealTimers()
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    jest.useFakeTimers({ now: START + 1000 })
+  }
+  const debugRecords = (log: jest.SpyInstance) =>
+    log.mock.calls.map(([line]) => JSON.parse(String(line).slice('[Datadog Feature Flags] '.length)))
   const evaluate = (provider: DatadogProvider) => provider.resolveStringEvaluation('string-flag', 'default', {}, logger)
 
   beforeAll(() => {
@@ -217,12 +226,194 @@ describe('DatadogProvider refetchAfter', () => {
     await persist(cached(1000))
     await create({ refetchAfter: REFETCH_AFTER, debugMode: true }).initialize(context)
 
-    const records = log.mock.calls.map(([line]) => JSON.parse(String(line).slice('[Datadog Feature Flags] '.length)))
-    expect(records.find((record) => record.event === 'cache.fresh_hit')?.details).toMatchObject({
+    expect(debugRecords(log).find((record) => record.event === 'cache.fresh_hit')?.details).toMatchObject({
       source: 'indexeddb',
       ageMs: 1000,
       refetchAfterMs: REFETCH_AFTER,
       action: 'skip_request',
     })
+  })
+
+  describe('assignment authorization', () => {
+    const rejection = () =>
+      new Response(JSON.stringify({ errors: [{ code: ASSIGNMENT_AUTHORIZATION_FAILED }] }), { status: 401 })
+
+    it('fetches when the token is removed from the same context', async () => {
+      const provider = create({ refetchAfter: REFETCH_AFTER })
+      await provider.initialize({ ...context, dd_assignment_token: 'token' })
+      await provider.onContextChange({ ...context, dd_assignment_token: 'token' }, context)
+
+      expect(assignmentRequests()).toBe(2)
+    })
+
+    it('fetches after a reload when the persisted flags were downloaded with a token', async () => {
+      const first = create({ refetchAfter: REFETCH_AFTER })
+      await first.initialize({ ...context, dd_assignment_token: 'token' })
+      await first.onClose()
+      await settlePersistence()
+
+      await create({ refetchAfter: REFETCH_AFTER }).initialize(context)
+      expect(assignmentRequests()).toBe(2)
+    })
+
+    it('asks the server again after a rejection', async () => {
+      jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+      const provider = create({ refetchAfter: REFETCH_AFTER })
+      await provider.initialize(context)
+      fetch.mockResolvedValueOnce(rejection())
+      await expect(provider.onContextChange(context, { ...context, plan: 'b' })).resolves.toBeUndefined()
+      expect(provider.status).toBe(ProviderStatus.STALE)
+
+      await provider.onContextChange({ ...context, plan: 'b' }, context)
+      expect(assignmentRequests()).toBe(3)
+    })
+
+    it('fetches for the same subject after a rejection with no fallback', async () => {
+      jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+      await persist(cached(1000))
+      const provider = create({ refetchAfter: REFETCH_AFTER })
+      fetch.mockResolvedValueOnce(rejection())
+      await expect(provider.initialize({ targetingKey: 'user-2' })).rejects.toThrow(ASSIGNMENT_AUTHORIZATION_FAILED)
+
+      await provider.onContextChange({ targetingKey: 'user-2' }, context)
+      expect(assignmentRequests()).toBe(2)
+    })
+  })
+
+  it('fetches when the persisted read does not finish in time', async () => {
+    const provider = create({ refetchAfter: REFETCH_AFTER })
+    jest.spyOn((provider as any).flagsCache, 'get').mockReturnValue(new Promise(() => undefined))
+    const init = provider.initialize(context)
+    await jest.advanceTimersByTimeAsync(1_000)
+    await init
+
+    expect(assignmentRequests()).toBe(1)
+    expect(provider.status).toBe(ProviderStatus.READY)
+  })
+
+  it('discards a persisted read superseded by a newer context', async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined)
+    const provider = create({ refetchAfter: REFETCH_AFTER, debugMode: true })
+    let release!: (config: FlagsConfiguration | undefined) => void
+    jest
+      .spyOn((provider as any).flagsCache, 'get')
+      .mockImplementationOnce(() => new Promise((resolve) => (release = resolve)))
+      .mockResolvedValueOnce(undefined)
+    const init = provider.initialize(context)
+    const change = provider.onContextChange(context, { targetingKey: 'user-2' })
+    release(cached(1000))
+    await Promise.all([init, change])
+
+    expect(assignmentRequests()).toBe(1)
+    expect((provider as any).evaluationContext).toEqual({ targetingKey: 'user-2' })
+    expect(debugRecords(log).filter((record) => record.event === 'cache.fresh_hit')).toHaveLength(0)
+  })
+
+  it('settles initialize when the provider closes during the persisted read', async () => {
+    const provider = create({ refetchAfter: REFETCH_AFTER })
+    jest.spyOn((provider as any).flagsCache, 'get').mockReturnValue(new Promise(() => undefined))
+    const init = provider.initialize(context)
+    await provider.onClose()
+
+    await expect(init).resolves.toBeUndefined()
+    expect(assignmentRequests()).toBe(0)
+    expect(provider.status).toBe(ProviderStatus.NOT_READY)
+  })
+
+  it('fetches when stored flags reach expireAfter while the exposure cache loads', async () => {
+    jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+    const provider = create({ refetchAfter: REFETCH_AFTER, expireAfter: 10_015 })
+    jest.spyOn((provider as any).flagsCache, 'get').mockResolvedValue(cached(10_000))
+    jest
+      .spyOn((provider as any).tracking, 'initialize')
+      .mockReturnValue(new Promise<void>((resolve) => setTimeout(resolve, 20)))
+    const init = provider.initialize(context)
+    await jest.advanceTimersByTimeAsync(20)
+    await init
+
+    expect(assignmentRequests()).toBe(1)
+    expect(provider.status).toBe(ProviderStatus.READY)
+  })
+
+  it('fetches when the clock is set back after the flags in memory reach refetchAfter', async () => {
+    const provider = create({ refetchAfter: REFETCH_AFTER })
+    await provider.initialize(context)
+    jest.advanceTimersByTime(REFETCH_AFTER)
+    jest.setSystemTime(START + 1000)
+
+    await provider.onContextChange(context, context)
+    expect(assignmentRequests()).toBe(2)
+  })
+
+  it('emits RECONCILING and then CONFIGURATION_CHANGED for a context change served from stored flags', async () => {
+    await persist(cached(1000, { targetingKey: 'user-2' }), { targetingKey: 'user-2' })
+    const provider = create({ refetchAfter: REFETCH_AFTER })
+    await provider.initialize(context)
+    const events: string[] = []
+    for (const event of [
+      ProviderEvents.Reconciling,
+      ProviderEvents.ConfigurationChanged,
+      ProviderEvents.Stale,
+      ProviderEvents.Error,
+      ProviderEvents.Ready,
+    ])
+      provider.events.addHandler(event, () => events.push(`${event}:${provider.status}`))
+    await provider.onContextChange(context, { targetingKey: 'user-2' })
+    jest.runOnlyPendingTimers()
+
+    expect(assignmentRequests()).toBe(1)
+    expect(events).toEqual([
+      `${ProviderEvents.Reconciling}:${ProviderStatus.RECONCILING}`,
+      `${ProviderEvents.ConfigurationChanged}:${ProviderStatus.READY}`,
+    ])
+  })
+
+  it('reports a ready initialization for flags used without a request', async () => {
+    await persist(cached(1000))
+    const provider = create({ refetchAfter: REFETCH_AFTER })
+    const init = provider.initialize(context)
+    const add = jest.spyOn((provider as any).flagEvaluationTransport.batch, 'add')
+    await init
+
+    const reports = add.mock.calls.map(([event]: any) => event.payload)
+    expect(reports).toEqual([
+      expect.objectContaining({
+        event_type: 'sdk_initialization',
+        initialization: expect.objectContaining({
+          outcome: 'ready',
+          milestones: expect.objectContaining({ configuration_received: expect.any(Object) }),
+        }),
+      }),
+    ])
+  })
+
+  it('uses a young initialFlagsConfiguration without a request', async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined)
+    const provider = create({ refetchAfter: REFETCH_AFTER, initialFlagsConfiguration: cached(1000), debugMode: true })
+    await provider.initialize(context)
+
+    expect(assignmentRequests()).toBe(0)
+    expect(provider.status).toBe(ProviderStatus.READY)
+    expect(debugRecords(log).find((record) => record.event === 'cache.fresh_hit')?.details.source).toBe(
+      'initial_configuration'
+    )
+  })
+
+  it('reuses stored flags of any age when refetchAfter is Infinity, with a warning without age limits', async () => {
+    const warn = jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+    await persist(cached(365 * 24 * 60 * 60 * 1000))
+    await create({ refetchAfter: Number.POSITIVE_INFINITY }).initialize(context)
+
+    expect(assignmentRequests()).toBe(0)
+    expect(warn.mock.calls.map(([message]) => String(message))).toEqual([
+      '`refetchAfter` is Infinity and neither `staleAfter` nor `expireAfter` is set, so stored flags are never fetched again.',
+    ])
+  })
+
+  it('does not warn about age limits that are not set', () => {
+    const warn = jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+    create({ refetchAfter: REFETCH_AFTER })
+
+    expect(warn).not.toHaveBeenCalled()
   })
 })
