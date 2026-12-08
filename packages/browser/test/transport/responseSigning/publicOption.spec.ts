@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto'
 import { TextDecoder, TextEncoder } from 'node:util'
 import { display } from '@datadog/browser-core'
 import { DatadogProvider } from '../../../src/openfeature/provider'
-import stagingRoot from '../../../src/transport/responseSigning/chain/staging-root.json'
+import root from '../../../src/transport/responseSigning/chain/root.json'
 import { cryptoBridge } from './webcrypto'
 
 const previousCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto')!
@@ -59,7 +59,7 @@ test('observe on the staging site signs the request with the pin of the bundled 
   const headers = new Headers(init.headers)
   expect(headers.get('accept-signature')).toMatch(/^feature-flags=\(/)
   expect(headers.get('content-digest')).toMatch(/^sha-256=:/)
-  const der = Buffer.from(stagingRoot.certificateDerBase64, 'base64')
+  const der = Buffer.from(root.certificateDerBase64, 'base64')
   const pin = createHash('sha256')
     .update(new (require('node:crypto').X509Certificate)(der).publicKey.export({ type: 'spki', format: 'der' }))
     .digest('base64')

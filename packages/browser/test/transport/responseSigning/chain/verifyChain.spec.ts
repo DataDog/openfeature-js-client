@@ -32,9 +32,10 @@ import {
   validSerial,
 } from '../../../../src/transport/responseSigning/chain/certificate'
 import { chainTrustForEndpoint } from '../../../../src/transport/responseSigning/chain/endpoints'
-import stagingRoot from '../../../../src/transport/responseSigning/chain/staging-root.json'
+import root from '../../../../src/transport/responseSigning/chain/root.json'
 import { verifyChain, verifyChainWithTrust } from '../../../../src/transport/responseSigning/chain/verifyChain'
 import { bytes, loadCases, useNodeWebCrypto } from './corpus'
+import prodAp1 from './prod-ap1-chain.json'
 import stagingUs1 from './staging-us1-chain.json'
 
 useNodeWebCrypto()
@@ -684,19 +685,19 @@ describe('endpoint table', () => {
   // The Remote Config root R1: the same certificate as r1.crt of libdd-rc rc-x509-roots.
   const STAGING_ROOT_SHA256 = 'dd6943ca4f8395eb7ea2cccae04cab3274db9b4b5808d66ad89665ea2a04c681'
   test('the staging root is the Remote Config root Attestation Root R1, with its own SKI as AKI', () => {
-    const der = Buffer.from(stagingRoot.certificateDerBase64, 'base64')
+    const der = Buffer.from(root.certificateDerBase64, 'base64')
     expect(createHash('sha256').update(der).digest('hex')).toBe(STAGING_ROOT_SHA256)
-    expect(stagingRoot.sha256).toBe(STAGING_ROOT_SHA256)
+    expect(root.sha256).toBe(STAGING_ROOT_SHA256)
     const certificate = new X509Certificate(der)
     expect(certificate.subject).toBe('CN=Attestation Root R1\nO=Datadog Inc.\nOU=Remote Config')
     expect(certificate.issuer).toBe(certificate.subject)
     expect(certificate.ca).toBe(true)
     expect(certificate.verify(certificate.publicKey)).toBe(true)
-    const anchor = parseCertificate(decodeBase64(stagingRoot.certificateDerBase64, 4096), 'anchor')
-    expect(Buffer.from(anchor.ski).toString('hex')).toBe(stagingRoot.subjectKeyIdentifier)
+    const anchor = parseCertificate(decodeBase64(root.certificateDerBase64, 4096), 'anchor')
+    expect(Buffer.from(anchor.ski).toString('hex')).toBe(root.subjectKeyIdentifier)
     // No pathLenConstraint. Self-signed: the AKI is its own SKI.
     expect(anchor.pathLength).toBeUndefined()
-    expect(Buffer.from(anchor.aki!).toString('hex')).toBe(stagingRoot.subjectKeyIdentifier)
+    expect(Buffer.from(anchor.aki!).toString('hex')).toBe(root.subjectKeyIdentifier)
   })
   test('the us1 staging chain (leaf, A1, S1) verifies under the staging root, inside the leaf validity', async () => {
     const at = (iso: string) => Date.parse(iso) / 1000
@@ -716,13 +717,37 @@ describe('endpoint table', () => {
       ).toMatchObject(expected)
     }
   })
-  test('the staging endpoint has exactly the staging root and host; no other endpoint has trust', () => {
-    expect(chainTrustForEndpoint(new URL('https://preview.ff-cdn.datad0g.com/precompute-assignments'))).toEqual({
-      roots: [stagingRoot.certificateDerBase64],
-      host: 'ff-cdn.datad0g.com',
+  test('the ap1 production chain (leaf, A1, S1) verifies for the ap1 endpoint only, inside the leaf validity', async () => {
+    const at = (iso: string) => Date.parse(iso) / 1000
+    const verifyAt = (endpoint: string, now: number) =>
+      verifyChain(bytes(prodAp1.leaf_b64), prodAp1.intermediates_b64.map(bytes), new URL(endpoint), now, {
+        created: now,
+        expires: now,
+      })
+    const ap1 = 'https://preview.ff-cdn.ap1.datadoghq.com/precompute-assignments'
+    expect(await verifyAt(ap1, at('2026-12-09T00:00:00Z'))).toMatchObject({ ok: true })
+    expect(await verifyAt(ap1, at('2027-03-07T17:20:27Z'))).toMatchObject({
+      ok: false,
+      reason: 'expired-proof',
+      rule: 'certificate-time',
     })
+    // The A1 name constraints and the leaf SAN bind this chain to ap1: it does not verify for staging.
+    expect(
+      await verifyAt('https://preview.ff-cdn.datad0g.com/precompute-assignments', at('2026-12-09T00:00:00Z'))
+    ).toMatchObject({ ok: false })
+  })
+  test('each signing endpoint has the one root and its own host; no other endpoint has trust', () => {
+    for (const [origin, host] of [
+      ['https://preview.ff-cdn.datad0g.com', 'ff-cdn.datad0g.com'],
+      ['https://preview.ff-cdn.ap1.datadoghq.com', 'ff-cdn.ap1.datadoghq.com'],
+    ])
+      expect(chainTrustForEndpoint(new URL(`${origin}/precompute-assignments`))).toEqual({
+        roots: [root.certificateDerBase64],
+        host,
+      })
     for (const url of [
       'https://preview.ff-cdn.datadoghq.com/precompute-assignments',
+      'https://preview.ff-cdn.ap2.datadoghq.com/precompute-assignments',
       'https://preview.ff-cdn.datadoghq.eu/precompute-assignments',
       'http://preview.ff-cdn.datad0g.com/precompute-assignments',
       'https://preview.ff-cdn.datad0g.com:8443/precompute-assignments',
@@ -732,7 +757,7 @@ describe('endpoint table', () => {
       expect(chainTrustForEndpoint(new URL(url))).toBeUndefined()
   })
   test('the corpus test roots are not bundled', () => {
-    expect(stagingRoot.certificateDerBase64).not.toBe(base.root_b64)
+    expect(root.certificateDerBase64).not.toBe(base.root_b64)
   })
   test('verifyChain uses the endpoint table: a test chain does not verify for the staging endpoint', async () => {
     const leafDer = bytes(base.leaf_b64)

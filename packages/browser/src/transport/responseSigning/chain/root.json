@@ -1,5 +1,4 @@
 {
-  "environment": "staging",
   "subject": "CN=Attestation Root R1, O=Datadog Inc., OU=Remote Config",
   "subjectKeyIdentifier": "45165290ae19fe0ccb95f015e2921362d1bc26e6",
   "sha256": "dd6943ca4f8395eb7ea2cccae04cab3274db9b4b5808d66ad89665ea2a04c681",
