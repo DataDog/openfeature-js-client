@@ -36,6 +36,7 @@ import root from '../../../../src/transport/responseSigning/chain/root.json'
 import { verifyChain, verifyChainWithTrust } from '../../../../src/transport/responseSigning/chain/verifyChain'
 import { bytes, loadCases, useNodeWebCrypto } from './corpus'
 import prodAp1 from './prod-ap1-chain.json'
+import prodAp2 from './prod-ap2-chain.json'
 import stagingUs1 from './staging-us1-chain.json'
 
 useNodeWebCrypto()
@@ -717,29 +718,36 @@ describe('endpoint table', () => {
       ).toMatchObject(expected)
     }
   })
-  test('the ap1 production chain (leaf, A1, S1) verifies for the ap1 endpoint only, inside the leaf validity', async () => {
-    const at = (iso: string) => Date.parse(iso) / 1000
-    const verifyAt = (endpoint: string, now: number) =>
-      verifyChain(bytes(prodAp1.leaf_b64), prodAp1.intermediates_b64.map(bytes), new URL(endpoint), now, {
-        created: now,
-        expires: now,
+  test.each([
+    ['ap1', prodAp1, 'https://preview.ff-cdn.ap1.datadoghq.com', '2027-03-07T17:20:27Z'],
+    ['ap2', prodAp2, 'https://preview.ff-cdn.ap2.datadoghq.com', '2027-03-07T16:59:08Z'],
+  ] as const)(
+    'the %s production chain (leaf, A1, S1) verifies for its endpoint only, inside the leaf validity',
+    async (_dc, chain, origin, notAfter) => {
+      const at = (iso: string) => Date.parse(iso) / 1000
+      const verifyAt = (endpoint: string, now: number) =>
+        verifyChain(bytes(chain.leaf_b64), chain.intermediates_b64.map(bytes), new URL(endpoint), now, {
+          created: now,
+          expires: now,
+        })
+      const endpoint = `${origin}/precompute-assignments`
+      expect(await verifyAt(endpoint, at('2026-12-09T00:00:00Z'))).toMatchObject({ ok: true })
+      expect(await verifyAt(endpoint, at(notAfter))).toMatchObject({
+        ok: false,
+        reason: 'expired-proof',
+        rule: 'certificate-time',
       })
-    const ap1 = 'https://preview.ff-cdn.ap1.datadoghq.com/precompute-assignments'
-    expect(await verifyAt(ap1, at('2026-12-09T00:00:00Z'))).toMatchObject({ ok: true })
-    expect(await verifyAt(ap1, at('2027-03-07T17:20:27Z'))).toMatchObject({
-      ok: false,
-      reason: 'expired-proof',
-      rule: 'certificate-time',
-    })
-    // The A1 name constraints and the leaf SAN bind this chain to ap1: it does not verify for staging.
-    expect(
-      await verifyAt('https://preview.ff-cdn.datad0g.com/precompute-assignments', at('2026-12-09T00:00:00Z'))
-    ).toMatchObject({ ok: false })
-  })
+      // The A1 name constraints and the leaf SAN bind the chain to its DC: it does not verify for staging.
+      expect(
+        await verifyAt('https://preview.ff-cdn.datad0g.com/precompute-assignments', at('2026-12-09T00:00:00Z'))
+      ).toMatchObject({ ok: false })
+    }
+  )
   test('each signing endpoint has the one root and its own host; no other endpoint has trust', () => {
     for (const [origin, host] of [
       ['https://preview.ff-cdn.datad0g.com', 'ff-cdn.datad0g.com'],
       ['https://preview.ff-cdn.ap1.datadoghq.com', 'ff-cdn.ap1.datadoghq.com'],
+      ['https://preview.ff-cdn.ap2.datadoghq.com', 'ff-cdn.ap2.datadoghq.com'],
     ])
       expect(chainTrustForEndpoint(new URL(`${origin}/precompute-assignments`))).toEqual({
         roots: [root.certificateDerBase64],
@@ -747,7 +755,6 @@ describe('endpoint table', () => {
       })
     for (const url of [
       'https://preview.ff-cdn.datadoghq.com/precompute-assignments',
-      'https://preview.ff-cdn.ap2.datadoghq.com/precompute-assignments',
       'https://preview.ff-cdn.datadoghq.eu/precompute-assignments',
       'http://preview.ff-cdn.datad0g.com/precompute-assignments',
       'https://preview.ff-cdn.datad0g.com:8443/precompute-assignments',
