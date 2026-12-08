@@ -153,8 +153,8 @@ export interface FlaggingInitConfiguration
   flagSelection?: FlagSelection
 
   /**
-   * Experimental. Response signing is in preview. The API can change or be
-   * removed in a minor release, based on customer feedback.
+   * Experimental. Response signing is in preview. The API can change or be removed in a minor release, based on
+   * customer feedback.
    *
    * Opt-in verification of the signed assignment responses. Default: off. The verifier loads as a separate chunk only
    * in `observe` and `required`; CDN users serve the `chunks/` directory next to `datadog-openfeature-browser.js`.

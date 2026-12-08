@@ -11,15 +11,15 @@ import type { DebugLogger } from '../../debug'
 export { signingContextKey } from './context'
 
 /**
- * Experimental. Response signing is in preview. The API can change or be
- * removed in a minor release, based on customer feedback.
+ * Experimental. Response signing is in preview. The API can change or be removed in a minor release, based on
+ * customer feedback.
  * @experimental
  */
 export type ResponseSigningMode = 'off' | 'observe' | 'required'
 
 /**
- * Experimental. Response signing is in preview. The API can change or be
- * removed in a minor release, based on customer feedback.
+ * Experimental. Response signing is in preview. The API can change or be removed in a minor release, based on
+ * customer feedback.
  * @experimental
  */
 export interface ResponseSigningConfiguration {
