@@ -570,6 +570,39 @@ export class DatadogProvider extends DatadogProviderBase {
       optedOut,
       signingMode: signing?.mode ?? 'off',
     }))
+    const sourceOf = (config: FlagsConfiguration) =>
+      config === this.verifiedConfiguration ? 'verified_memory' : config === retainedConfig ? memorySource : 'indexeddb'
+
+    // With maxCacheAge, eligible stored flags that are young enough replace the request. A request with an assignment
+    // token, or one that needs same-subject isolation, always goes to the server.
+    const maxCacheAge = this.configuration.maxCacheAge ?? 0
+    if (maxCacheAge > 0 && !allowSameSubject) {
+      const config = await waitWithAbort(signal, cachedConfigPromise)
+      const age = this.cacheAge(config)
+      const miss =
+        !config || !canUse(config)
+          ? 'no_eligible_configuration'
+          : age === undefined
+            ? 'no_fetch_time'
+            : !(age < maxCacheAge)
+              ? 'too_old'
+              : !(this.staleLeft(config) > 0 && this.expireLeft(config) > 0)
+                ? 'age_limit'
+                : undefined
+      if (config && !miss) {
+        debug.event('cache.fresh_hit', () => ({
+          ...configurationDebugFields(config),
+          source: sourceOf(config),
+          ageMs: age,
+          maxCacheAgeMs: maxCacheAge,
+          action: 'skip_request',
+        }))
+        // The app chose this age as fresh: report a usable configuration, not a fetch failure.
+        this.lifecycleTelemetry?.configurationReceived()
+        return { config, fromCache: false, source: sourceOf(config) }
+      }
+      debug.event('cache.fresh_miss', () => ({ reason: miss, ageMs: age, maxCacheAgeMs: maxCacheAge }))
+    }
 
     try {
       const config = await this.configuration.fetchFlagsConfiguration(context, { signal, assignmentToken })
@@ -611,22 +644,12 @@ export class DatadogProvider extends DatadogProviderBase {
             error: err,
             requestedContext: context,
             ...configurationDebugFields(config),
-            source:
-              config === this.verifiedConfiguration
-                ? 'verified_memory'
-                : config === retainedConfig
-                  ? memorySource
-                  : 'indexeddb',
+            source: sourceOf(config),
           }))
           return {
             config,
             fromCache: true,
-            source:
-              config === this.verifiedConfiguration
-                ? 'verified_memory'
-                : config === retainedConfig
-                  ? memorySource
-                  : 'indexeddb',
+            source: sourceOf(config),
             ...(rejected && { rejection: err }),
           }
         }
@@ -682,6 +705,15 @@ export class DatadogProvider extends DatadogProviderBase {
       }))
       await waitWithAbort(signal, this.exposureCache?.clear())
     }
+  }
+
+  /** Milliseconds since the request for `config` was sent, or undefined without a usable fetch time. */
+  private cacheAge(config: FlagsConfiguration | undefined): number | undefined {
+    const fetchedAt = config?.precomputed?.fetchedAt
+    if (typeof fetchedAt !== 'number' || !Number.isFinite(fetchedAt)) return undefined
+    const age = Date.now() - fetchedAt
+    // A fetch time in the future (a clock step) does not prove the flags are young.
+    return age >= 0 ? age : undefined
   }
 
   /** Milliseconds until a configuration is older than `limit`. Infinity when there is no limit. */

@@ -5,6 +5,7 @@
 import { TextDecoder, TextEncoder } from 'node:util'
 import * as browserCore from '@datadog/browser-core'
 import { display } from '@datadog/browser-core'
+import type { TimeStamp } from '@datadog/js-core/time'
 import type { DebugLogger } from '../../../src/debug'
 import type { FlaggingInitConfiguration } from '../../../src/domain/configuration'
 import { DatadogProvider } from '../../../src/openfeature/provider'
@@ -66,9 +67,10 @@ afterEach(async () => {
   jest.restoreAllMocks()
 })
 
-function provider(mode: 'observe' | 'required') {
+function provider(mode: 'observe' | 'required', extra: Partial<FlaggingInitConfiguration> = {}) {
   const result = new DatadogProvider({
     ...defaultOptions,
+    ...extra,
     internalResponseSigning: { mode, trust: TRUST },
   } as FlaggingInitConfiguration)
   providers.push(result)
@@ -122,6 +124,57 @@ test('the request has Accept-Signature and Content-Digest, and no transcript hea
     /^feature-flags=\("@status" .*;nonce="[0-9a-f]{32}";tag="datadog\.feature-flags\.precomputed-assignments\.v1";alg="ecdsa-p256-sha256"$/
   )
   expect(headers.get('content-digest')).toMatch(/^sha-256=:[A-Za-z0-9+/]{43}=:$/)
+})
+
+describe('maxCacheAge', () => {
+  // The fetcher stamps fetch times with `new Date()`, which the `Date.now` spy does not cover: fake only `Date`.
+  beforeEach(() =>
+    jest.useFakeTimers({
+      now: FIXTURE_NOW * 1000,
+      doNotFake: [
+        'setTimeout',
+        'clearTimeout',
+        'setInterval',
+        'clearInterval',
+        'setImmediate',
+        'clearImmediate',
+        'queueMicrotask',
+        'nextTick',
+        'performance',
+        'hrtime',
+        'requestAnimationFrame',
+        'cancelAnimationFrame',
+        'requestIdleCallback',
+        'cancelIdleCallback',
+      ],
+    })
+  )
+  afterEach(() => jest.useRealTimers())
+
+  test('required uses verified flags in memory without a request', async () => {
+    global.fetch = edge()
+    const subject = provider('required', { maxCacheAge: 60_000 })
+    await subject.initialize(context)
+    await subject.onContextChange(context, context)
+
+    expect(assignmentCalls()).toHaveLength(1)
+    expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
+  })
+
+  test('required fetches when the only young flags are unverified', async () => {
+    global.fetch = edge()
+    const unverified = {
+      precomputed: {
+        response: JSON.parse(payload),
+        context,
+        fetchedAt: (FIXTURE_NOW * 1000 - 1000) as TimeStamp,
+      },
+    }
+    const subject = provider('required', { maxCacheAge: 60_000, initialFlagsConfiguration: unverified })
+    await subject.initialize(context)
+
+    expect(assignmentCalls()).toHaveLength(1)
+  })
 })
 
 test('required rejects a changed body', async () => {

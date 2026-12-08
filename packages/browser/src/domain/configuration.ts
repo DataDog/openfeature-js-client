@@ -168,6 +168,17 @@ export interface FlaggingInitConfiguration
    * A negative value or NaN is treated as 0. Infinity, or a value that is not a number, means no limit.
    */
   expireAfter?: number
+
+  /**
+   * Age in milliseconds below which the provider uses stored flags without a network request (default: 0, always
+   * fetch). On initialization and on each context change, if the provider has flags for the same context in memory or
+   * in the persisted cache, and they were fetched less than this long ago, it uses them and does not send a request.
+   * Otherwise it fetches as usual. The age counts from when the request for the flags was sent. Flags with no fetch
+   * time, or a fetch time in the future, are always refetched. Flags past `staleAfter` or `expireAfter` are also
+   * refetched, so set this option lower than both. Requests that carry an assignment token always fetch.
+   * A negative value, NaN, or a value that is not a number is treated as 0.
+   */
+  maxCacheAge?: number
 }
 
 export interface FlaggingTrackingConfiguration extends Configuration {
@@ -187,6 +198,8 @@ export interface FlaggingConfiguration extends FlaggingTrackingConfiguration {
   staleAfter?: number
   /** Milliseconds, at least 0. undefined: no limit. */
   expireAfter?: number
+  /** Milliseconds, more than 0. undefined or 0: always fetch. */
+  maxCacheAge?: number
   fetchFlagsConfiguration: (
     context: EvaluationContext,
     options?: { signal?: AbortSignal; assignmentToken?: unknown }
@@ -291,6 +304,11 @@ function normalizeAgeLimit(value: unknown): number | undefined {
   return typeof value === 'number' && value !== Number.POSITIVE_INFINITY ? Math.max(0, value) || 0 : undefined
 }
 
+/** Only a positive number enables the fresh-cache path; anything else keeps the default of always fetching. */
+function normalizeMaxCacheAge(value: unknown): number {
+  return typeof value === 'number' && value > 0 ? value : 0
+}
+
 /**
  * INTERNAL: response signing has no public option yet. The integration tests build a signing controller through this
  * field; it is not part of the package types.
@@ -305,13 +323,20 @@ export function validateAndBuildFlaggingConfiguration(
 ): FlaggingConfiguration | undefined {
   const staleAfter = normalizeAgeLimit(initConfiguration.staleAfter)
   const expireAfter = normalizeAgeLimit(initConfiguration.expireAfter)
+  const maxCacheAge = normalizeMaxCacheAge(initConfiguration.maxCacheAge)
   const trackingConfiguration = validateAndBuildFlaggingTrackingConfiguration(initConfiguration, debug, {
     staleAfterMs: staleAfter,
     expireAfterMs: expireAfter,
+    maxCacheAgeMs: maxCacheAge,
   })
   if (!trackingConfiguration) return
   if (staleAfter !== undefined && expireAfter !== undefined && staleAfter >= expireAfter)
     display.warn('`staleAfter` is not less than `expireAfter`, so flags expire before they become stale.')
+  const ageLimit = Math.min(staleAfter ?? Number.POSITIVE_INFINITY, expireAfter ?? Number.POSITIVE_INFINITY)
+  if (maxCacheAge > 0 && maxCacheAge >= ageLimit)
+    display.warn(
+      '`maxCacheAge` is not less than `staleAfter` or `expireAfter`, so stored flags past those limits are refetched.'
+    )
   // Response signing has no public option yet: only the internal field builds a signing controller.
   const signingOptions = (initConfiguration as FlaggingInitConfiguration & InternalResponseSigningInit)
     .internalResponseSigning
@@ -321,6 +346,7 @@ export function validateAndBuildFlaggingConfiguration(
   return {
     staleAfter,
     expireAfter,
+    maxCacheAge,
     responseSigning,
     fetchFlagsConfiguration: createFlagsConfigurationFetcher(initConfiguration, responseSigning, debug),
     ...trackingConfiguration,

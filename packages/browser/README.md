@@ -194,6 +194,28 @@ Timers and clocks, for both limits:
   back during the session. Reaching `expireAfter` can produce more than one `PROVIDER_ERROR` event, for example when a
   context change then fails.
 
+### Reuse recent flags without a request
+
+By default, the provider requests flags on initialization and on every context change. Set `maxCacheAge` (in
+milliseconds, default `0`) to use flags the provider already has for the same context, in memory or in the persisted
+cache, when they were fetched less than `maxCacheAge` ago. The provider then sends no request. Applications that
+reload often, or that set the same context again, send fewer flag configuration requests.
+
+```javascript
+const provider = new DatadogProvider({
+  // ...
+  maxCacheAge: 5 * 60 * 1000, // 5 minutes: reuse flags fetched in the last 5 minutes
+  staleAfter: 60 * 60 * 1000,
+})
+```
+
+- Flags used this way have status `READY`. Flag changes made on the server reach the application only after the stored
+  flags reach `maxCacheAge` and the provider fetches again, on the next initialization or context change.
+- The provider fetches as usual when it has no flags for the context, when the stored flags have no fetch time, or
+  when they are past `staleAfter` or `expireAfter`. Set `maxCacheAge` lower than both; otherwise the provider logs a
+  warning.
+- A context that carries an assignment token always fetches.
+
 ### Flag selection
 
 Use `flagSelection` to load only the flags that match a set of tags or key patterns:
