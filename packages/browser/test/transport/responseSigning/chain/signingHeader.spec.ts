@@ -24,8 +24,8 @@ test('an endpoint without trust has no x-dd-feature-flags-signing value', async 
 
 test('a bundled root that is not base64 or has bad DER gets no pin', async () => {
   const host = 'preview.ff-cdn.datad0g.com'
-  expect(
-    await signingHeaderValueForTrust({ roots: ['not base64', 'AAAA', root.certificateDerBase64], host })
-  ).toBe('profiles=("feature-flags-v1"), anchors=(:twlRfpApRT3A+bC+jiK+aUHLEZyerKJ9KsNs1mUYDb4=:)')
+  expect(await signingHeaderValueForTrust({ roots: ['not base64', 'AAAA', root.certificateDerBase64], host })).toBe(
+    'profiles=("feature-flags-v1"), anchors=(:twlRfpApRT3A+bC+jiK+aUHLEZyerKJ9KsNs1mUYDb4=:)'
+  )
   expect(await signingHeaderValueForTrust({ roots: ['not base64', 'AAAA'], host })).toBeUndefined()
 })
