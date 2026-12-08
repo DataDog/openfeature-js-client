@@ -18,6 +18,7 @@ const ENDPOINTS = new Map<string, ChainTrust>([
   ['https://preview.ff-cdn.ap2.datadoghq.com', { roots: ROOTS, host: 'ff-cdn.ap2.datadoghq.com' }],
   ['https://preview.ff-cdn.uk1.datadoghq.com', { roots: ROOTS, host: 'ff-cdn.uk1.datadoghq.com' }],
   ['https://preview.ff-cdn.datadoghq.eu', { roots: ROOTS, host: 'ff-cdn.datadoghq.eu' }],
+  ['https://preview.ff-cdn.us5.datadoghq.com', { roots: ROOTS, host: 'ff-cdn.us5.datadoghq.com' }],
 ])
 
 /** The trust of an endpoint, or undefined for any other endpoint, a custom or proxy one included (fail closed). */
