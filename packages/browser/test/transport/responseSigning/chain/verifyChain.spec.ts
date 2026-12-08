@@ -37,6 +37,7 @@ import { verifyChain, verifyChainWithTrust } from '../../../../src/transport/res
 import { bytes, loadCases, useNodeWebCrypto } from './corpus'
 import prodAp1 from './prod-ap1-chain.json'
 import prodAp2 from './prod-ap2-chain.json'
+import prodEu1 from './prod-eu1-chain.json'
 import prodUk1 from './prod-uk1-chain.json'
 import stagingUs1 from './staging-us1-chain.json'
 
@@ -721,6 +722,7 @@ describe('endpoint table', () => {
   })
   test.each([
     ['ap1', prodAp1, 'https://preview.ff-cdn.ap1.datadoghq.com', '2027-03-07T17:20:27Z'],
+    ['eu1', prodEu1, 'https://preview.ff-cdn.datadoghq.eu', '2027-03-08T13:09:01Z'],
     ['uk1', prodUk1, 'https://preview.ff-cdn.uk1.datadoghq.com', '2027-03-08T13:04:06Z'],
     ['ap2', prodAp2, 'https://preview.ff-cdn.ap2.datadoghq.com', '2027-03-07T16:59:08Z'],
   ] as const)(
@@ -749,6 +751,7 @@ describe('endpoint table', () => {
     for (const [origin, host] of [
       ['https://preview.ff-cdn.datad0g.com', 'ff-cdn.datad0g.com'],
       ['https://preview.ff-cdn.ap1.datadoghq.com', 'ff-cdn.ap1.datadoghq.com'],
+      ['https://preview.ff-cdn.datadoghq.eu', 'ff-cdn.datadoghq.eu'],
       ['https://preview.ff-cdn.uk1.datadoghq.com', 'ff-cdn.uk1.datadoghq.com'],
       ['https://preview.ff-cdn.ap2.datadoghq.com', 'ff-cdn.ap2.datadoghq.com'],
     ])
@@ -758,7 +761,6 @@ describe('endpoint table', () => {
       })
     for (const url of [
       'https://preview.ff-cdn.datadoghq.com/precompute-assignments',
-      'https://preview.ff-cdn.datadoghq.eu/precompute-assignments',
       'http://preview.ff-cdn.datad0g.com/precompute-assignments',
       'https://preview.ff-cdn.datad0g.com:8443/precompute-assignments',
       'https://user:password@preview.ff-cdn.datad0g.com/precompute-assignments',
