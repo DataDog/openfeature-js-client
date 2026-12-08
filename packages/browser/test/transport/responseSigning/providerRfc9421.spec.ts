@@ -126,7 +126,7 @@ test('the request has Accept-Signature and Content-Digest, and no transcript hea
   expect(headers.get('content-digest')).toMatch(/^sha-256=:[A-Za-z0-9+/]{43}=:$/)
 })
 
-describe('maxCacheAge', () => {
+describe('refetchAfter', () => {
   // The fetcher stamps fetch times with `new Date()`, which the `Date.now` spy does not cover: fake only `Date`.
   beforeEach(() =>
     jest.useFakeTimers({
@@ -153,7 +153,7 @@ describe('maxCacheAge', () => {
 
   test('required uses verified flags in memory without a request', async () => {
     global.fetch = edge()
-    const subject = provider('required', { maxCacheAge: 60_000 })
+    const subject = provider('required', { refetchAfter: 60_000 })
     await subject.initialize(context)
     await subject.onContextChange(context, context)
 
@@ -170,7 +170,7 @@ describe('maxCacheAge', () => {
         fetchedAt: (FIXTURE_NOW * 1000 - 1000) as TimeStamp,
       },
     }
-    const subject = provider('required', { maxCacheAge: 60_000, initialFlagsConfiguration: unverified })
+    const subject = provider('required', { refetchAfter: 60_000, initialFlagsConfiguration: unverified })
     await subject.initialize(context)
 
     expect(assignmentCalls()).toHaveLength(1)

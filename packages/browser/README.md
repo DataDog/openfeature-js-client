@@ -196,24 +196,27 @@ Timers and clocks, for both limits:
 
 ### Reuse recent flags without a request
 
-By default, the provider requests flags on initialization and on every context change. Set `maxCacheAge` (in
-milliseconds, default `0`) to use flags the provider already has for the same context, in memory or in the persisted
-cache, when they were fetched less than `maxCacheAge` ago. The provider then sends no request. Applications that
-reload often, or that set the same context again, send fewer flag configuration requests.
+By default, the provider requests flags on initialization and on every context change. Set `refetchAfter` (in
+milliseconds, default `0`) to reuse flags the provider already has for the same context, in memory or in the persisted
+cache, until they reach that age. Younger flags are used without a request. Applications that reload often, or that
+set the same context again, send fewer flag configuration requests.
 
 ```javascript
 const provider = new DatadogProvider({
   // ...
-  maxCacheAge: 5 * 60 * 1000, // 5 minutes: reuse flags fetched in the last 5 minutes
-  staleAfter: 60 * 60 * 1000,
+  refetchAfter: 5 * 60 * 1000, // 5 minutes: reuse younger flags, fetch older ones
+  staleAfter: 60 * 60 * 1000, // 1 hour
+  expireAfter: 24 * 60 * 60 * 1000, // 24 hours
 })
 ```
 
-- Flags used this way have status `READY`. Flag changes made on the server reach the application only after the stored
-  flags reach `maxCacheAge` and the provider fetches again, on the next initialization or context change.
+- Keep `refetchAfter` < `staleAfter` < `expireAfter`. Otherwise the provider logs a warning.
+- The provider checks the age only on initialization and on context changes. It does not refetch on a timer. Flag
+  changes made on the server reach the application at the first initialization or context change after the stored flags
+  reach `refetchAfter`.
+- Flags used this way have status `READY`.
 - The provider fetches as usual when it has no flags for the context, when the stored flags have no fetch time, or
-  when they are past `staleAfter` or `expireAfter`. Set `maxCacheAge` lower than both; otherwise the provider logs a
-  warning.
+  when they are past `staleAfter` or `expireAfter`.
 - A context that carries an assignment token always fetches.
 
 ### Flag selection

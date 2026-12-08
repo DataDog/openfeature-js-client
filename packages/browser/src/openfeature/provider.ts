@@ -573,10 +573,10 @@ export class DatadogProvider extends DatadogProviderBase {
     const sourceOf = (config: FlagsConfiguration) =>
       config === this.verifiedConfiguration ? 'verified_memory' : config === retainedConfig ? memorySource : 'indexeddb'
 
-    // With maxCacheAge, eligible stored flags that are young enough replace the request. A request with an assignment
+    // Eligible stored flags younger than refetchAfter replace the request. A request with an assignment
     // token, or one that needs same-subject isolation, always goes to the server.
-    const maxCacheAge = this.configuration.maxCacheAge ?? 0
-    if (maxCacheAge > 0 && !allowSameSubject) {
+    const refetchAfter = this.configuration.refetchAfter ?? 0
+    if (refetchAfter > 0 && !allowSameSubject) {
       const config = await waitWithAbort(signal, cachedConfigPromise)
       const age = this.cacheAge(config)
       const miss =
@@ -584,7 +584,7 @@ export class DatadogProvider extends DatadogProviderBase {
           ? 'no_eligible_configuration'
           : age === undefined
             ? 'no_fetch_time'
-            : !(age < maxCacheAge)
+            : !(age < refetchAfter)
               ? 'too_old'
               : !(this.staleLeft(config) > 0 && this.expireLeft(config) > 0)
                 ? 'age_limit'
@@ -594,14 +594,14 @@ export class DatadogProvider extends DatadogProviderBase {
           ...configurationDebugFields(config),
           source: sourceOf(config),
           ageMs: age,
-          maxCacheAgeMs: maxCacheAge,
+          refetchAfterMs: refetchAfter,
           action: 'skip_request',
         }))
         // The app chose this age as fresh: report a usable configuration, not a fetch failure.
         this.lifecycleTelemetry?.configurationReceived()
         return { config, fromCache: false, source: sourceOf(config) }
       }
-      debug.event('cache.fresh_miss', () => ({ reason: miss, ageMs: age, maxCacheAgeMs: maxCacheAge }))
+      debug.event('cache.fresh_miss', () => ({ reason: miss, ageMs: age, refetchAfterMs: refetchAfter }))
     }
 
     try {
