@@ -336,6 +336,47 @@ console.log(result.value) // Flag value
 console.log(result.reason) // Evaluation reason
 ```
 
+### Clear stored flag data on logout or account deletion
+
+The provider stores the flags of each evaluation context in IndexedDB, so that it can serve them when the network is
+not available. It also stores an exposure deduplication cache. A new context does not replace the entries of a previous
+context, and `OpenFeature.close()` keeps them.
+
+To delete this data, for example when a user logs out, call `clearCachedData()` on the provider:
+
+```javascript
+const provider = new DatadogProvider({ clientToken: '<CLIENT_TOKEN>', applicationId: '<APPLICATION_ID>' })
+await OpenFeature.setProviderAndWait(provider, { targetingKey: 'user-123' })
+
+// When the user logs out:
+await provider.clearCachedData()
+await OpenFeature.setContext({ targetingKey: 'anonymous-session-id' })
+```
+
+`clearCachedData()` deletes, for the client token of the provider:
+
+- The stored flags of all evaluation contexts, including the entries of earlier SDK versions, other flag selections and
+  the response signing cache.
+- The exposure deduplication cache, in memory and in IndexedDB.
+
+It also removes the flags from memory and stops a context update in progress. Until the next context update completes,
+the provider is `NOT_READY`, and evaluations return the default value with error code `PROVIDER_NOT_READY`. The
+provider stays registered, so set the next context after the call.
+
+To delete the data of all client tokens without a provider instance, for example before initialization when a user
+deletes the account, call the static method:
+
+```javascript
+await DatadogProvider.clearAllCachedData()
+```
+
+`clearAllCachedData()` does not change providers that are in use. Call `clearCachedData()` on them to remove their
+flags from memory.
+
+Both promises resolve after the IndexedDB transaction commits. They do not reject: if IndexedDB is not available or
+fails, the in-memory data is still removed. Another open tab of the same origin can store new data for its own user
+after the call.
+
 ### Subject authorization for assignment downloads
 
 For environments configured to require subject authorization, obtain a JWT from your backend and include it in

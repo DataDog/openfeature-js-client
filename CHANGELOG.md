@@ -6,6 +6,12 @@
 
 ---
 
+## Unreleased
+
+**Features:**
+
+- Add `DatadogProvider.clearCachedData()`, which deletes the flags that the provider stores in IndexedDB for every evaluation context of its client token, and its exposure deduplication cache. It also removes the flags from memory, and the provider stays `NOT_READY` until the next context update. Add the static `DatadogProvider.clearAllCachedData()`, which deletes the stored data of all client tokens without a provider instance. Use them on logout or account deletion [BROWSER]
+
 ## @datadog/openfeature-node-server@2.9.0
 
 **Features:**
