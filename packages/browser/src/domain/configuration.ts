@@ -153,7 +153,7 @@ export interface FlaggingInitConfiguration
   flagSelection?: FlagSelection
 
   /**
-   * Experimental. Response signing is in preview and works only on the Datadog staging site. The API can change or be
+   * Experimental. Response signing is in preview. The API can change or be
    * removed in a minor release, based on customer feedback.
    *
    * Opt-in verification of the signed assignment responses. Default: off. The verifier loads as a separate chunk only

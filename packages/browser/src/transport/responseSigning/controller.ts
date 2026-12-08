@@ -11,14 +11,14 @@ import type { DebugLogger } from '../../debug'
 export { signingContextKey } from './context'
 
 /**
- * Experimental. Response signing is in preview and works only on the Datadog staging site. The API can change or be
+ * Experimental. Response signing is in preview. The API can change or be
  * removed in a minor release, based on customer feedback.
  * @experimental
  */
 export type ResponseSigningMode = 'off' | 'observe' | 'required'
 
 /**
- * Experimental. Response signing is in preview and works only on the Datadog staging site. The API can change or be
+ * Experimental. Response signing is in preview. The API can change or be
  * removed in a minor release, based on customer feedback.
  * @experimental
  */
@@ -28,9 +28,9 @@ export interface ResponseSigningConfiguration {
    * uses its flags even when verification fails, with a warning and telemetry. `required` uses only verified flags:
    * a failure makes evaluations return defaults, and the provider changes to ERROR.
    *
-   * Only the default staging endpoint (`site: 'datad0g.com'`) has a pinned root in this release. On another site, or
-   * with a custom or proxy endpoint, `observe` sends ordinary requests with one warning, and `required` fails closed:
-   * the provider sends no assignment request.
+   * The default flags endpoint of each supported site has the pinned root. With a custom or proxy endpoint,
+   * `observe` sends ordinary requests with one warning, and `required` fails closed: the provider sends no assignment
+   * request.
    */
   mode: ResponseSigningMode
 }
@@ -79,7 +79,7 @@ const FAILURES: Record<Exclude<VerificationFailure, 'revoked-certificate'>, [str
   'expired-proof': ['The proof is expired or not yet valid', 'Check the device clock'],
   'unsupported-site': [
     'Signing is not available on this Datadog site',
-    'Response signing supports only the staging site in this release. Production is not supported yet',
+    'Use the default flags endpoint of the Datadog site. A custom or proxy endpoint has no pinned root',
   ],
   // Browser only: the verifier loads as a separate chunk.
   'verifier-unavailable': [

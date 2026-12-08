@@ -196,8 +196,8 @@ Timers and clocks, for both limits:
 
 ### Response signing (experimental)
 
-Experimental. Response signing is in preview and works only on the Datadog staging site. The API can change or be
-removed in a minor release, based on customer feedback.
+Experimental. Response signing is in preview. The API can change or be removed in a minor release, based on
+customer feedback.
 
 With `experimentalResponseSigning`, the SDK verifies that each precomputed assignment response was signed by Datadog
 for this request: an RFC 9421 signature over the response and the request, with a certificate chain to a root that
@@ -220,9 +220,11 @@ const provider = new DatadogProvider({
   changes to `ERROR`.
 
 The verifier loads as a separate chunk in `observe` and `required`. CDN users serve the `chunks/` directory next to
-`datadog-openfeature-browser.js`. This release pins only the staging root, for the default staging endpoint
-(`https://preview.ff-cdn.datad0g.com`). On another site, or with a custom or proxy endpoint, `observe` sends ordinary
-requests with one warning, and `required` fails closed: the provider sends no assignment request.
+`datadog-openfeature-browser.js`. The SDK pins one root, the Datadog Remote Config root R1, for the default flags
+endpoint of each supported site: `datad0g.com`, `datadoghq.com`, `us3.datadoghq.com`, `us5.datadoghq.com`,
+`datadoghq.eu`, `ap1.datadoghq.com`, `ap2.datadoghq.com` and `uk1.datadoghq.com`. With a custom or proxy endpoint,
+`observe` sends ordinary requests with one warning, and `required` fails closed: the provider sends no assignment
+request.
 
 Error messages have the format `Flag response signing failed (<code>): <what failed>. <fix hint>.` iOS, Android and
 the browser use the same codes, of type `ResponseSigningFailureReason`: `unsupported-request`, `unsupported-site`,

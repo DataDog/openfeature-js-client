@@ -87,11 +87,12 @@ test('mode off sends an ordinary request', async () => {
   await subject.onClose()
 })
 
-test('required on another site fails closed without an assignment request', async () => {
+test('required on a proxy endpoint fails closed without an assignment request', async () => {
   jest.spyOn(display, 'error').mockImplementation(() => undefined)
   global.fetch = unsignedFetch() as unknown as typeof fetch
   const subject = new DatadogProvider({
-    site: 'datadoghq.com',
+    site: 'datad0g.com',
+    flaggingProxy: 'https://flags-proxy.example',
     clientToken: 'pub0123456789abcdef0123456789abcdef',
     enableExposureLogging: false,
     enableFlagEvaluationTracking: false,
