@@ -3,7 +3,17 @@ const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const path = require('node:path')
 const { test } = require('node:test')
-const { checkCdnBundle, checkCdnBundleLoad, VERIFIER_MARKERS } = require('../check-cdn-bundle-size')
+const {
+  checkCdnBundle,
+  checkCdnBundleLoad,
+  BASE_GZIP_BYTES,
+  RESPONSE_SIGNING_GZIP_BYTES,
+  MAX_STALE_AGE_GZIP_BYTES,
+  RC_CERTIFICATE_PROFILE_GZIP_BYTES,
+  STATELESS_DEPENDENT_EVALUATION_GZIP_BYTES,
+  GZIP_BUDGET_BYTES,
+  VERIFIER_MARKERS,
+} = require('../check-cdn-bundle-size')
 
 function bundle({ main, chunk }) {
   const directory = mkdtempSync(path.join(tmpdir(), 'cdn-bundle-'))
@@ -37,6 +47,18 @@ test('rejects a main file over the gzip budget', (t) => {
   const directory = bundle({ main: 'provider()', chunk: VERIFIER_MARKERS.join(';') })
   t.after(() => rmSync(directory, { recursive: true }))
   assert.match(checkCdnBundle(directory, { budget: 1 }).errors.join('\n'), /over the 1 B budget/)
+})
+
+test('includes the measured stateless dependent-evaluation allowance in the aggregate budget', () => {
+  assert.equal(STATELESS_DEPENDENT_EVALUATION_GZIP_BYTES, 3000)
+  assert.equal(
+    GZIP_BUDGET_BYTES,
+    BASE_GZIP_BYTES +
+      RESPONSE_SIGNING_GZIP_BYTES +
+      MAX_STALE_AGE_GZIP_BYTES +
+      RC_CERTIFICATE_PROFILE_GZIP_BYTES +
+      STATELESS_DEPENDENT_EVALUATION_GZIP_BYTES
+  )
 })
 
 // A main file that sets the chunk base URL from document.currentScript, or from the page without one.

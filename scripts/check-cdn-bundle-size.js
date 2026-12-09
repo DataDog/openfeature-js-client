@@ -20,7 +20,18 @@ const BASE_GZIP_BYTES = 50132
 // dynamic chunk while signing is experimental. The maxStaleAge age limit is a flags cache option, not a signing
 // option, so it has its own 250 B. The RC certificate profile adds the endpoint table and the expected leaf host to the
 // main file (62 B measured), so it has 100 B. Raise this budget only in a reviewed change.
-const GZIP_BUDGET_BYTES = BASE_GZIP_BYTES + 5500 + 250 + 100
+const RESPONSE_SIGNING_GZIP_BYTES = 5500
+const MAX_STALE_AGE_GZIP_BYTES = 250
+const RC_CERTIFICATE_PROFILE_GZIP_BYTES = 100
+// Stateless dependent-evaluation telemetry adds its compact metadata envelope, parent rehydration and telemetry
+// routing. Source-map isolation measured 2697-2722 B gzip across the feature branch before and after response signing.
+const STATELESS_DEPENDENT_EVALUATION_GZIP_BYTES = 3000
+const GZIP_BUDGET_BYTES =
+  BASE_GZIP_BYTES +
+  RESPONSE_SIGNING_GZIP_BYTES +
+  MAX_STALE_AGE_GZIP_BYTES +
+  RC_CERTIFICATE_PROFILE_GZIP_BYTES +
+  STATELESS_DEPENDENT_EVALUATION_GZIP_BYTES
 // Fingerprints of the verifier code. They detect the usual leaks into the main file, not every leak.
 const VERIFIER_MARKERS = ['datadog.feature-flags.precomputed-assignments.v1', 'asn1js']
 
@@ -124,4 +135,14 @@ function main() {
 
 if (require.main === module) main()
 
-module.exports = { checkCdnBundle, checkCdnBundleLoad, BASE_GZIP_BYTES, GZIP_BUDGET_BYTES, VERIFIER_MARKERS }
+module.exports = {
+  checkCdnBundle,
+  checkCdnBundleLoad,
+  BASE_GZIP_BYTES,
+  RESPONSE_SIGNING_GZIP_BYTES,
+  MAX_STALE_AGE_GZIP_BYTES,
+  RC_CERTIFICATE_PROFILE_GZIP_BYTES,
+  STATELESS_DEPENDENT_EVALUATION_GZIP_BYTES,
+  GZIP_BUDGET_BYTES,
+  VERIFIER_MARKERS,
+}
