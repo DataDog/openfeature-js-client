@@ -114,8 +114,8 @@ The helper is also exported from `/rules-based`. Both entry points export the sa
 The root parser and serializer handle only precomputed configurations; use
 `/rules-based` to retain rules.
 
-`distributionChannel: 'client'` is required in this draft. The endpoint does not
-support server-distributed flags or API-key authentication; those are deferred.
+`distributionChannel: 'client'` is required. Only client distribution and
+client-token authentication are supported.
 
 Forward the browser's opaque `getClientFingerprint()` string unchanged as
 `clientFingerprint`. Omission or a valid fingerprint with no supported capabilities uses the plaintext

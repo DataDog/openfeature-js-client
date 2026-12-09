@@ -6,6 +6,27 @@
 
 ---
 
+## @datadog/openfeature-node-server@2.10.0
+
+**Features:**
+
+- Add `DatadogCoreProvider` and `DatadogCoreProviderOptions` to `/rules-based`. The provider evaluates locally supplied rules or precomputed assignments, is ready synchronously after registration, and makes no configuration requests or automatic tracking calls. Applications explicitly replace configuration with `setConfiguration()` ([#469](https://github.com/DataDog/openfeature-js-client/pull/469)) [NODE-SERVER]
+
+**Bug Fixes:**
+
+- Use `@datadog/flagging-core@3.7.0`, which preserves precomputed numeric precision and compares cross-realm `Date` context values correctly. Inexact whole numbers, nonzero underflow, and overflow return `TYPE_MISMATCH` with the caller's default; exact integers above `Number.MAX_SAFE_INTEGER` remain supported ([#493](https://github.com/DataDog/openfeature-js-client/pull/493), [#469](https://github.com/DataDog/openfeature-js-client/pull/469)) [NODE-SERVER]
+- Exclude the reserved `dd_assignment_token` credential from exposure attributes and exposure deduplication in both Node providers ([#469](https://github.com/DataDog/openfeature-js-client/pull/469)) [NODE-SERVER]
+
+**Performance:**
+
+- Use Core 3.7.0's indexed `ONE_OF` and `NOT_ONE_OF` lists so evaluation time no longer grows with the list size ([#505](https://github.com/DataDog/openfeature-js-client/pull/505)) [NODE-SERVER]
+
+**Usage Notes:**
+
+- Behavior change: every UFC JSON allocation must have a boolean `doLog`. A missing, `null`, or non-boolean value makes the flag return the application default with reason `ERROR` and error code `PARSE_ERROR`. Other flags stay usable. Protobuf and precomputed configurations do not change ([#421](https://github.com/DataDog/openfeature-js-client/pull/421)) [NODE-SERVER]
+- `DatadogCoreProvider` requires a valid configuration in its options. Invalid replacements throw `TypeError` and retain the active snapshot and provider status. Mixed configurations prefer matching precomputed assignments, then valid rules. Configuration copying is synchronous; keep construction, updates, and `getConfiguration()` outside the per-request evaluation path ([#469](https://github.com/DataDog/openfeature-js-client/pull/469)) [NODE-SERVER]
+- Tracking is opt-in. `/rules-based` exports the internal `createExposureTracking()` helper for tracer integrations; it creates shared cache/hook state, not an uploader. Applications and integrations own fetching, refresh timing, hook registration, and delivery. The default entry point remains protobuf-free ([#469](https://github.com/DataDog/openfeature-js-client/pull/469)) [NODE-SERVER]
+
 ## @datadog/openfeature-browser@2.5.1
 
 **Bug Fixes:**
