@@ -13,11 +13,23 @@ for (const fixture of fixtures) {
     )
     expect(await page.evaluate(() => Reflect.get(globalThis, '__OPENFEATURE_SMOKE_ERROR__'))).toBeUndefined()
     const result = await page.evaluate(() => Reflect.get(globalThis, '__OPENFEATURE_SMOKE_RESULT__'))
-    const metadata = { __dd_observe_full_evaluation_data: consent, __dd_eval_timestamp_ms: expect.any(Number) }
-    for (const details of [result.core, result.browser]) {
-      expect(details).toMatchObject({ value: 'hello-us', variant: 'us', flagMetadata: { ...metadata, doLog: false } })
-    }
+    const metadata = { __dd_observe_full_evaluation_data: consent }
+    // Core stamps each evaluation for server SDKs. Browser providers omit the
+    // per-call timestamp so repeated evaluations return equal details.
+    expect(result.core).toMatchObject({
+      value: 'hello-us',
+      variant: 'us',
+      flagMetadata: { ...metadata, doLog: false, __dd_eval_timestamp_ms: expect.any(Number) },
+    })
+    expect(result.browser).toMatchObject({
+      value: 'hello-us',
+      variant: 'us',
+      flagMetadata: { ...metadata, doLog: false },
+    })
     expect(result.missing).toMatchObject({ value: 'fallback', errorCode: 'FLAG_NOT_FOUND', flagMetadata: metadata })
     expect(result.mismatch).toMatchObject({ value: false, errorCode: 'TYPE_MISMATCH', flagMetadata: metadata })
+    for (const details of [result.browser, result.missing, result.mismatch]) {
+      expect(details.flagMetadata).not.toHaveProperty('__dd_eval_timestamp_ms')
+    }
   })
 }
