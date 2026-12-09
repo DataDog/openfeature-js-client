@@ -206,6 +206,50 @@ Timers and clocks, for both limits:
   back during the session. Reaching `expireAfter` can produce more than one `PROVIDER_ERROR` event, for example when a
   context change then fails.
 
+### Response signing (experimental)
+
+Experimental. Response signing is in preview. The API can change or be removed in a minor release, based on
+customer feedback.
+
+With `experimentalResponseSigning`, the SDK verifies that each precomputed assignment response was signed by Datadog
+for this request: an RFC 9421 signature over the response and the request, with a certificate chain to a root that
+the SDK pins. TLS protects the connection, but a proxy, a CDN or a TLS-intercepting network can still change the flags.
+A signed response lets the SDK detect that.
+
+```typescript
+const provider = new DatadogProvider({
+  clientToken: '<client-token>',
+  site: 'datad0g.com',
+  env: 'staging',
+  experimentalResponseSigning: { mode: 'observe' },
+})
+```
+
+- `off` (default): ordinary requests, and the verifier does not load.
+- `observe`: the SDK verifies each response, and uses its flags even when verification fails. It logs one warning for
+  each reason code.
+- `required`: the SDK uses only verified flags. It does not use `initialFlagsConfiguration` or the persisted cache.
+  When verification fails, evaluations return the default value, and the provider changes to `ERROR`.
+
+In `required`, a proof is valid for at most 5 minutes, and the provider does not refresh on its own. Call
+`OpenFeature.setContext(...)` more often than that. When a proof expires, the next evaluation returns the default value
+and changes the provider to `ERROR`. No timer does this, so `PROVIDER_ERROR` comes only with that evaluation. When a
+refresh of the same context fails while its verified flags are still current, the provider keeps those flags and
+changes to `STALE`.
+
+The verifier loads as a separate chunk in `observe` and `required`. CDN users serve the `chunks/` directory next to
+`datadog-openfeature-browser.js`. The SDK pins one root, the Datadog Remote Config root R1, for the default flags
+endpoint of each supported site: `datad0g.com`, `datadoghq.com`, `us3.datadoghq.com`, `us5.datadoghq.com`,
+`datadoghq.eu`, `ap1.datadoghq.com`, `ap2.datadoghq.com` and `uk1.datadoghq.com`. With a custom or proxy endpoint,
+`observe` sends ordinary requests with one warning, and `required` fails closed: the provider sends no assignment
+request.
+
+Error messages have the format `Flag response signing failed (<code>): <what failed>. <fix hint>.` iOS, Android and
+the browser use the same codes, of type `ResponseSigningFailureReason`: `unsupported-request`, `unsupported-site`,
+`unavailable-crypto`, `missing-anchor`, `missing-proof`, `invalid-proof`, `response-too-large`,
+`invalid-certificate`, `invalid-signature`, `expired-proof`, `verifier-unavailable` (browser only), and
+`revoked-certificate`. `revoked-certificate` is a draft rule, and its message is `Response signing: revoked-certificate`.
+
 ### Flag selection
 
 Use `flagSelection` to load only the flags that match a set of tags or key patterns:

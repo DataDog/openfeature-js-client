@@ -5,8 +5,6 @@
  */
 
 import { createHash, generateKeyPairSync, type KeyObject, sign, X509Certificate } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { AsnConvert, OctetString } from '@peculiar/asn1-schema'
 import {
   AlgorithmIdentifier,
@@ -26,18 +24,26 @@ import {
   Validity,
 } from '@peculiar/asn1-x509'
 import {
+  bundledRoot,
   ChainError,
   type ChainRule,
   decodeBase64,
   decodeCertificate,
   parseCertificate,
   validSerial,
-  verifyChild,
 } from '../../../../src/transport/responseSigning/chain/certificate'
-import { chainTrustForEndpoint } from '../../../../src/transport/responseSigning/chain/endpoints'
-import stagingRoot from '../../../../src/transport/responseSigning/chain/staging-root.json'
+import { chainTrustForEndpoint, R1_ROOT } from '../../../../src/transport/responseSigning/chain/endpoints'
+import root from '../../../../src/transport/responseSigning/chain/root.json'
 import { verifyChain, verifyChainWithTrust } from '../../../../src/transport/responseSigning/chain/verifyChain'
 import { bytes, loadCases, useNodeWebCrypto } from './corpus'
+import prodAp1 from './prod-ap1-chain.json'
+import prodAp2 from './prod-ap2-chain.json'
+import prodEu1 from './prod-eu1-chain.json'
+import prodUk1 from './prod-uk1-chain.json'
+import prodUs1 from './prod-us1-chain.json'
+import prodUs3 from './prod-us3-chain.json'
+import prodUs5 from './prod-us5-chain.json'
+import stagingUs1 from './staging-us1-chain.json'
 
 useNodeWebCrypto()
 
@@ -81,7 +87,7 @@ const akiExtension = (value: Uint8Array) =>
   ext('2.5.29.35', false, new AuthorityKeyIdentifier({ keyIdentifier: new KeyIdentifier(value) }))
 const rawExtension = (id: string, hex: string) =>
   new Extension({ extnID: id, critical: true, extnValue: new OctetString(Buffer.from(hex, 'hex')) })
-/** forge() starts a leaf 1 h before NOW, so this lifetime gives a 72 h leaf, inside the 72 h + 5 min limit. */
+/** forge() starts a leaf 1 h before NOW, so this lifetime gives a 72 h leaf, inside the 120 days + 5 min limit. */
 const LEAF_LIFETIME = 71 * 3600
 function forge(
   templateBase64: string,
@@ -204,7 +210,7 @@ test('the test EKU OIDs have the expected DER', () => {
 })
 
 describe('limits', () => {
-  test.each([0, 4])('%i intermediates is chain-count', async (count) => {
+  test.each([0, 7])('%i intermediates is chain-count', async (count) => {
     const nodes = chain()
     const intermediates = Array.from({ length: count }, (_, index) => nodes.intermediates[index % 2].der)
     expect(
@@ -213,6 +219,8 @@ describe('limits', () => {
   })
   test('three intermediates are accepted', () =>
     accepts({ root: [caBasic(3)], intermediates: [[caBasic(0)], [caBasic(1)], [caBasic(2)]] }))
+  test('six intermediates are accepted', () =>
+    accepts({ root: [caBasic(6)], intermediates: [0, 1, 2, 3, 4, 5].map((pathLength) => [caBasic(pathLength)]) }))
   test('a root pathLen below the intermediate count is rejected', () =>
     rejects({ root: [caBasic(1)] }, 'root-path-length'))
   test.each(['leaf', 'intermediate'])('a %s of 4097 bytes is certificate-size', async (role) => {
@@ -228,12 +236,23 @@ describe('limits', () => {
       rule: 'certificate-size',
     })
   })
-  test('a leaf lifetime of 72 h + 5 min + 1 s is rejected', async () => {
-    expect(
-      await verify({}, (nodes) => {
-        nodes.leaf = forge(templates.leaf, nodes.intermediates[0], [eku(CODE_SIGNING)], [], 3600 * 71 + 301)
-      })
-    ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'leaf-lifetime' })
+  describe('the leaf lifetime limit: 120 days + 5 min, until the leaf rotator ships', () => {
+    const LIMIT = 120 * 86_400 + 300
+    // The CAs live 200 days, so the leaf stays inside their validity. forge() starts a leaf 1 h before NOW.
+    const withLeafSpan = (span: number) => {
+      const long = 200 * 86_400
+      const root = forge(templates.root, 'self', [caBasic(2)], [], long)
+      const upper = forge(templates.upper, root, [caBasic(1)], [], long)
+      const lower = forge(templates.lower, upper, [caBasic(0)], [], long)
+      const leaf = forge(templates.leaf, lower, [eku(CODE_SIGNING)], [], span - 3600)
+      return verifyNodes({ root, intermediates: [lower, upper], leaf })
+    }
+    test('a leaf of exactly 120 days + 5 min is accepted', async () => {
+      expect(await withLeafSpan(LIMIT)).toMatchObject({ ok: true })
+    })
+    test('a leaf of 120 days + 5 min + 1 s is rejected', async () => {
+      expect(await withLeafSpan(LIMIT + 1)).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'leaf-lifetime' })
+    })
   })
 })
 
@@ -247,8 +266,12 @@ describe('time', () => {
   test('a time after the root notAfter is certificate-time', async () => {
     const nodes = chain()
     nodes.root = forge(templates.root, 'self', [caBasic(2)], [], 1)
-    // The new root has a new key, so the old chain does not link to it. Re-issue the chain under the short root.
-    expect(await verifyNodes(nodes, NOW + 2)).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'chain-root' })
+    // The new root has a new key and SKI, so the old chain does not reach it. Re-issue the chain under the short root.
+    expect(await verifyNodes(nodes, NOW + 2)).toEqual({
+      ok: false,
+      reason: 'invalid-certificate',
+      rule: 'key-identifier',
+    })
     const upper = forge(templates.upper, nodes.root, [caBasic(1)], [], 1)
     const lower = forge(templates.lower, upper, [caBasic(0)], [], 1)
     const leaf = forge(templates.leaf, lower, [eku(CODE_SIGNING)], [], 1)
@@ -354,21 +377,72 @@ describe('certificate profile', () => {
   )
   test('a leaf AKI that is not the intermediate SKI is rejected', () =>
     rejects({ leaf: [eku(CODE_SIGNING), akiExtension(new Uint8Array(20).fill(0x42))] }, 'key-identifier'))
-  test.each([
-    ['intermediate', (nodes: Nodes) => nodes.intermediates[0].ski],
-    ['root', (nodes: Nodes) => nodes.root.ski],
-  ])('a leaf SKI that is the %s SKI is rejected', async (_name, ski) => {
-    expect(
-      await verify({}, (nodes) => {
-        nodes.leaf = forge(
-          templates.leaf,
-          nodes.intermediates[0],
-          [eku(CODE_SIGNING), skiExtension(ski(nodes))],
-          [],
-          LEAF_LIFETIME
-        )
+  // libdd-rc (x509-parser) reads the [0] keyIdentifier at the start of the AKI SEQUENCE and ignores what follows.
+  describe('AKI fields after the keyIdentifier, as libdd-rc reads them', () => {
+    const der = (tag: string, hex: string) => `${tag}${(hex.length / 2).toString(16).padStart(2, '0')}${hex}`
+    /** A leaf AKI of `before`, [0] intermediate SKI and `after` in a SEQUENCE, then `trailing`. */
+    const leafAki = (nodes: Nodes, before: string, after: string, trailing = '') => {
+      const identifier = der('80', Buffer.from(nodes.intermediates[0].ski).toString('hex'))
+      const aki = new Extension({
+        extnID: '2.5.29.35',
+        critical: false,
+        extnValue: new OctetString(Buffer.from(der('30', before + identifier + after) + trailing, 'hex')),
       })
-    ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'key-identifier' })
+      nodes.leaf = forge(templates.leaf, nodes.intermediates[0], [eku(CODE_SIGNING), aki], [], LEAF_LIFETIME)
+    }
+    test.each([
+      ['a 7-byte iPAddress authorityCertIssuer', der('a1', der('87', '01020304050607'))],
+      ['an authorityCertIssuer without a serial number', der('a1', der('87', '01020304'))],
+      ['an authorityCertSerialNumber without an issuer', der('82', '2a')],
+      ['an empty authorityCertIssuer', der('a1', '')],
+      ['an authorityCertIssuer that is not DER', der('a1', 'ff0500')],
+      ['an unknown [3] field', der('83', '00')],
+    ])('%s is accepted', async (_name, after) => {
+      expect(await verify({}, (nodes) => leafAki(nodes, '', after))).toMatchObject({ ok: true })
+    })
+    test('bytes after the AKI SEQUENCE are accepted', async () => {
+      expect(await verify({}, (nodes) => leafAki(nodes, '', '', '0500'))).toMatchObject({ ok: true })
+    })
+    test.each([
+      ['an authorityCertIssuer', der('a1', der('87', '01020304'))],
+      ['an authorityCertSerialNumber', der('82', '2a')],
+    ])('%s before the keyIdentifier is key-identifier', async (_name, before) => {
+      expect(await verify({}, (nodes) => leafAki(nodes, before, ''))).toEqual({
+        ok: false,
+        reason: 'invalid-certificate',
+        rule: 'key-identifier',
+      })
+    })
+  })
+  const leafWithSki = (ski: (nodes: Nodes) => Uint8Array) => (nodes: Nodes) => {
+    nodes.leaf = forge(
+      templates.leaf,
+      nodes.intermediates[0],
+      [eku(CODE_SIGNING), skiExtension(ski(nodes))],
+      [],
+      LEAF_LIFETIME
+    )
+  }
+  // libdd-rc selects the leaf by its SKI among the sent certificates; the pinned root is not one of them.
+  test('a leaf SKI that is the intermediate SKI is rejected', async () => {
+    expect(
+      await verify(
+        {},
+        leafWithSki((nodes) => nodes.intermediates[0].ski)
+      )
+    ).toEqual({
+      ok: false,
+      reason: 'invalid-certificate',
+      rule: 'key-identifier',
+    })
+  })
+  test('a leaf SKI that is the root SKI is accepted', async () => {
+    expect(
+      await verify(
+        {},
+        leafWithSki((nodes) => nodes.root.ski)
+      )
+    ).toMatchObject({ ok: true })
   })
   test('every link is checked: intermediate[0] not issued by intermediate[1] is rejected', async () => {
     expect(
@@ -378,12 +452,42 @@ describe('certificate profile', () => {
         nodes.intermediates[0] = other.intermediates[0]
         nodes.leaf = forge(templates.leaf, other.intermediates[0], [eku(CODE_SIGNING)], [], LEAF_LIFETIME)
       })
-    ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'chain-link' })
+    ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'key-identifier' })
   })
   test('a chain under another root is rejected', async () => {
     const nodes = chain()
     nodes.root = chain().root
-    expect(await verifyNodes(nodes)).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'chain-root' })
+    expect(await verifyNodes(nodes)).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'key-identifier' })
+  })
+  // libdd-rc builds the path by AKI from the sent certificates.
+  describe('the path that libdd-rc builds', () => {
+    const withIntermediates = (pick: (nodes: Nodes) => Uint8Array[]) =>
+      verify({}, (nodes) => {
+        const ders = pick(nodes)
+        nodes.intermediates = ders.map((der) => ({ ...nodes.intermediates[0], der }))
+      })
+    test('the intermediates in reverse order are accepted', async () => {
+      expect(
+        await withIntermediates((nodes) => [nodes.intermediates[1].der, nodes.intermediates[0].der])
+      ).toMatchObject({ ok: true })
+    })
+    test('a copy of the pinned root (pathLen 2) after the intermediates is accepted', async () => {
+      expect(
+        await withIntermediates((nodes) => [nodes.intermediates[0].der, nodes.intermediates[1].der, nodes.root.der])
+      ).toMatchObject({ ok: true })
+    })
+    test('an unused certificate is accepted', async () => {
+      expect(
+        await withIntermediates((nodes) => [chain().intermediates[0].der, ...nodes.intermediates.map(({ der }) => der)])
+      ).toMatchObject({ ok: true })
+    })
+    test('a missing intermediate is key-identifier', async () => {
+      expect(await withIntermediates((nodes) => [nodes.intermediates[0].der])).toEqual({
+        ok: false,
+        reason: 'invalid-certificate',
+        rule: 'key-identifier',
+      })
+    })
   })
   test('the first root that links is used: an unrelated root first, then the chain root', async () => {
     const nodes = chain()
@@ -398,6 +502,31 @@ describe('certificate profile', () => {
       ok: true,
       anchorKey: pin(nodes.root.der),
     })
+  })
+  // 'AAAA' is canonical base64 (3 bytes) but not a certificate.
+  test('a bundled root with bad DER is skipped when another root decodes', async () => {
+    const nodes = chain()
+    expect(
+      await verifyChainWithTrust(
+        nodes.leaf.der,
+        nodes.intermediates.map(({ der }) => der),
+        { roots: ['AAAA', b64(nodes.root)], host: HOST },
+        NOW,
+        AT_NOW
+      )
+    ).toMatchObject({ ok: true, anchorKey: pin(nodes.root.der) })
+  })
+  test('when no bundled root decodes, the first one fails its encoding rule', async () => {
+    const nodes = chain()
+    expect(
+      await verifyChainWithTrust(
+        nodes.leaf.der,
+        nodes.intermediates.map(({ der }) => der),
+        { roots: ['AAAA'], host: HOST },
+        NOW,
+        AT_NOW
+      )
+    ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'certificate-encoding' })
   })
   test('a leaf without the endpoint host is leaf-site-host', async () => {
     const nodes = chain()
@@ -560,29 +689,87 @@ describe('feature-flags-v1 algorithm rules', () => {
 })
 
 describe('endpoint table', () => {
-  const STAGING_ROOT_SHA256 = '0e469f3cecc9cd51fd64373879636540512d56e99eecd70361c78b98c47ea934'
-  test('the staging root is the Datadog Customer Signing Root CA - staging', () => {
-    const der = Buffer.from(stagingRoot.certificateDerBase64, 'base64')
+  // The Remote Config root R1: the same certificate as r1.crt of libdd-rc rc-x509-roots.
+  const STAGING_ROOT_SHA256 = 'dd6943ca4f8395eb7ea2cccae04cab3274db9b4b5808d66ad89665ea2a04c681'
+  test('the staging root is the Remote Config root Attestation Root R1, with its own SKI as AKI', () => {
+    const der = Buffer.from(root.certificateDerBase64, 'base64')
     expect(createHash('sha256').update(der).digest('hex')).toBe(STAGING_ROOT_SHA256)
-    expect(stagingRoot.sha256).toBe(STAGING_ROOT_SHA256)
+    expect(root.sha256).toBe(STAGING_ROOT_SHA256)
     const certificate = new X509Certificate(der)
-    expect(certificate.subject).toBe(`CN=${stagingRoot.subject.slice(3)}`)
-    expect(certificate.subject).toBe('CN=Datadog Customer Signing Root CA - staging')
+    expect(certificate.subject).toBe('CN=Attestation Root R1\nO=Datadog Inc.\nOU=Remote Config')
     expect(certificate.issuer).toBe(certificate.subject)
     expect(certificate.ca).toBe(true)
     expect(certificate.verify(certificate.publicKey)).toBe(true)
-    const anchor = parseCertificate(decodeBase64(stagingRoot.certificateDerBase64, 4096), 'anchor')
-    expect(Buffer.from(anchor.ski).toString('hex')).toBe(stagingRoot.subjectKeyIdentifier)
-    expect(anchor.pathLength).toBe(2)
+    const anchor = parseCertificate(decodeBase64(root.certificateDerBase64, 4096), 'anchor')
+    expect(Buffer.from(anchor.ski).toString('hex')).toBe(root.subjectKeyIdentifier)
+    // No pathLenConstraint. Self-signed: the AKI is its own SKI.
+    expect(anchor.pathLength).toBeUndefined()
+    expect(Buffer.from(anchor.aki!).toString('hex')).toBe(root.subjectKeyIdentifier)
   })
-  test('the staging endpoint has exactly the staging root and host; no other endpoint has trust', () => {
-    expect(chainTrustForEndpoint(new URL('https://preview.ff-cdn.datad0g.com/precompute-assignments'))).toEqual({
-      roots: [stagingRoot.certificateDerBase64],
-      host: 'ff-cdn.datad0g.com',
-    })
+  test('the us1 staging chain (leaf, A1, S1) verifies under the staging root, inside the leaf validity', async () => {
+    const at = (iso: string) => Date.parse(iso) / 1000
+    for (const [now, expected] of [
+      [at('2026-12-08T00:00:00Z'), { ok: true }],
+      [at('2027-03-07T16:18:11Z'), { ok: true }],
+      [at('2027-03-07T16:18:12Z'), { ok: false, reason: 'expired-proof', rule: 'certificate-time' }],
+    ] as const) {
+      expect(
+        await verifyChain(
+          bytes(stagingUs1.leaf_b64),
+          stagingUs1.intermediates_b64.map(bytes),
+          new URL('https://preview.ff-cdn.datad0g.com/precompute-assignments'),
+          now,
+          { created: now, expires: now }
+        )
+      ).toMatchObject(expected)
+    }
+  })
+  test.each([
+    ['ap1', prodAp1, 'https://preview.ff-cdn.ap1.datadoghq.com', '2027-03-07T17:20:27Z'],
+    ['us1', prodUs1, 'https://preview.ff-cdn.datadoghq.com', '2027-03-08T13:12:42Z'],
+    ['us3', prodUs3, 'https://preview.ff-cdn.us3.datadoghq.com', '2027-03-07T22:29:29Z'],
+    ['us5', prodUs5, 'https://preview.ff-cdn.us5.datadoghq.com', '2027-03-08T13:10:21Z'],
+    ['eu1', prodEu1, 'https://preview.ff-cdn.datadoghq.eu', '2027-03-08T13:09:01Z'],
+    ['uk1', prodUk1, 'https://preview.ff-cdn.uk1.datadoghq.com', '2027-03-08T13:04:06Z'],
+    ['ap2', prodAp2, 'https://preview.ff-cdn.ap2.datadoghq.com', '2027-03-07T16:59:08Z'],
+  ] as const)(
+    'the %s production chain (leaf, A1, S1) verifies for its endpoint only, inside the leaf validity',
+    async (_dc, chain, origin, notAfter) => {
+      const at = (iso: string) => Date.parse(iso) / 1000
+      const verifyAt = (endpoint: string, now: number) =>
+        verifyChain(bytes(chain.leaf_b64), chain.intermediates_b64.map(bytes), new URL(endpoint), now, {
+          created: now,
+          expires: now,
+        })
+      const endpoint = `${origin}/precompute-assignments`
+      expect(await verifyAt(endpoint, at('2026-12-09T00:00:00Z'))).toMatchObject({ ok: true })
+      expect(await verifyAt(endpoint, at(notAfter))).toMatchObject({
+        ok: false,
+        reason: 'expired-proof',
+        rule: 'certificate-time',
+      })
+      // The A1 name constraints and the leaf SAN bind the chain to its DC: it does not verify for staging.
+      expect(
+        await verifyAt('https://preview.ff-cdn.datad0g.com/precompute-assignments', at('2026-12-09T00:00:00Z'))
+      ).toMatchObject({ ok: false })
+    }
+  )
+  test('each signing endpoint has the one root and its own host; no other endpoint has trust', () => {
+    for (const [origin, host] of [
+      ['https://preview.ff-cdn.datad0g.com', 'ff-cdn.datad0g.com'],
+      ['https://preview.ff-cdn.ap1.datadoghq.com', 'ff-cdn.ap1.datadoghq.com'],
+      ['https://preview.ff-cdn.datadoghq.com', 'ff-cdn.datadoghq.com'],
+      ['https://preview.ff-cdn.us3.datadoghq.com', 'ff-cdn.us3.datadoghq.com'],
+      ['https://preview.ff-cdn.us5.datadoghq.com', 'ff-cdn.us5.datadoghq.com'],
+      ['https://preview.ff-cdn.datadoghq.eu', 'ff-cdn.datadoghq.eu'],
+      ['https://preview.ff-cdn.uk1.datadoghq.com', 'ff-cdn.uk1.datadoghq.com'],
+      ['https://preview.ff-cdn.ap2.datadoghq.com', 'ff-cdn.ap2.datadoghq.com'],
+    ])
+      expect(chainTrustForEndpoint(new URL(`${origin}/precompute-assignments`))).toEqual({
+        roots: [R1_ROOT],
+        host,
+      })
     for (const url of [
-      'https://preview.ff-cdn.datadoghq.com/precompute-assignments',
-      'https://preview.ff-cdn.datadoghq.eu/precompute-assignments',
       'http://preview.ff-cdn.datad0g.com/precompute-assignments',
       'https://preview.ff-cdn.datad0g.com:8443/precompute-assignments',
       'https://user:password@preview.ff-cdn.datad0g.com/precompute-assignments',
@@ -591,7 +778,12 @@ describe('endpoint table', () => {
       expect(chainTrustForEndpoint(new URL(url))).toBeUndefined()
   })
   test('the corpus test roots are not bundled', () => {
-    expect(stagingRoot.certificateDerBase64).not.toBe(base.root_b64)
+    expect(root.certificateDerBase64).not.toBe(base.root_b64)
+  })
+  test('the R1 root name carries the SHA-256 prefix of root.json, and names that certificate', () => {
+    const der = Buffer.from(root.certificateDerBase64, 'base64')
+    expect(R1_ROOT).toBe(`remote-config-r1-${createHash('sha256').update(der).digest('hex').slice(0, 16)}`)
+    expect(bundledRoot(R1_ROOT)).toEqual(bundledRoot(root.certificateDerBase64))
   })
   test('verifyChain uses the endpoint table: a test chain does not verify for the staging endpoint', async () => {
     const leafDer = bytes(base.leaf_b64)
@@ -604,7 +796,7 @@ describe('endpoint table', () => {
         NOW,
         AT_NOW
       )
-    ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'chain-root' })
+    ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'key-identifier' })
     expect(await verifyChain(leafDer, intermediateDers, new URL('https://proxy.test/assign'), NOW, AT_NOW)).toEqual({
       ok: false,
       reason: 'unsupported-site',
@@ -818,21 +1010,6 @@ describe('leaf SAN names', () => {
     accepts({ leaf: [eku(CODE_SIGNING), san(HOST, `api.${HOST}`)] }))
 })
 
-test('the real us1.staging DC intermediate links to the staging root', async () => {
-  const pem = readFileSync(join(__dirname, 'staging-us1-dc-intermediate.pem'), 'utf8')
-  const dc = parseCertificate(
-    new Uint8Array(Buffer.from(pem.replace(/-----(BEGIN|END) CERTIFICATE-----|\s+/g, ''), 'base64')),
-    'intermediate',
-    1
-  )
-  const root = parseCertificate(decodeBase64(stagingRoot.certificateDerBase64, 4096), 'anchor')
-  expect(dc.pathLength).toBe(1)
-  await expect(verifyChild(dc, root, 'chain-root')).resolves.toBeUndefined()
-  await expect(verifyChild(dc, parseCertificate(bytes(base.root_b64), 'anchor'), 'chain-root')).rejects.toThrow(
-    new ChainError('chain-root')
-  )
-})
-
 /** Re-sign the leaf after replacing one hex sequence of its TBS DER (same length, so no TLV length changes). */
 function patchLeaf(nodes: Nodes, from: string, to: string): void {
   const certificate = AsnConvert.parse(Buffer.from(nodes.leaf.der), Certificate)
@@ -929,7 +1106,7 @@ describe('browser codes and the reference order', () => {
       Object.defineProperty(globalThis, 'crypto', descriptor)
     }
   })
-  test('with several roots, a failure that is not chain-root wins over chain-root, in either order', async () => {
+  test('with several roots, the path ends at the root that the chain reaches, in either order', async () => {
     const nodes = chain({ root: [caBasic(2), eku(PRIVATE_EKU)] })
     const other = b64(chain().root)
     for (const roots of [
@@ -946,5 +1123,175 @@ describe('browser codes and the reference order', () => {
         )
       ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'root-eku' })
     }
+  })
+})
+
+describe('an extension value that the schema cannot re-encode', () => {
+  const plainExtension = (id: string, hex: string) =>
+    new Extension({ extnID: id, critical: false, extnValue: new OctetString(Buffer.from(hex, 'hex')) })
+  /** A minimal DER length, below 256. */
+  const derLength = (length: number) =>
+    length < 128 ? length.toString(16).padStart(2, '0') : `81${length.toString(16).padStart(2, '0')}`
+  const tlv = (tag: string, hex: string) => `${tag}${derLength(hex.length / 2)}${hex}`
+  test('an AKI with a 7-byte iPAddress authorityCertIssuer is key-identifier, not a thrown error', () =>
+    rejects(
+      {
+        leaf: [
+          eku(CODE_SIGNING),
+          plainExtension('2.5.29.35', tlv('30', tlv('80', '42'.repeat(20)) + tlv('a1', tlv('87', '01020304050607')))),
+        ],
+      },
+      'key-identifier'
+    ))
+})
+
+describe('names and DER bounds of the reference reader (ci/response_signing_certificates.py)', () => {
+  test('a leaf subject with an empty RDN is certificate-encoding', async () => {
+    expect(
+      await verify({}, (nodes) => {
+        const { tbsCertificate, signatureAlgorithm, signatureValue } = nodes.leaf.certificate
+        tbsCertificate.subject = new Name([...tbsCertificate.subject, new RelativeDistinguishedName([])])
+        nodes.leaf.der = new Uint8Array(
+          AsnConvert.serialize(new Certificate({ tbsCertificate, signatureAlgorithm, signatureValue }))
+        )
+      })
+    ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'certificate-encoding' })
+  })
+  /** `count` SEQUENCEs, each inside the previous: the innermost is at depth `count - 1`. */
+  const nested = (count: number) => {
+    let hex = '3000'
+    for (let level = 1; level < count; level++) hex = `30${(hex.length / 2).toString(16).padStart(2, '0')}${hex}`
+    return hex
+  }
+  /** A SEQUENCE of `count` NULLs: `count + 1` nodes. */
+  const sequenceOfNulls = (count: number) => {
+    const content = '0500'.repeat(count)
+    return `3082${(content.length / 2).toString(16).padStart(4, '0')}${content}`
+  }
+  const privateExtension = (hex: string) =>
+    new Extension({
+      extnID: '1.3.6.1.4.1.99999.2',
+      critical: false,
+      extnValue: new OctetString(Buffer.from(hex, 'hex')),
+    })
+  test('a noncritical extension value nested to depth 24 is accepted', () =>
+    accepts({ leaf: [eku(CODE_SIGNING), privateExtension(nested(25))] }))
+  test('a noncritical extension value nested to depth 25 is certificate-encoding', () =>
+    rejects({ leaf: [eku(CODE_SIGNING), privateExtension(nested(26))] }, 'certificate-encoding'))
+  test('a noncritical extension value of 400 nodes is accepted', () =>
+    accepts({ leaf: [eku(CODE_SIGNING), privateExtension(sequenceOfNulls(399))] }))
+  test('a noncritical extension value of 512 nodes is accepted', () =>
+    accepts({ leaf: [eku(CODE_SIGNING), privateExtension(sequenceOfNulls(511))] }))
+  test('a noncritical extension value of 513 nodes is certificate-encoding', () =>
+    rejects({ leaf: [eku(CODE_SIGNING), privateExtension(sequenceOfNulls(512))] }, 'certificate-encoding'))
+})
+
+describe('strict DER in a noncritical private extension value (PROFILE.md Check order 2.1)', () => {
+  const privateValue = (hex: string) =>
+    new Extension({
+      extnID: '1.3.6.1.4.1.99999.3',
+      critical: false,
+      extnValue: new OctetString(Buffer.from(hex, 'hex')),
+    })
+  test('a minimal value is accepted', () => accepts({ leaf: [eku(CODE_SIGNING), privateValue('30020500')] }))
+  test.each([
+    ['a long-form length below 128 (30 81 02)', '3081020500'],
+    ['a long-form length with a leading zero octet (30 82 00 80)', `30820080${'0500'.repeat(64)}`],
+    ['a high-tag-number form (1f 01 00)', '30031f0100'],
+  ])('%s is certificate-encoding', (_name, hex) =>
+    rejects({ leaf: [eku(CODE_SIGNING), privateValue(hex)] }, 'certificate-encoding')
+  )
+})
+
+describe('check order (PROFILE.md Check order 2.4, 6 and 7)', () => {
+  const BEFORE_EVERY_NOT_BEFORE = NOW - 7200
+  test('leaf-lifetime is checked before certificate-time', async () => {
+    // The CAs live 200 days, so the 121-day leaf stays inside their validity.
+    const long = 200 * 86_400
+    const root = forge(templates.root, 'self', [caBasic(2)], [], long)
+    const upper = forge(templates.upper, root, [caBasic(1)], [], long)
+    const lower = forge(templates.lower, upper, [caBasic(0)], [], long)
+    const leaf = forge(templates.leaf, lower, [eku(CODE_SIGNING)], [], 121 * 86_400)
+    expect(await verifyNodes({ root, intermediates: [lower, upper], leaf }, BEFORE_EVERY_NOT_BEFORE)).toEqual({
+      ok: false,
+      reason: 'invalid-certificate',
+      rule: 'leaf-lifetime',
+    })
+  })
+  test('certificate-time is checked before certificate-serial', async () => {
+    const nodes = chain()
+    nodes.leaf = resign(nodes.leaf, nodes.intermediates[0].privateKey, (tbs) => {
+      tbs.serialNumber = new Uint8Array([0]).buffer
+    })
+    expect(await verifyNodes(nodes)).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'certificate-serial' })
+    expect(await verifyNodes(nodes, BEFORE_EVERY_NOT_BEFORE)).toEqual({
+      ok: false,
+      reason: 'expired-proof',
+      rule: 'certificate-time',
+    })
+  })
+  test('intermediate-path-length is checked before intermediate-key-usage', () =>
+    rejects(
+      { intermediates: [[caBasic(0)], [caBasic(0), rawExtension('2.5.29.15', '03020780')]] },
+      'intermediate-path-length'
+    ))
+})
+
+// libdd-rc has one set of roots: the path ends at the root whose SKI is the next AKI, and no other root is checked.
+describe('several bundled roots', () => {
+  const run = (nodes: Nodes, roots: string[], host = HOST) =>
+    verifyChainWithTrust(
+      nodes.leaf.der,
+      nodes.intermediates.map(({ der }) => der),
+      { roots, host },
+      NOW,
+      AT_NOW
+    )
+  test('a root off the path that fails its own profile is not checked', async () => {
+    const nodes = chain()
+    const badRoot = forge(templates.root, 'self', [caBasic(2), eku(PRIVATE_EKU)])
+    expect(await run(nodes, [b64(badRoot), b64(nodes.root)])).toMatchObject({
+      ok: true,
+      anchorKey: pin(nodes.root.der),
+    })
+  })
+  test('a root off the path first does not hide a later failure under the issuing root', async () => {
+    const nodes = chain()
+    expect(await run(nodes, [b64(chain().root), b64(nodes.root)], 'ff-cdn.datadoghq.com')).toEqual({
+      ok: false,
+      reason: 'invalid-certificate',
+      rule: 'leaf-site-host',
+    })
+  })
+  test('no root on the path is key-identifier', async () => {
+    const nodes = chain()
+    expect(await run(nodes, [b64(chain().root), b64(chain().root)])).toEqual({
+      ok: false,
+      reason: 'invalid-certificate',
+      rule: 'key-identifier',
+    })
+  })
+})
+
+describe('bundled roots across calls', () => {
+  const run = (leaf: Uint8Array, roots: string[]) =>
+    verifyChainWithTrust(leaf, base.intermediates_b64.map(bytes), { roots, host: HOST }, NOW, AT_NOW)
+  test('a root with bad DER: certificate-encoding for a valid response and certificate-size for an oversized leaf, on each call', async () => {
+    for (let call = 0; call < 2; call++) {
+      expect(await run(bytes(base.leaf_b64), ['AAAA'])).toEqual({
+        ok: false,
+        reason: 'invalid-certificate',
+        rule: 'certificate-encoding',
+      })
+      expect(await run(new Uint8Array(4097), ['AAAA'])).toEqual({
+        ok: false,
+        reason: 'invalid-proof',
+        rule: 'certificate-size',
+      })
+    }
+  })
+  test('a cached root still verifies its chain on a later call', async () => {
+    for (let call = 0; call < 2; call++)
+      expect(await run(bytes(base.leaf_b64), [base.root_b64])).toMatchObject({ ok: true })
   })
 })

@@ -5,12 +5,39 @@ import type { DebugLogger } from '../../debug'
 /**
  * The seam between the flags fetch, the provider and the IndexedDB cache on one side, and response signing on the
  * other. The fetch, the provider and the cache use only this interface. `signingController.ts` implements it with the
- * chain verifier (`chain/`) and the RFC 9421 verifier. No public option builds a controller yet, so only tests pass one.
+ * chain verifier (`chain/`) and the RFC 9421 verifier. The `experimentalResponseSigning` option builds one.
  */
 
 export { signingContextKey } from './context'
 
+/**
+ * Experimental. Response signing is in preview. The API can change or be removed in a minor release, based on
+ * customer feedback.
+ * @experimental
+ */
 export type ResponseSigningMode = 'off' | 'observe' | 'required'
+
+/**
+ * Experimental. Response signing is in preview. The API can change or be removed in a minor release, based on
+ * customer feedback.
+ * @experimental
+ */
+export interface ResponseSigningConfiguration {
+  /**
+   * Default: off. `off` sends ordinary requests and does not load the verifier. `observe` verifies each response and
+   * uses its flags even when verification fails, with one warning for each reason code. `required` uses only verified
+   * flags, and not `initialFlagsConfiguration` or the persisted cache: a failure makes evaluations return defaults,
+   * and the provider changes to ERROR. A proof is valid for at most 5 minutes, and the provider does not refresh on
+   * its own: call `OpenFeature.setContext(...)` more often than that. When a proof expires, the next evaluation
+   * returns the default and changes the provider to ERROR. When a refresh of the same context fails while its
+   * verified flags are still current, the provider keeps them and changes to STALE.
+   *
+   * The default flags endpoint of each supported site has the pinned root. With a custom or proxy endpoint,
+   * `observe` sends ordinary requests with one warning, and `required` fails closed: the provider sends no assignment
+   * request.
+   */
+  mode: ResponseSigningMode
+}
 
 export type VerificationFailure =
   | 'unsupported-request'
@@ -56,7 +83,7 @@ const FAILURES: Record<Exclude<VerificationFailure, 'revoked-certificate'>, [str
   'expired-proof': ['The proof is expired or not yet valid', 'Check the device clock'],
   'unsupported-site': [
     'Signing is not available on this Datadog site',
-    'Response signing supports only the staging site in this release. Production is not supported yet',
+    'Use the default flags endpoint of the Datadog site. A custom or proxy endpoint has no pinned root',
   ],
   // Browser only: the verifier loads as a separate chunk.
   'verifier-unavailable': [
@@ -99,7 +126,8 @@ export interface VerifiedResponse {
 }
 
 export interface ResponseSigningController {
-  readonly mode: ResponseSigningMode
+  /** A controller means signing is on: for `off`, pass no controller. */
+  readonly mode: Exclude<ResponseSigningMode, 'off'>
   /** The cache key prefix of this signing scope, or undefined when the cache must not persist. */
   cacheNamespace(): Promise<string | undefined>
   /**

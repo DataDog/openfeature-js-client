@@ -10,6 +10,7 @@
 
 **Features:**
 
+- Add the experimental `experimentalResponseSigning` option (`ResponseSigningConfiguration`, `ResponseSigningMode`, `ResponseSigningFailureReason`). It verifies the RFC 9421 signature and the certificate chain of each precomputed assignment response. It works on the default flags endpoint of each supported site, with one pinned root (the Datadog Remote Config root R1), and it can change or be removed in a minor release. The default mode, `off`, adds no signing headers and does not load the verifier. The `observe` and `required` modes load the verifier as a separate chunk: CDN users must serve the `chunks/` directory next to `datadog-openfeature-browser.js` [BROWSER]
 - Add `clearCachedData()` to `DatadogProvider`. It deletes the flags that the provider stores in IndexedDB for every evaluation context of its client token, and its exposure deduplication cache. It also removes the flags from memory, and evaluations return defaults with `PROVIDER_NOT_READY` until the next context update. Add the static `DatadogProvider.clearAllCachedData()`, which deletes the stored data of all client tokens without a provider instance. Use them on logout or account deletion ([#525](https://github.com/DataDog/openfeature-js-client/pull/525)) [BROWSER]
 
 **Usage Notes:**
