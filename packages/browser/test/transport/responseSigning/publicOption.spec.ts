@@ -106,3 +106,20 @@ test('required on a proxy endpoint fails closed without an assignment request', 
   expect(calls).toHaveLength(0)
   await subject.onClose()
 })
+
+test.each([[{ mode: 'Observe' }], [{}], [true]])(
+  'an invalid experimentalResponseSigning %j names the option',
+  (value) => {
+    expect(
+      () =>
+        new DatadogProvider({
+          site: 'datad0g.com',
+          clientToken: 'pub0123456789abcdef0123456789abcdef',
+          enableExposureLogging: false,
+          enableFlagEvaluationTracking: false,
+          enableRumFeatureFlagTracking: false,
+          experimentalResponseSigning: value as never,
+        })
+    ).toThrow('experimentalResponseSigning.mode must be off, observe, or required')
+  }
+)

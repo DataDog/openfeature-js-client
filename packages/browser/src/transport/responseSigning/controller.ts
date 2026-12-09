@@ -25,8 +25,12 @@ export type ResponseSigningMode = 'off' | 'observe' | 'required'
 export interface ResponseSigningConfiguration {
   /**
    * Default: off. `off` sends ordinary requests and does not load the verifier. `observe` verifies each response and
-   * uses its flags even when verification fails, with a warning and telemetry. `required` uses only verified flags:
-   * a failure makes evaluations return defaults, and the provider changes to ERROR.
+   * uses its flags even when verification fails, with one warning for each reason code. `required` uses only verified
+   * flags, and not `initialFlagsConfiguration` or the persisted cache: a failure makes evaluations return defaults,
+   * and the provider changes to ERROR. A proof is valid for at most 5 minutes, and the provider does not refresh on
+   * its own: call `OpenFeature.setContext(...)` more often than that. When a proof expires, the next evaluation
+   * returns the default and changes the provider to ERROR. When a refresh of the same context fails while its
+   * verified flags are still current, the provider keeps them and changes to STALE.
    *
    * The default flags endpoint of each supported site has the pinned root. With a custom or proxy endpoint,
    * `observe` sends ordinary requests with one warning, and `required` fails closed: the provider sends no assignment

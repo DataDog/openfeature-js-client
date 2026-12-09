@@ -1,6 +1,8 @@
 import { AsnConvert } from '@peculiar/asn1-schema'
 import { Certificate, ExtendedKeyUsage, KeyUsage, SubjectKeyIdentifier } from '@peculiar/asn1-x509'
 import type { VerificationFailure } from '../controller'
+import { R1_ROOT } from './endpoints'
+import r1 from './root.json'
 
 /**
  * Certificate parsing for the response signing chain verifier (PROFILE.md rule 8 with the RC certificate profile).
@@ -452,14 +454,15 @@ export function decodeCertificate(der: Uint8Array): DecodedCertificate {
 export type BundledRoot = DecodedCertificate | ChainError
 const bundledRoots = new Map<string, BundledRoot | undefined>()
 /**
- * The bundled root `root`, decoded once per module instance: the roots are constants. Undefined when its base64 is not
- * canonical. An encoding failure is kept, and the caller throws it at its place in the check order.
+ * The bundled root `root`, decoded once per module instance: the roots are constants. `R1_ROOT` names the certificate
+ * of `root.json`; any other root is its base64 DER (test roots). Undefined when its base64 is not canonical. An
+ * encoding failure is kept, and the caller throws it at its place in the check order.
  */
 export function bundledRoot(root: string): BundledRoot | undefined {
   if (!bundledRoots.has(root)) {
     let value: BundledRoot | undefined
     try {
-      const der = decodeBase64(root, Number.MAX_SAFE_INTEGER)
+      const der = decodeBase64(root === R1_ROOT ? r1.certificateDerBase64 : root, Number.MAX_SAFE_INTEGER)
       try {
         value = decodeCertificate(der)
       } catch (error) {

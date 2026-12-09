@@ -24,6 +24,7 @@ import {
   Validity,
 } from '@peculiar/asn1-x509'
 import {
+  bundledRoot,
   ChainError,
   type ChainRule,
   decodeBase64,
@@ -31,7 +32,7 @@ import {
   parseCertificate,
   validSerial,
 } from '../../../../src/transport/responseSigning/chain/certificate'
-import { chainTrustForEndpoint } from '../../../../src/transport/responseSigning/chain/endpoints'
+import { chainTrustForEndpoint, R1_ROOT } from '../../../../src/transport/responseSigning/chain/endpoints'
 import root from '../../../../src/transport/responseSigning/chain/root.json'
 import { verifyChain, verifyChainWithTrust } from '../../../../src/transport/responseSigning/chain/verifyChain'
 import { bytes, loadCases, useNodeWebCrypto } from './corpus'
@@ -765,7 +766,7 @@ describe('endpoint table', () => {
       ['https://preview.ff-cdn.ap2.datadoghq.com', 'ff-cdn.ap2.datadoghq.com'],
     ])
       expect(chainTrustForEndpoint(new URL(`${origin}/precompute-assignments`))).toEqual({
-        roots: [root.certificateDerBase64],
+        roots: [R1_ROOT],
         host,
       })
     for (const url of [
@@ -778,6 +779,11 @@ describe('endpoint table', () => {
   })
   test('the corpus test roots are not bundled', () => {
     expect(root.certificateDerBase64).not.toBe(base.root_b64)
+  })
+  test('the R1 root name carries the SHA-256 prefix of root.json, and names that certificate', () => {
+    const der = Buffer.from(root.certificateDerBase64, 'base64')
+    expect(R1_ROOT).toBe(`remote-config-r1-${createHash('sha256').update(der).digest('hex').slice(0, 16)}`)
+    expect(bundledRoot(R1_ROOT)).toEqual(bundledRoot(root.certificateDerBase64))
   })
   test('verifyChain uses the endpoint table: a test chain does not verify for the staging endpoint', async () => {
     const leafDer = bytes(base.leaf_b64)

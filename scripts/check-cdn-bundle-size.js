@@ -21,8 +21,10 @@ const BASE_GZIP_BYTES = 50132
 // option, so it has its own 250 B. The RC certificate profile adds the endpoint table and the expected leaf host to the
 // main file (62 B measured), so it has 100 B. Raise this budget only in a reviewed change.
 const GZIP_BUDGET_BYTES = BASE_GZIP_BYTES + 5500 + 250 + 100
-// Fingerprints of the verifier code. They detect the usual leaks into the main file, not every leak.
-const VERIFIER_MARKERS = ['datadog.feature-flags.precomputed-assignments.v1', 'asn1js']
+// Fingerprints of the verifier code and of the bundled root certificate. They detect the usual leaks into the main file,
+// not every leak.
+const R1_CERTIFICATE = require('../packages/browser/src/transport/responseSigning/chain/root.json').certificateDerBase64
+const VERIFIER_MARKERS = ['datadog.feature-flags.precomputed-assignments.v1', 'asn1js', R1_CERTIFICATE.slice(0, 64)]
 
 function gzipSize(content) {
   return zlib.gzipSync(content, { level: 9 }).length

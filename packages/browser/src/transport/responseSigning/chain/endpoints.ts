@@ -1,5 +1,3 @@
-import root from './root.json'
-
 /** The trust of one flags endpoint: its bundled roots and the host that one leaf SAN entry must equal. */
 export interface ChainTrust {
   roots: readonly string[]
@@ -11,7 +9,13 @@ export interface ChainTrust {
  * SAN host. Add an endpoint only after its DC serves signed responses. Add aliases with their deployment ownership
  * reviewed; never discover trust from a response or inherit it from an overridden site.
  */
-const ROOTS = [root.certificateDerBase64]
+/**
+ * The name of the Remote Config root R1 in `roots`. `bundledRoot`, in the verifier chunk, reads its certificate from
+ * `root.json`, so the main file does not carry it. The name ends with the first 16 hex digits of the SHA-256 of the
+ * root DER, so a new root gets a new name, and a new cache namespace.
+ */
+export const R1_ROOT = 'remote-config-r1-dd6943ca4f8395eb'
+const ROOTS = [R1_ROOT]
 const ENDPOINTS = new Map<string, ChainTrust>([
   ['https://preview.ff-cdn.datad0g.com', { roots: ROOTS, host: 'ff-cdn.datad0g.com' }],
   ['https://preview.ff-cdn.ap1.datadoghq.com', { roots: ROOTS, host: 'ff-cdn.ap1.datadoghq.com' }],
