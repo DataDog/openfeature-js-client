@@ -10,7 +10,11 @@
 
 **Features:**
 
-- Add `DatadogProvider.clearCachedData()`, which deletes the flags that the provider stores in IndexedDB for every evaluation context of its client token, and its exposure deduplication cache. It also removes the flags from memory, and the provider stays `NOT_READY` until the next context update. Add the static `DatadogProvider.clearAllCachedData()`, which deletes the stored data of all client tokens without a provider instance. Use them on logout or account deletion [BROWSER]
+- Add `clearCachedData()` to `DatadogProvider`. It deletes the flags that the provider stores in IndexedDB for every evaluation context of its client token, and its exposure deduplication cache. It also removes the flags from memory, and evaluations return defaults with `PROVIDER_NOT_READY` until the next context update. Add the static `DatadogProvider.clearAllCachedData()`, which deletes the stored data of all client tokens without a provider instance. Use them on logout or account deletion ([#525](https://github.com/DataDog/openfeature-js-client/pull/525)) [BROWSER]
+
+**Usage Notes:**
+
+- The browser provider shares a pending assignment download when `OpenFeature.setContext()` receives the same effective context and normalized assignment token. The effective context includes RUM user enrichment. An update after the pending download completes still triggers a new download ([#492](https://github.com/DataDog/openfeature-js-client/pull/492)) [BROWSER]
 
 ## @datadog/openfeature-node-server@2.9.0
 
