@@ -6,6 +6,16 @@
 
 ---
 
+## Unreleased
+
+**Bug Fixes:**
+
+- Stop the `@openfeature/react-sdk` flag hooks from re-rendering in a loop. Browser providers no longer stamp each evaluation with a new time in `flagMetadata`, so repeated evaluations of an unchanged assignment settle to equal details. Flag evaluation events keep their first and last evaluation times ([#522](https://github.com/DataDog/openfeature-js-client/pull/522), [#499](https://github.com/DataDog/openfeature-js-client/issues/499)) [BROWSER]
+
+**Usage Notes:**
+
+- `DatadogProvider` and `DatadogCoreProvider` results no longer include `__dd_eval_timestamp_ms` in `flagMetadata`. The Node.js provider still includes it ([#522](https://github.com/DataDog/openfeature-js-client/pull/522), [#499](https://github.com/DataDog/openfeature-js-client/issues/499)) [BROWSER]
+
 ## @datadog/openfeature-browser@2.5.0, @datadog/flagging-core@3.7.0
 
 **Features:**
