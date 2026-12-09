@@ -6,7 +6,7 @@
 
 ---
 
-## Unreleased
+## @datadog/openfeature-browser@2.5.1
 
 **Bug Fixes:**
 
