@@ -5,6 +5,7 @@
 import { TextDecoder, TextEncoder } from 'node:util'
 import * as browserCore from '@datadog/browser-core'
 import { display } from '@datadog/browser-core'
+import { ProviderStatus } from '@openfeature/web-sdk'
 import type { DebugLogger } from '../../../src/debug'
 import type { FlaggingInitConfiguration } from '../../../src/domain/configuration'
 import { DatadogProvider } from '../../../src/openfeature/provider'
@@ -13,6 +14,7 @@ import { forgetHighWaterMarks } from '../../../src/transport/responseSigning/min
 import { BUILD_FLOOR } from '../../../src/transport/responseSigning/protocol'
 import type { SigningRequest } from '../../../src/transport/responseSigning/rfc9421'
 import { createResponseSigningController } from '../../../src/transport/responseSigning/signingController'
+import { deferred } from '../../cache/indexeddb-test-helpers'
 import { FIXTURE_NOW, loadCredential, ROOT_A } from './chainFixtures'
 import { type SignOptions, signResponse } from './rfc9421Fixtures'
 import { cryptoBridge } from './webcrypto'
@@ -111,6 +113,18 @@ function edge(options: SignOptions = {}, change?: (signed: ReturnType<typeof sig
   })
 }
 
+function holdFirstAssignment() {
+  const started = deferred<AbortSignal | null | undefined>()
+  const release = deferred<void>()
+  const send = edge()
+  global.fetch = edge().mockImplementationOnce(async (url, init) => {
+    started.resolve(init?.signal)
+    await release.promise
+    return send(url, init)
+  })
+  return { started: started.promise, release: () => release.resolve() }
+}
+
 test('the request has Accept-Signature and Content-Digest, and no transcript headers', async () => {
   global.fetch = edge()
   const subject = provider('required')
@@ -122,6 +136,145 @@ test('the request has Accept-Signature and Content-Digest, and no transcript hea
     /^feature-flags=\("@status" .*;nonce="[0-9a-f]{32}";tag="datadog\.feature-flags\.precomputed-assignments\.v1";alg="ecdsa-p256-sha256"$/
   )
   expect(headers.get('content-digest')).toMatch(/^sha-256=:[A-Za-z0-9+/]{43}=:$/)
+})
+
+test('required refreshes an equal context once the current proof expires', async () => {
+  const proofExpiresAt = FIXTURE_NOW + 60
+  const refreshedAt = proofExpiresAt + 1
+  global.fetch = edge({ now: refreshedAt }).mockImplementationOnce(edge({ expires: proofExpiresAt }))
+  const subject = provider('required')
+
+  await subject.initialize(context)
+  expect(subject.status).toBe(ProviderStatus.READY)
+
+  jest.mocked(Date.now).mockReturnValue(refreshedAt * 1000)
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger)).toMatchObject({
+    value: false,
+    errorMessage: 'The verified flag configuration proof has expired',
+  })
+  await subject.onContextChange(context, { ...context })
+
+  expect(assignmentCalls()).toHaveLength(2)
+  expect(subject.status).toBe(ProviderStatus.READY)
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
+})
+
+test('required serves the verified flags for at most the 300 s proof window, with no timer', async () => {
+  global.fetch = edge()
+  const subject = provider('required')
+  await subject.initialize(context)
+
+  jest.mocked(Date.now).mockReturnValue((FIXTURE_NOW + 299) * 1000)
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
+  expect(subject.status).toBe(ProviderStatus.READY)
+
+  // No refresh happens on its own: the change to ERROR comes with the next evaluation.
+  jest.mocked(Date.now).mockReturnValue((FIXTURE_NOW + 301) * 1000)
+  expect(subject.status).toBe(ProviderStatus.READY)
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger)).toMatchObject({
+    value: false,
+    reason: 'ERROR',
+    errorMessage: 'The verified flag configuration proof has expired',
+  })
+  expect(subject.status).toBe(ProviderStatus.ERROR)
+  expect(assignmentCalls()).toHaveLength(1)
+})
+
+test('required keeps the current verified flags of the same context, as STALE, when a refresh fails', async () => {
+  global.fetch = edge({}, (signed) => {
+    signed.body[0] ^= 1
+  }).mockImplementationOnce(edge())
+  const subject = provider('required')
+  await subject.initialize(context)
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
+
+  await subject.onContextChange(context, { ...context }).catch(() => undefined)
+  expect(assignmentCalls()).toHaveLength(2)
+  expect(subject.status).toBe(ProviderStatus.STALE)
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
+})
+
+test('required does not keep the verified flags of another context when its refresh fails', async () => {
+  global.fetch = edge({}, (signed) => {
+    signed.body[0] ^= 1
+  }).mockImplementationOnce(edge())
+  const subject = provider('required')
+  await subject.initialize(context)
+
+  await subject.onContextChange(context, { targetingKey: 'user-456' }).catch(() => undefined)
+  expect(subject.status).toBe(ProviderStatus.ERROR)
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(false)
+})
+
+test('required does not use initialFlagsConfiguration; observe does', async () => {
+  // A real configuration for this context, from a verified fetch.
+  global.fetch = edge()
+  const source = provider('observe')
+  await source.initialize(context)
+  const initialFlagsConfiguration = (source as unknown as { flagsConfiguration: unknown }).flagsConfiguration
+  expect(initialFlagsConfiguration).toBeDefined()
+
+  // The edge is unreachable now: only a bootstrap can serve the flag.
+  global.fetch = jest.fn(async () => {
+    throw new TypeError('Failed to fetch')
+  })
+  const bootstrapped = (mode: 'observe' | 'required') => {
+    const result = new DatadogProvider({
+      ...defaultOptions,
+      initialFlagsConfiguration,
+      internalResponseSigning: { mode, trust: TRUST },
+    } as FlaggingInitConfiguration)
+    providers.push(result)
+    return result
+  }
+  const evaluate = async (mode: 'observe' | 'required') => {
+    const subject = bootstrapped(mode)
+    await subject.initialize(context).catch(() => undefined)
+    return subject.resolveBooleanEvaluation('critical', false, {}, logger).value
+  }
+  expect(await evaluate('observe')).toBe(true)
+  expect(await evaluate('required')).toBe(false)
+})
+
+test('required shares an equivalent pending request and refreshes after it settles', async () => {
+  const { started, release } = holdFirstAssignment()
+  const subject = provider('required')
+  const first = { ...context, profile: { plan: 'team', region: 'us' } }
+  const equal = { ...context, profile: { region: 'us', plan: 'team' } }
+
+  const initializing = subject.initialize(first)
+  const signal = await started
+  const duplicate = subject.onContextChange(first, equal)
+  release()
+  await Promise.all([initializing, duplicate])
+
+  expect(signal?.aborted).toBe(false)
+  expect(assignmentCalls()).toHaveLength(1)
+  await subject.onContextChange(equal, first)
+  expect(assignmentCalls()).toHaveLength(2)
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
+})
+
+test.each([
+  ['function', () => 'team'],
+  ['symbol', Symbol('team')],
+])('required keeps null and a %s value in separate requests', async (_name, value) => {
+  const { started, release } = holdFirstAssignment()
+  const subject = provider('required')
+  const first = { ...context, plan: null }
+  const next = { ...context, plan: value as unknown as null }
+
+  const initializing = subject.initialize(first)
+  const signal = await started
+  const superseding = subject.onContextChange(first, next)
+  release()
+  await Promise.all([initializing, superseding])
+
+  expect(signal?.aborted).toBe(true)
+  expect(
+    assignmentCalls().map(([, request]) => JSON.parse(request.body).data.attributes.subject.targeting_attributes)
+  ).toEqual([{ ...context, plan: 'null' }, context])
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
 })
 
 test('required rejects a changed body', async () => {

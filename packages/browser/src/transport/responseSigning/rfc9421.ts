@@ -24,7 +24,7 @@ export const ACCEPT_SIGNATURE_HEADER = 'accept-signature'
 export const CONTENT_DIGEST_HEADER = 'content-digest'
 export const RESPONSE_DIGEST_HEADER = 'x-datadog-feature-flags-content-digest'
 export const SIGNING_CERTIFICATE_HEADER = 'x-datadog-feature-flags-signing-certificate'
-/** Intermediate certificates: 1 to 3 standard base64 DER entries joined by ',', index 0 issued the leaf. */
+/** Intermediate certificates: 1 to 6 standard base64 DER entries joined by ',', in any order (the path is built by AKI). */
 export const SIGNING_CHAIN_HEADER = 'x-datadog-feature-flags-signing-chain'
 /** DRAFT wire, pending the edge. Unix seconds: the signed minimum not-before of a leaf for the trust anchor. */
 export const MINIMUM_LEAF_NOT_BEFORE_HEADER = 'x-datadog-feature-flags-minimum-leaf-not-before'
@@ -33,7 +33,7 @@ const CAPABILITIES_HEADER = 'x-dd-feature-flags-capabilities'
 const MAX_SIGNED_REQUEST = 1024 * 1024
 const MAX_SIGNED_RESPONSE = 2 * 1024 * 1024
 const MAX_CERTIFICATE = 4096
-const MAX_INTERMEDIATES = 3
+const MAX_INTERMEDIATES = 6
 /** Rule 9: a proof can be issued at most this far in the future. */
 const CLOCK_TOLERANCE_SECONDS = 30
 /** Rule 9: the longest proof window. */
@@ -440,14 +440,14 @@ function inScalarRange(value: Uint8Array): boolean {
   return !value.every((byte) => byte === 0) && below(value, P256_ORDER, false)
 }
 
-/** Step 6: the leaf and 1 to 3 intermediates, canonical base64 DER of at most 4096 bytes each. */
+/** Step 6: the leaf and 1 to 6 intermediates, canonical base64 DER of at most 4096 bytes each. */
 function proofCertificates(
   certificateValue: string,
   chainValue: string
 ): { leafDer: Uint8Array; intermediateDers: Uint8Array[] } {
   const leafDer = base64(certificateValue, MAX_CERTIFICATE, 'certificate-base64', 'certificate-size')
   // An empty value has no entries. checkResponse reports an empty header earlier, as missing-proof. The split stops
-  // after one entry more than the limit, so a long header costs no more than four entries.
+  // after one entry more than the limit, so a long header costs no more than seven entries.
   const entries = chainValue === '' ? [] : chainValue.split(',', MAX_INTERMEDIATES + 1)
   check(entries.length >= 1 && entries.length <= MAX_INTERMEDIATES, 'chain-count')
   const intermediateDers = entries.map((entry) => base64(entry, MAX_CERTIFICATE, 'chain-encoding', 'certificate-size'))
