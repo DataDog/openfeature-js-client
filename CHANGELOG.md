@@ -10,11 +10,28 @@
 
 **Features:**
 
-- Add the experimental `experimentalResponseSigning` option (`ResponseSigningConfiguration`, `ResponseSigningMode`, `ResponseSigningFailureReason`). It verifies the RFC 9421 signature and the certificate chain of each precomputed assignment response. It works on the default flags endpoint of each supported site, with one pinned root (the Datadog Remote Config root R1), and it can change or be removed in a minor release. The default mode, `off`, adds no signing headers and does not load the verifier. The `observe` and `required` modes load the verifier as a separate chunk: CDN users must serve the `chunks/` directory next to `datadog-openfeature-browser.js` [BROWSER]
 - Add `clearCachedData()` to `DatadogProvider`. It deletes the flags that the provider stores in IndexedDB for every evaluation context of its client token, and its exposure deduplication cache. It also removes the flags from memory, and evaluations return defaults with `PROVIDER_NOT_READY` until the next context update. Add the static `DatadogProvider.clearAllCachedData()`, which deletes the stored data of all client tokens without a provider instance. Use them on logout or account deletion ([#525](https://github.com/DataDog/openfeature-js-client/pull/525)) [BROWSER]
+
+## @datadog/openfeature-browser@2.5.0, @datadog/flagging-core@3.7.0
+
+**Features:**
+
+- Add the experimental `experimentalResponseSigning` option (`ResponseSigningConfiguration`, `ResponseSigningMode`, `ResponseSigningFailureReason`). It verifies the RFC 9421 signature and the certificate chain of each precomputed assignment response. It works on the default flags endpoint of each supported site, with one pinned root (the Datadog Remote Config root R1), and it can change or be removed in a minor release. The default mode, `off`, adds no signing headers and does not load the verifier. The `observe` and `required` modes load the verifier as a separate chunk: CDN users must serve the `chunks/` directory next to `datadog-openfeature-browser.js` ([#510](https://github.com/DataDog/openfeature-js-client/pull/510), [#511](https://github.com/DataDog/openfeature-js-client/pull/511), [#485](https://github.com/DataDog/openfeature-js-client/pull/485), [#518](https://github.com/DataDog/openfeature-js-client/pull/518)) [BROWSER]
+- Add the `staleAfter` and `expireAfter` provider options, in milliseconds. Past `staleAfter`, the provider still serves the flags with reason `STALE` and changes to `STALE`. Past `expireAfter`, the provider serves default values with reason `ERROR` and error code `GENERAL`, and changes to `ERROR`. Both are off by default ([#509](https://github.com/DataDog/openfeature-js-client/pull/509)) [BROWSER]
+- Add the `recordExposures` and `trackEvaluations` options to `DatadogProvider` and `DatadogCoreProvider`. With `recordExposures: false`, evaluations of that provider are not exposures. With `trackEvaluations: false`, the provider sends no flag evaluation telemetry and no RUM feature flag annotations. Both default to `true` ([#498](https://github.com/DataDog/openfeature-js-client/pull/498)) [BROWSER]
+
+**Bug Fixes:**
+
+- Check precomputed numeric assignments against their original JSON tokens. An inexact whole number, a nonzero underflow or an overflow returns `TYPE_MISMATCH` and the caller default. Exact integers above `Number.MAX_SAFE_INTEGER` are accepted ([#493](https://github.com/DataDog/openfeature-js-client/pull/493)) [CORE] [BROWSER]
+- Compare `Date` context values correctly when they come from another realm ([#469](https://github.com/DataDog/openfeature-js-client/pull/469)) [CORE]
+
+**Performance:**
+
+- Index `ONE_OF` and `NOT_ONE_OF` lists, so that evaluation time no longer grows with the list size ([#505](https://github.com/DataDog/openfeature-js-client/pull/505)) [CORE]
 
 **Usage Notes:**
 
+- Behavior change: every UFC JSON allocation must have a boolean `doLog`. A missing, `null` or non-boolean value makes the flag return the application default with reason `ERROR` and error code `PARSE_ERROR`. Other flags stay usable. Protobuf and precomputed configurations do not change ([#421](https://github.com/DataDog/openfeature-js-client/pull/421)) [CORE]
 - The browser provider shares a pending assignment download when `OpenFeature.setContext()` receives the same effective context and normalized assignment token. The effective context includes RUM user enrichment. An update after the pending download completes still triggers a new download ([#492](https://github.com/DataDog/openfeature-js-client/pull/492)) [BROWSER]
 
 ## @datadog/openfeature-node-server@2.9.0
