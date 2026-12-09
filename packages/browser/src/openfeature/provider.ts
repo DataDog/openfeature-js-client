@@ -310,8 +310,9 @@ export class DatadogProvider extends DatadogProviderBase {
    * of this client token, and the exposure deduplication cache. Use it when a user logs out or deletes the account.
    *
    * The call also removes the flags from memory and stops a context update in progress, because its response can
-   * belong to the previous user. Until the next context update completes, the provider is `NOT_READY` and evaluations
-   * return the default value with error code `PROVIDER_NOT_READY`. The call does not close the provider.
+   * belong to the previous user. Until the next context update completes, evaluations return the default value with
+   * error code `PROVIDER_NOT_READY`. OpenFeature has no event that sets a provider back to `NOT_READY`, so the
+   * OpenFeature client status does not go back to `NOT_READY`. The call does not close the provider.
    *
    * The promise does not reject. If IndexedDB is not available or fails, the in-memory data is still removed.
    */
@@ -329,6 +330,8 @@ export class DatadogProvider extends DatadogProviderBase {
     this.verificationError = undefined
     this.flagsConfiguration = undefined
     this.verifiedConfiguration = undefined
+    // No old assignments remain, so there is no previous subject to isolate.
+    this.assignmentSubjectIsolationRequired = false
     this.evaluationContext = undefined
     this.requestedEvaluationContext = {}
     this.configurationSource = 'none'
@@ -359,8 +362,8 @@ export class DatadogProvider extends DatadogProviderBase {
   /**
    * Deletes all flag data that Datadog providers store in this browser origin, for all client tokens and users. It
    * does not need a provider instance, so it can run before initialization, for example when a user deletes the
-   * account. It does not change providers that are in use: call `clearCachedData` on them to remove their flags from
-   * memory. The promise does not reject.
+   * account. It does not remove the flags that providers in use keep in memory: call `clearCachedData` on them to
+   * remove these flags. The promise does not reject.
    */
   static async clearAllCachedData(): Promise<void> {
     try {

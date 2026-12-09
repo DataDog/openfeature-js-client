@@ -361,18 +361,23 @@ const provider = new DatadogProvider({ clientToken: '<CLIENT_TOKEN>', applicatio
 await OpenFeature.setProviderAndWait(provider, { targetingKey: 'user-123' })
 
 // When the user logs out:
+window.DD_RUM?.clearUser?.() // With RUM, the RUM user attributes are otherwise added to the next context
 await provider.clearCachedData()
 await OpenFeature.setContext({ targetingKey: 'anonymous-session-id' })
 ```
 
-`clearCachedData()` deletes, for the client token of the provider:
+`clearCachedData()` deletes:
 
-- The stored flags of all evaluation contexts, including the entries of earlier SDK versions, other flag selections and
-  the response signing cache.
-- The exposure deduplication cache, in memory and in IndexedDB.
+- The stored flags of all evaluation contexts of the client token of the provider, including the entries of earlier SDK
+  versions and of other flag selections.
+- The exposure deduplication cache of the provider configuration, in memory and in IndexedDB, when the provider records
+  exposures. This call does not clear the exposure caches of other configurations of the same client token, for example
+  another `env` or `service`.
 
 It also removes the flags from memory and stops a context update in progress. Until the next context update completes,
-the provider is `NOT_READY`, and evaluations return the default value with error code `PROVIDER_NOT_READY`. The
+evaluations return the default value with error code `PROVIDER_NOT_READY`. OpenFeature has no event that sets a provider
+back to `NOT_READY`, so `client.providerStatus` stays `READY` if it was `READY`. A `setProviderAndWait()` or
+`OpenFeature.setContext()` call that the clear stops resolves without flags, and OpenFeature then reports `READY`. The
 provider stays registered, so set the next context after the call.
 
 To delete the data of all client tokens without a provider instance, for example before initialization when a user
@@ -382,12 +387,12 @@ deletes the account, call the static method:
 await DatadogProvider.clearAllCachedData()
 ```
 
-`clearAllCachedData()` does not change providers that are in use. Call `clearCachedData()` on them to remove their
-flags from memory.
+`clearAllCachedData()` does not remove the flags that providers in use keep in memory. Call `clearCachedData()` on them
+to remove these flags.
 
-Both promises resolve after the IndexedDB transaction commits. They do not reject: if IndexedDB is not available or
-fails, the in-memory data is still removed. Another open tab of the same origin can store new data for its own user
-after the call.
+Both promises resolve when the deletion commits to IndexedDB, or when it fails. They do not reject. If IndexedDB is not
+available or fails, `clearCachedData()` still removes the in-memory data, and in debug mode it logs storage failures.
+Another open tab of the same origin can store new data for its own user after the call.
 
 ### Subject authorization for assignment downloads
 
