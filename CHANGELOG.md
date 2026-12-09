@@ -6,6 +6,28 @@
 
 ---
 
+## @datadog/openfeature-node-server@2.10.0
+
+**Features:**
+
+- Add `DatadogCoreProvider` and `DatadogCoreProviderOptions` to `/rules-based`, which also exports `ExperimentationOptOutMode`. The provider evaluates a locally supplied `FlagsConfiguration` with protobuf rules or precomputed assignments, such as one from `fetchRulesConfiguration()` or `configurationFromString()`. It does not accept the UFC JSON used by `DatadogNodeServerProvider`. It is ready synchronously after registration and makes no configuration requests or automatic tracking calls. Applications explicitly replace configuration with `setConfiguration()` ([#469](https://github.com/DataDog/openfeature-js-client/pull/469)) [NODE-SERVER]
+
+**Bug Fixes:**
+
+- Use `@datadog/flagging-core@3.7.0`, which preserves precomputed numeric precision and compares cross-realm `Date` context values correctly. Inexact whole numbers, nonzero underflow and overflow return `TYPE_MISMATCH` with the caller's default; exact integers above `Number.MAX_SAFE_INTEGER` remain supported ([#493](https://github.com/DataDog/openfeature-js-client/pull/493), [#469](https://github.com/DataDog/openfeature-js-client/pull/469)) [NODE-SERVER]
+- Exclude the reserved `dd_assignment_token` credential from exposure attributes and exposure deduplication in both Node providers ([#469](https://github.com/DataDog/openfeature-js-client/pull/469)) [NODE-SERVER]
+
+**Performance:**
+
+- Use `@datadog/flagging-core@3.7.0`'s indexed `ONE_OF` and `NOT_ONE_OF` lists so repeated membership checks do not scan the list. UFC JSON indexes are built when the configuration is set; protobuf indexes are built on the first evaluation that reaches each list ([#505](https://github.com/DataDog/openfeature-js-client/pull/505)) [NODE-SERVER]
+
+**Usage Notes:**
+
+- Behavior change: every UFC JSON allocation must have a boolean `doLog`. A missing, `null` or non-boolean value makes the flag return the application default with reason `ERROR` and error code `PARSE_ERROR`. Other flags stay usable. Protobuf and precomputed configurations do not change ([#421](https://github.com/DataDog/openfeature-js-client/pull/421)) [NODE-SERVER]
+- `DatadogCoreProvider` requires a usable configuration in its options. `setConfiguration()` validates rules and precomputed data separately. If neither part is usable, it throws `TypeError` and keeps the active snapshot and provider status. If only one part is usable, it replaces the active snapshot with that part and drops the other. Configuration copying is synchronous; keep construction, updates and `getConfiguration()` outside the per-request evaluation path ([#469](https://github.com/DataDog/openfeature-js-client/pull/469)) [NODE-SERVER]
+- Mixed configurations use precomputed assignments when they match the evaluation context and experimentation opt-out policy; otherwise, they use valid rules. A flag missing from the selected assignments returns the caller's default with `FLAG_NOT_FOUND`; it does not fall back to rules ([#469](https://github.com/DataDog/openfeature-js-client/pull/469)) [NODE-SERVER]
+- Tracking is opt-in. `/rules-based` exports the internal `createExposureTracking()` helper for tracer integrations; it creates shared cache/hook state, not an uploader. Applications and integrations own fetching, refresh timing, hook registration and delivery. The default entry point remains protobuf-free ([#469](https://github.com/DataDog/openfeature-js-client/pull/469)) [NODE-SERVER]
+
 ## @datadog/openfeature-browser@2.5.1
 
 **Bug Fixes:**
