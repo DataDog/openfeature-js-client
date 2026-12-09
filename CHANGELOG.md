@@ -6,6 +6,12 @@
 
 ---
 
+## Unreleased
+
+**Usage Notes:**
+
+- The browser provider shares a pending assignment download when `OpenFeature.setContext()` receives the same effective context and normalized assignment token. The effective context includes RUM user enrichment. An update after the pending download completes still triggers a new download ([#492](https://github.com/DataDog/openfeature-js-client/pull/492)) [BROWSER]
+
 ## @datadog/openfeature-node-server@2.9.0
 
 **Features:**
