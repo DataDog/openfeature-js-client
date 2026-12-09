@@ -18,3 +18,9 @@ export { DatadogProvider } from './openfeature/provider'
 export { createDatadogRumTrackingHook } from './openfeature/rumIntegration'
 export type { DatadogTrackingHook, DatadogTrackingHooks, DatadogTrackingHooksOptions } from './openfeature/tracking'
 export { composeDatadogTrackingHooks } from './openfeature/tracking'
+/** Experimental response signing. `ResponseSigningFailureReason` is the shared reason code in its error messages. */
+export type {
+  ResponseSigningConfiguration,
+  ResponseSigningMode,
+  VerificationFailure as ResponseSigningFailureReason,
+} from './transport/responseSigning/controller'

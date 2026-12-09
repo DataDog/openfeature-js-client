@@ -159,6 +159,83 @@ test('required refreshes an equal context once the current proof expires', async
   expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
 })
 
+test('required serves the verified flags for at most the 300 s proof window, with no timer', async () => {
+  global.fetch = edge()
+  const subject = provider('required')
+  await subject.initialize(context)
+
+  jest.mocked(Date.now).mockReturnValue((FIXTURE_NOW + 299) * 1000)
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
+  expect(subject.status).toBe(ProviderStatus.READY)
+
+  // No refresh happens on its own: the change to ERROR comes with the next evaluation.
+  jest.mocked(Date.now).mockReturnValue((FIXTURE_NOW + 301) * 1000)
+  expect(subject.status).toBe(ProviderStatus.READY)
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger)).toMatchObject({
+    value: false,
+    reason: 'ERROR',
+    errorMessage: 'The verified flag configuration proof has expired',
+  })
+  expect(subject.status).toBe(ProviderStatus.ERROR)
+  expect(assignmentCalls()).toHaveLength(1)
+})
+
+test('required keeps the current verified flags of the same context, as STALE, when a refresh fails', async () => {
+  global.fetch = edge({}, (signed) => {
+    signed.body[0] ^= 1
+  }).mockImplementationOnce(edge())
+  const subject = provider('required')
+  await subject.initialize(context)
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
+
+  await subject.onContextChange(context, { ...context }).catch(() => undefined)
+  expect(assignmentCalls()).toHaveLength(2)
+  expect(subject.status).toBe(ProviderStatus.STALE)
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
+})
+
+test('required does not keep the verified flags of another context when its refresh fails', async () => {
+  global.fetch = edge({}, (signed) => {
+    signed.body[0] ^= 1
+  }).mockImplementationOnce(edge())
+  const subject = provider('required')
+  await subject.initialize(context)
+
+  await subject.onContextChange(context, { targetingKey: 'user-456' }).catch(() => undefined)
+  expect(subject.status).toBe(ProviderStatus.ERROR)
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(false)
+})
+
+test('required does not use initialFlagsConfiguration; observe does', async () => {
+  // A real configuration for this context, from a verified fetch.
+  global.fetch = edge()
+  const source = provider('observe')
+  await source.initialize(context)
+  const initialFlagsConfiguration = (source as unknown as { flagsConfiguration: unknown }).flagsConfiguration
+  expect(initialFlagsConfiguration).toBeDefined()
+
+  // The edge is unreachable now: only a bootstrap can serve the flag.
+  global.fetch = jest.fn(async () => {
+    throw new TypeError('Failed to fetch')
+  })
+  const bootstrapped = (mode: 'observe' | 'required') => {
+    const result = new DatadogProvider({
+      ...defaultOptions,
+      initialFlagsConfiguration,
+      internalResponseSigning: { mode, trust: TRUST },
+    } as FlaggingInitConfiguration)
+    providers.push(result)
+    return result
+  }
+  const evaluate = async (mode: 'observe' | 'required') => {
+    const subject = bootstrapped(mode)
+    await subject.initialize(context).catch(() => undefined)
+    return subject.resolveBooleanEvaluation('critical', false, {}, logger).value
+  }
+  expect(await evaluate('observe')).toBe(true)
+  expect(await evaluate('required')).toBe(false)
+})
+
 test('required shares an equivalent pending request and refreshes after it settles', async () => {
   const { started, release } = holdFirstAssignment()
   const subject = provider('required')

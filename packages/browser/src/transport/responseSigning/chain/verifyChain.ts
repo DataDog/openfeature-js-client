@@ -1,31 +1,39 @@
 import {
+  type BundledRoot,
+  bundledRoot,
   ChainError,
   type ChainFailure,
   type ChainRule,
+  cacheIdentifier,
   checkProfile,
   cryptoProvider,
-  decodeBase64,
+  type DecodedCertificate,
   decodeCertificate,
   equal,
   importPublicKey,
   type ParsedCertificate,
   requireCondition,
   spkiPin,
+  subjectKeyIdentifier,
   validSerial,
   verifyChild,
 } from './certificate'
 import { type ChainTrust, chainTrustForEndpoint } from './endpoints'
 
 /**
- * The response signing certificate chain verifier: leaf -> 1 to 3 intermediates -> a bundled root.
+ * The response signing certificate chain verifier: leaf -> intermediates -> a bundled root, with the path that
+ * libdd-rc builds from up to 6 sent intermediates.
  * INTERNAL: no package entry point exports or imports this module. tsc emits it to cjs/ and esm/, but the
  * exports map does not expose it and the CDN bundle does not include it.
  */
 
-/** Intermediates: index 0 issued the leaf. */
-const MAX_INTERMEDIATES = 3
-/** The longest leaf validity, notAfter - notBefore, in seconds: 72 h + 5 min. */
-const MAX_LEAF_LIFETIME_SECONDS = 259_500
+/** The chain header entries, and the intermediates of a built path (libdd-rc `MAX_INTERMEDIATES`). */
+const MAX_INTERMEDIATES = 6
+/**
+ * The longest leaf validity, notAfter - notBefore, in seconds: 120 days + 5 min. It was 72 h; it is 120 days until
+ * the leaf rotator ships.
+ */
+const MAX_LEAF_LIFETIME_SECONDS = 120 * 86_400 + 300
 
 /** The RFC 9421 `created` and `expires` of the proof, Unix seconds. Every certificate validity must contain them. */
 export interface ProofWindow {
@@ -95,57 +103,86 @@ async function checkChain(
 ): Promise<{ leaf: ParsedCertificate; leafKey: CryptoKey; anchorKey: string }> {
   requireCondition(intermediateDers.length >= 1 && intermediateDers.length <= MAX_INTERMEDIATES, 'chain-count')
   cryptoProvider()
-  // Try only the bundled roots; never learn roots from the response. A root that does not decode is skipped.
+  // Try only the bundled roots; never learn roots from the response. A root that is not canonical base64 is
+  // skipped here, and missing-anchor means none is left. checkPath skips a root with bad DER, unless no root
+  // decodes: then the first one fails its encoding rule, as in the reference verifier.
   // A loop, not flatMap: the CDN bundle targets ES2018.
-  const anchors: Uint8Array[] = []
+  const anchors: BundledRoot[] = []
   for (const root of roots) {
-    try {
-      anchors.push(decodeBase64(root, Number.MAX_SAFE_INTEGER))
-    } catch (error) {
-      if (!(error instanceof ChainError)) throw error
-    }
+    const anchor = bundledRoot(root)
+    if (anchor) anchors.push(anchor)
   }
   requireCondition(anchors.length > 0, 'missing-anchor')
-  // The first root that verifies the chain wins. Else report the first failure that is not chain-root, and
-  // chain-root only when every root gives it, as Android. With one root, this is that root's failure.
-  let failure: ChainError | undefined
-  for (const anchorDer of anchors) {
-    try {
-      const { leaf, leafKey, anchor } = await checkPath(leafDer, intermediateDers, anchorDer, host, now, window)
-      return { leaf, leafKey, anchorKey: await spkiPin(anchor) }
-    } catch (error) {
-      if (!(error instanceof ChainError)) throw error
-      if (!failure || failure.rule === 'chain-root') failure = error
-    }
-  }
-  throw failure
+  const { leaf, leafKey, anchor } = await checkPath(leafDer, intermediateDers, anchors, host, now, window)
+  return { leaf, leafKey, anchorKey: await spkiPin(anchor) }
 }
 
+/** A Map key for a key identifier. */
+const identifierKey = (identifier: Uint8Array) =>
+  Array.from(identifier, (byte) => byte.toString(16).padStart(2, '0')).join('')
+
 /**
- * The path leaf -> intermediate[0] -> ... -> intermediate[n-1] -> root, with the checks in the order of the corpus
- * reference verifier, so that the first rule that fails is the corpus rule code: the encoding rules of every
- * certificate, the profile of every certificate, the leaf SKI, each link, the names, the leaf lifetime, the time
- * and the serials.
+ * The path leaf -> intermediate[0] -> ... -> intermediate[n-1] -> root, built as libdd-rc builds it, with the checks
+ * in the order of the corpus reference verifier, so that the first rule that fails is the corpus rule code.
+ *
+ * libdd-rc caches each sent certificate by its SKI (a later one replaces an earlier one with the same SKI). From the
+ * leaf, it follows each AKI to the cached certificate with that SKI, until an AKI is the SKI of the pinned root. So
+ * the sent order does not matter, a copy of the root is not used, and a certificate off the path is not checked.
+ * Then: each link, the names, the leaf lifetime, the time and the serials.
  */
 async function checkPath(
   leafDer: Uint8Array,
   intermediateDers: readonly Uint8Array[],
-  anchorDer: Uint8Array,
+  anchorRoots: readonly BundledRoot[],
   host: string,
   now: number,
   { created, expires }: ProofWindow
 ): Promise<{ leaf: ParsedCertificate; leafKey: CryptoKey; anchor: ParsedCertificate }> {
-  const decoded = [leafDer, ...intermediateDers, anchorDer].map(decodeCertificate)
-  const leaf = checkProfile(decoded[0], 'leaf')
-  const intermediates = decoded
-    .slice(1, -1)
-    .map((certificate, index) => checkProfile(certificate, 'intermediate', index))
-  const path = [leaf, ...intermediates, checkProfile(decoded[decoded.length - 1], 'anchor', intermediates.length)]
-  // libdd-rc selects the leaf by its SKI, so no other certificate in the chain can have it.
-  requireCondition(
-    path.slice(1).every(({ ski }) => !equal(ski, leaf.ski)),
-    'key-identifier'
-  )
+  const leaf = checkProfile(decodeCertificate(leafDer), 'leaf')
+  // libdd-rc has one set of roots: the path ends at the first root whose SKI is the next AKI. A bundled root that
+  // does not decode is skipped; when none decodes, its failure is the result.
+  const anchors: { decoded: DecodedCertificate; ski?: Uint8Array }[] = []
+  let anchorFailure: ChainError | undefined
+  for (const root of anchorRoots) {
+    if (root instanceof ChainError) {
+      if (!anchorFailure) anchorFailure = root
+      continue
+    }
+    anchors.push({ decoded: root, ski: subjectKeyIdentifier(root) })
+  }
+  if (anchors.length === 0) throw anchorFailure
+  const cache = new Map<string, DecodedCertificate>()
+  // libdd-rc parses less strictly: it caches such a certificate, and webpki rejects it if the path uses it.
+  let undecoded: ChainError | undefined
+  for (const der of intermediateDers) {
+    let decoded: DecodedCertificate
+    try {
+      decoded = decodeCertificate(der)
+    } catch (error) {
+      if (!(error instanceof ChainError)) throw error
+      if (!undecoded) undecoded = error
+      continue
+    }
+    const ski = cacheIdentifier(decoded)
+    if (ski) cache.set(identifierKey(ski), decoded)
+  }
+  const anchorFor = (aki: Uint8Array) => anchors.find(({ ski }) => ski && equal(aki, ski))
+  // libdd-rc selects the leaf by its SKI, so no cached certificate can have it.
+  requireCondition(!cache.has(identifierKey(leaf.ski)), 'key-identifier')
+  const intermediates: ParsedCertificate[] = []
+  let current = leaf
+  // checkProfile requires an AKI on the leaf and on each intermediate.
+  let anchor = anchorFor(current.aki!)
+  while (!anchor) {
+    requireCondition(intermediates.length < MAX_INTERMEDIATES, 'chain-count')
+    const issuer = cache.get(identifierKey(current.aki!))
+    if (!issuer && undecoded) throw undecoded
+    requireCondition(issuer, 'key-identifier')
+    current = checkProfile(issuer, 'intermediate', intermediates.length)
+    intermediates.push(current)
+    anchor = anchorFor(current.aki!)
+  }
+  const path = [leaf, ...intermediates, checkProfile(anchor.decoded, 'anchor', intermediates.length)]
   for (let index = 0; index + 1 < path.length; index++) {
     await verifyChild(path[index], path[index + 1], index + 2 === path.length ? 'chain-root' : 'chain-link')
   }
@@ -158,7 +195,7 @@ async function checkPath(
     'name-constraints-permitted'
   )
   requireCondition(leaf.names!.includes(host), 'leaf-site-host')
-  // As the edge and the issuance policy: a leaf lives at most 72 h, plus 5 min of backdating. Leaf only.
+  // A leaf lives at most 120 days, plus 5 min of backdating, until the leaf rotator ships. Leaf only.
   requireCondition(leaf.notAfter - leaf.notBefore <= MAX_LEAF_LIFETIME_SECONDS, 'leaf-lifetime')
   // not_before <= now < not_after, not_before <= created, expires <= not_after, for every certificate.
   requireCondition(
