@@ -55,7 +55,7 @@ test('observe on the staging site signs the request with the pin of the bundled 
   expect(calls).toHaveLength(1)
   const [url, init] = calls[0]
   const sent = new URL(String(url))
-  expect(sent.origin + sent.pathname).toBe('https://preview.ff-cdn.datad0g.com/precompute-assignments')
+  expect(sent.origin + sent.pathname).toBe('https://compute.ff-cdn.datad0g.com/precompute-assignments')
   const headers = new Headers(init.headers)
   expect(headers.get('accept-signature')).toMatch(/^feature-flags=\(/)
   expect(headers.get('content-digest')).toMatch(/^sha-256=:/)

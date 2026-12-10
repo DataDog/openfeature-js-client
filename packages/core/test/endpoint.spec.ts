@@ -1,47 +1,47 @@
 import { buildEndpointHost } from '../src/transport/endpoint'
 
 describe('buildEndpointHost', () => {
-  describe('with default customer subdomain (compute)', () => {
+  describe('with default customer subdomain (preview)', () => {
     const testCases = [
       {
         description: 'for datadoghq.com site',
         site: 'datadoghq.com',
-        expected: 'compute.ff-cdn.datadoghq.com',
+        expected: 'preview.ff-cdn.datadoghq.com',
       },
       {
         description: 'for us3.datadoghq.com site',
         site: 'us3.datadoghq.com',
-        expected: 'compute.ff-cdn.us3.datadoghq.com',
+        expected: 'preview.ff-cdn.us3.datadoghq.com',
       },
       {
         description: 'for us5.datadoghq.com site',
         site: 'us5.datadoghq.com',
-        expected: 'compute.ff-cdn.us5.datadoghq.com',
+        expected: 'preview.ff-cdn.us5.datadoghq.com',
       },
       {
         description: 'for ap1.datadoghq.com site',
         site: 'ap1.datadoghq.com',
-        expected: 'compute.ff-cdn.ap1.datadoghq.com',
+        expected: 'preview.ff-cdn.ap1.datadoghq.com',
       },
       {
         description: 'for ap2.datadoghq.com site',
         site: 'ap2.datadoghq.com',
-        expected: 'compute.ff-cdn.ap2.datadoghq.com',
+        expected: 'preview.ff-cdn.ap2.datadoghq.com',
       },
       {
         description: 'for uk1.datadoghq.com site',
         site: 'uk1.datadoghq.com',
-        expected: 'compute.ff-cdn.uk1.datadoghq.com',
+        expected: 'preview.ff-cdn.uk1.datadoghq.com',
       },
       {
         description: 'for datadoghq.eu site',
         site: 'datadoghq.eu',
-        expected: 'compute.ff-cdn.datadoghq.eu',
+        expected: 'preview.ff-cdn.datadoghq.eu',
       },
       {
         description: 'for datad0g.com site',
         site: 'datad0g.com',
-        expected: 'compute.ff-cdn.datad0g.com',
+        expected: 'preview.ff-cdn.datad0g.com',
       },
     ]
 
@@ -76,12 +76,6 @@ describe('buildEndpointHost', () => {
         site: 'datad0g.com',
         customerDomain: 'custom',
         expected: 'custom.ff-cdn.datad0g.com',
-      },
-      {
-        description: 'for the legacy preview subdomain',
-        site: 'datadoghq.com',
-        customerDomain: 'preview',
-        expected: 'preview.ff-cdn.datadoghq.com',
       },
     ]
 
