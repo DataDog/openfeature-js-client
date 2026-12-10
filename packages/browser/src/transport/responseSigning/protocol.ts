@@ -20,7 +20,7 @@ export const CLOCK_TOLERANCE_SECONDS = 30
  * release date or shortly before it, never later. An older device clock cannot make a leaf that expired before the
  * release valid again.
  */
-export const BUILD_FLOOR = 1795564800
+export const BUILD_FLOOR = 1796774400
 
 /** Milliseconds from a monotonic clock. A wall-clock change does not change it. 0 when it is not available. */
 export function monotonicNow(): number {

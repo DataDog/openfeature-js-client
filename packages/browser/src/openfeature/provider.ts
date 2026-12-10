@@ -47,7 +47,7 @@ import {
   validateAndBuildFlaggingConfiguration,
 } from '../domain/configuration'
 import { createRequestDiagnostics, type FetchTrigger } from '../transport/requestDiagnostics'
-import { cloneSigningContext } from '../transport/responseSigning/context'
+import { cloneSigningContext, signingContextKey } from '../transport/responseSigning/context'
 import { ResponseVerificationError } from '../transport/responseSigning/controller'
 import { toProviderErrorEvent } from './error-event'
 import {
@@ -63,6 +63,7 @@ import { createLifecycleTelemetry } from './lifecycleTelemetry'
 import { DatadogProviderBase } from './provider-base'
 import { createProviderTracking, type ProviderTracking } from './provider-tracking'
 import { enrichEvaluationContextWithRumUser } from './rumIntegration'
+import { omitEvaluationTimestamp } from './stable-flag-metadata'
 import { runTrackingLifecycleOperation } from './tracking'
 
 /**
@@ -168,21 +169,17 @@ export class DatadogProvider extends DatadogProviderBase {
   private readonly tracking: ProviderTracking
 
   /**
-   * Concurrency control for initialize/onContextChange:
+   * OpenFeature derives provider status from the last context change to settle.
+   * Superseded operations follow `latestContextUpdate` so overlapping calls settle
+   * with the latest result. On close, a settled promise lets aborted calls finish.
    *
-   * Per OpenFeature spec, the SDK determines provider status from the
-   * last onContextChange to TERMINATE (resolve/reject), not the last
-   * to be CALLED. This creates a race condition when multiple calls
-   * overlap.
-   *
-   * Solution:
-   * 1. `contextUpdateAbortController`: allows aborting previous operation.
-   * 2. `latestContextUpdate`: the last-called context update
-   *    operation. Aborted updates delegate to it so all concurrent
-   *    updates resolve to the same result. On close, it is replaced
-   *    with a settled promise so aborted updates can finish.
+   * `#pendingContext` stores the effective context key and normalized assignment
+   * token so equivalent updates can join a pending download.
+   * Publish the new operation before emitting Reconciling, aborting the previous
+   * operation, or calling fetch, since those callbacks can start another update.
    */
   private latestContextUpdate: Promise<void> = Promise.resolve()
+  #pendingContext: { key: string; assignmentToken: string | undefined } | undefined
   private contextUpdateAbortController: AbortController = new AbortController()
 
   constructor(options: FlaggingInitConfiguration) {
@@ -208,11 +205,13 @@ export class DatadogProvider extends DatadogProviderBase {
     this.hooks = this.tracking.hooks
     this.exposureCache = this.tracking.exposureCache
 
-    if (hasIndexedDB() && this.configuration?.responseSigning?.mode !== 'required') {
+    const signing = this.configuration?.responseSigning
+    if (hasIndexedDB() && signing?.mode !== 'required') {
       this.flagsCache = new IndexedDBFlagsCache(
         options.clientToken,
         canonicalizeFlagSelection(options.flagSelection).selection,
-        this.configuration?.responseSigning?.cacheNamespace,
+        // Bound: the cache calls it without the controller as `this`.
+        signing && (() => signing.cacheNamespace()),
         this.debug
       )
     }
@@ -302,6 +301,7 @@ export class DatadogProvider extends DatadogProviderBase {
       // Diagnostic shutdown must not interrupt application shutdown.
     }
     // Aborted updates must not delegate to their own pending promise during shutdown.
+    this.#pendingContext = undefined
     this.latestContextUpdate = Promise.resolve()
     this.contextUpdateAbortController.abort()
     try {
@@ -336,9 +336,16 @@ export class DatadogProvider extends DatadogProviderBase {
       : targetingContext
     // RUM user attributes must never supply or restore an assignment credential.
     const { context: sanitizedContext } = extractAssignmentToken(effectiveContext)
-    const evaluationContext: EvaluationContext = this.configuration?.responseSigning
-      ? cloneSigningContext(sanitizedContext)
-      : sanitizedContext
+    let evaluationContext = sanitizedContext
+    let key: string | undefined
+    try {
+      const snapshot = cloneSigningContext(sanitizedContext, true)
+      key = signingContextKey(snapshot)
+      evaluationContext = snapshot
+    } catch {
+      // Skip coalescing and keep the normal request context for each transport.
+      if (this.configuration?.responseSigning) evaluationContext = cloneSigningContext(sanitizedContext)
+    }
     debug.event('context.accepted', () => ({
       rawContext: targetingContext,
       effectiveContext,
@@ -350,27 +357,24 @@ export class DatadogProvider extends DatadogProviderBase {
     }))
     // Apply telemetry admission before the ordinary assignment refresh completes.
     this.telemetryPolicy.setContext(evaluationContext)
+    const pending = this.#pendingContext
+    if (!this.closed && pending && pending.key === key && pending.assignmentToken === assignmentToken) {
+      const existingUpdate = this.latestContextUpdate
+      debug.event('context.coalesced')
+      return existingUpdate
+    }
+
     this.requestedEvaluationContext = evaluationContext
     this.verificationError = undefined
     // Missing/unusable tokens preserve ordinary no-token behavior, but must not
     // remove a boundary already established by a request or server rejection.
     this.assignmentSubjectIsolationRequired ||= assignmentToken !== undefined
 
-    if (this.status === ProviderStatus.NOT_READY) {
-      // we're initializing, no status changes necessary
-    } else {
-      debug.event('provider.state_changed', () => ({ previousState: this.status, state: ProviderStatus.RECONCILING }))
-      this.status = ProviderStatus.RECONCILING
-      this.events.emit(ProviderEvents.Reconciling)
-    }
-
-    // abort any previous setContext operation
-    this.contextUpdateAbortController.abort(
-      new DOMException('Flag configuration fetch superseded by a newer context update', 'AbortError')
-    )
+    const previousController = this.contextUpdateAbortController
     this.contextUpdateAbortController = new AbortController()
 
     const signal = this.contextUpdateAbortController.signal
+    this.#pendingContext = key === undefined ? undefined : { key, assignmentToken }
     this.requestDiagnostics.accept(signal, trigger)
     bindDebugSignal(signal, debug)
     if (debug.enabled)
@@ -388,7 +392,17 @@ export class DatadogProvider extends DatadogProviderBase {
     // Important: OF SDK awaits for all onContextChange calls to exit
     // before marking the provider as ready. Make sure to respect
     // `signal`, so we don't block OF SDK unnecessarily.
-    this.latestContextUpdate = this.retrieveFlagsConfiguration(evaluationContext, { signal, assignmentToken })
+    // Publish the operation before synchronous event handlers or the custom fetch can reenter.
+    let startFetch!: () => void
+    const result = new Promise<Awaited<ReturnType<DatadogProvider['retrieveFlagsConfiguration']>>>(
+      (resolve, reject) => {
+        startFetch = () => {
+          if (signal.aborted) reject(signal.reason)
+          else resolve(this.retrieveFlagsConfiguration(evaluationContext, { signal, assignmentToken }))
+        }
+      }
+    )
+    const operation = result
       .then((result) =>
         // Preserve the existing timestamp-based reset for experiment reporting.
         // createdAt is a configuration timestamp, not an experiment revision.
@@ -416,6 +430,7 @@ export class DatadogProvider extends DatadogProviderBase {
           // call. We should update our state atomically here in a
           // single microtask (i.e., without any await/promise
           // scheduling).
+          this.#pendingContext = undefined
 
           if (
             this.configuration?.responseSigning?.mode === 'required' &&
@@ -525,6 +540,7 @@ export class DatadogProvider extends DatadogProviderBase {
             return this.latestContextUpdate
           } else {
             // Otherwise, this is a legitimate error
+            this.#pendingContext = undefined
             this.verificationError = error instanceof ResponseVerificationError ? error : undefined
             this.assignmentSubjectIsolationRequired ||=
               error instanceof GeneralError && error.message === ASSIGNMENT_AUTHORIZATION_FAILED
@@ -545,7 +561,20 @@ export class DatadogProvider extends DatadogProviderBase {
         }
       )
 
-    return this.latestContextUpdate
+    this.latestContextUpdate = operation
+    if (this.status === ProviderStatus.NOT_READY) {
+      // we're initializing, no status changes necessary
+    } else {
+      debug.event('provider.state_changed', () => ({ previousState: this.status, state: ProviderStatus.RECONCILING }))
+      this.status = ProviderStatus.RECONCILING
+      this.events.emit(ProviderEvents.Reconciling)
+    }
+
+    previousController.abort(
+      new DOMException('Flag configuration fetch superseded by a newer context update', 'AbortError')
+    )
+    startFetch()
+    return operation
   }
 
   /**
@@ -937,15 +966,17 @@ export class DatadogProvider extends DatadogProviderBase {
           errorCode: ErrorCode.GENERAL,
           errorMessage: verificationMessage,
         }
-      : evaluatePrecomputedConfiguration(
-          unverified ? undefined : this.flagsConfiguration,
-          type,
-          flagKey,
-          defaultValue,
-          context,
-          this.experimentationOptOutMode,
-          _logger,
-          diagnostics
+      : omitEvaluationTimestamp(
+          evaluatePrecomputedConfiguration(
+            unverified ? undefined : this.flagsConfiguration,
+            type,
+            flagKey,
+            defaultValue,
+            context,
+            this.experimentationOptOutMode,
+            _logger,
+            diagnostics
+          )
         )
     // A well-formed context is waiting for usable assignments, not invalid.
     const awaitingAssignments =
