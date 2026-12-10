@@ -88,6 +88,16 @@ function waitWithAbort<T>(signal: AbortSignal, promise: PromiseLike<T> | T): Pro
   })
 }
 
+/** How long the `refetchAfter` check waits for the persisted cache before it sends the request. */
+const FRESH_CACHE_READ_BUDGET_MS = 100
+const FRESH_CACHE_READ_TIMEOUT = Symbol('fresh cache read timeout')
+
+/**
+ * Stored flags, marked with whether they were downloaded with an assignment token. `refetchAfter` does not reuse flags
+ * downloaded with a token for a request without one: that request goes to the server.
+ */
+type StoredFlagsConfiguration = FlagsConfiguration & { assignmentAuthorized?: boolean }
+
 const EXPIRED_MESSAGE = 'The flags are older than expireAfter'
 const STALE_AFTER_MESSAGE =
   'Flags reached `staleAfter`. The client serves them with reason STALE until a new response arrives.'
@@ -121,6 +131,13 @@ export class DatadogProvider extends DatadogProviderBase {
   private expireDeadline = Number.POSITIVE_INFINITY
   /** The time each configuration counts its age from: its stored fetch time, or its first use without one. */
   private readonly receivedAt = new WeakMap<FlagsConfiguration, number>()
+  /** Monotonic time at which the request for each downloaded configuration was sent. */
+  private readonly requestedAt = new WeakMap<FlagsConfiguration, number>()
+  /**
+   * Flags downloaded with an assignment token, or kept after an authorization rejection. `refetchAfter` does not
+   * reuse them: the next request without a token goes to the server.
+   */
+  private readonly authorizedFlags = new WeakSet<FlagsConfiguration>()
 
   // TODO: Migrate this manual context plumbing to a provider `before` hook once
   // @openfeature/web-sdk supports returned EvaluationContext values for web hooks.
@@ -232,6 +249,7 @@ export class DatadogProvider extends DatadogProviderBase {
             : 'no_sdk_ttl',
       staleAfterMs: this.configuration?.staleAfter,
       expireAfterMs: this.configuration?.expireAfter,
+      refetchAfterMs: this.configuration?.refetchAfter,
       signingMode: this.configuration?.responseSigning?.mode ?? 'off',
       contextRevision: this.contextRevision,
       configurationRevision: this.configurationRevision,
@@ -599,8 +617,71 @@ export class DatadogProvider extends DatadogProviderBase {
       optedOut,
       signingMode: signing?.mode ?? 'off',
     }))
+    const sourceOf = (config: FlagsConfiguration) =>
+      config === this.verifiedConfiguration ? 'verified_memory' : config === retainedConfig ? memorySource : 'indexeddb'
+
+    // Eligible stored flags younger than refetchAfter replace the request. A request with an assignment
+    // token, or one that needs same-subject isolation, always goes to the server.
+    const refetchAfter = this.configuration.refetchAfter ?? 0
+    if (refetchAfter > 0 && !allowSameSubject) {
+      // A slow persisted cache must not hold back the request.
+      let budget: ReturnType<typeof setTimeout> | undefined
+      const read = await waitWithAbort(
+        signal,
+        Promise.race([
+          cachedConfigPromise,
+          new Promise<typeof FRESH_CACHE_READ_TIMEOUT>((resolve) => {
+            budget = setTimeout(() => resolve(FRESH_CACHE_READ_TIMEOUT), FRESH_CACHE_READ_BUDGET_MS)
+          }),
+        ])
+      ).finally(() => clearTimeout(budget))
+      const config = read === FRESH_CACHE_READ_TIMEOUT ? undefined : read
+      const freshMiss = () => {
+        if (read === FRESH_CACHE_READ_TIMEOUT) return 'cache_read_timeout'
+        if (!config || !canUse(config)) return 'no_eligible_configuration'
+        const authorized = (config as StoredFlagsConfiguration).assignmentAuthorized
+        // Persisted entries from earlier versions have no marker and may hold flags downloaded with a token.
+        if (
+          this.authorizedFlags.has(config) ||
+          authorized === true ||
+          (authorized === undefined && sourceOf(config) === 'indexeddb')
+        )
+          return 'assignment_token'
+        const age = this.cacheAge(config)
+        if (age === undefined) return 'no_fetch_time'
+        if (!(age < refetchAfter)) return 'too_old'
+        // The flags in use keep the limits their timer reached: setting the clock back does not make them usable again.
+        if (
+          config === this.flagsConfiguration &&
+          !(performance.now() < Math.min(this.staleDeadline, this.expireDeadline))
+        )
+          return 'age_limit'
+        return this.staleLeft(config) > 0 && this.expireLeft(config) > 0 ? undefined : 'age_limit'
+      }
+      let miss = freshMiss()
+      if (!miss) {
+        // Installation waits for the exposure cache; check the limits again after it so the flags are still usable.
+        await waitWithAbort(signal, this.exposureCacheReady)
+        miss = freshMiss()
+      }
+      const age = this.cacheAge(config)
+      if (config && !miss) {
+        debug.event('cache.fresh_hit', () => ({
+          ...configurationDebugFields(config),
+          source: sourceOf(config),
+          ageMs: age,
+          refetchAfterMs: refetchAfter,
+          action: 'skip_request',
+        }))
+        // The app chose this age as fresh: report a usable configuration, not a fetch failure.
+        this.lifecycleTelemetry?.configurationReceived()
+        return { config, fromCache: false, source: sourceOf(config) }
+      }
+      debug.event('cache.fresh_miss', () => ({ reason: miss, ageMs: age, refetchAfterMs: refetchAfter }))
+    }
 
     try {
+      const requestedAt = performance.now()
       const config = await this.configuration.fetchFlagsConfiguration(context, { signal, assignmentToken })
       signal.throwIfAborted()
       if (signing?.mode === 'required' && !signing.isVerified(config, context))
@@ -610,9 +691,12 @@ export class DatadogProvider extends DatadogProviderBase {
       } else if (config.precomputedError) {
         this.lifecycleTelemetry?.providerError()
       }
+      this.requestedAt.set(config, requestedAt)
+      if (assignmentToken !== undefined) this.authorizedFlags.add(config)
+      const stored: StoredFlagsConfiguration = { ...config, assignmentAuthorized: assignmentToken !== undefined }
       // A response already past expireAfter is not installed, so do not persist it.
       if (this.expireLeft(config) > 0)
-        this.flagsCache?.set(config, context, optedOut, signal, ...(debug.enabled ? ([debug] as const) : ([] as const)))
+        this.flagsCache?.set(stored, context, optedOut, signal, ...(debug.enabled ? ([debug] as const) : ([] as const)))
       return { config, fromCache: false, source: 'network' }
     } catch (err) {
       const rejected = err instanceof GeneralError && err.message === ASSIGNMENT_AUTHORIZATION_FAILED
@@ -636,26 +720,22 @@ export class DatadogProvider extends DatadogProviderBase {
               : cachedConfigPromise
         const config = await waitWithAbort(signal, fallback)
         if (config && canUse(config)) {
+          // Unmarked persisted flags may come from a token download by an earlier version: keep them out of reuse.
+          if (
+            rejected ||
+            (sourceOf(config) === 'indexeddb' && (config as StoredFlagsConfiguration).assignmentAuthorized !== false)
+          )
+            this.authorizedFlags.add(config)
           debug.event('cache.fallback', () => ({
             error: err,
             requestedContext: context,
             ...configurationDebugFields(config),
-            source:
-              config === this.verifiedConfiguration
-                ? 'verified_memory'
-                : config === retainedConfig
-                  ? memorySource
-                  : 'indexeddb',
+            source: sourceOf(config),
           }))
           return {
             config,
             fromCache: true,
-            source:
-              config === this.verifiedConfiguration
-                ? 'verified_memory'
-                : config === retainedConfig
-                  ? memorySource
-                  : 'indexeddb',
+            source: sourceOf(config),
             ...(rejected && { rejection: err }),
           }
         }
@@ -711,6 +791,18 @@ export class DatadogProvider extends DatadogProviderBase {
       }))
       await waitWithAbort(signal, this.exposureCache?.clear())
     }
+  }
+
+  /** Milliseconds since the request for `config` was sent, or undefined without a usable fetch time. */
+  private cacheAge(config: FlagsConfiguration | undefined): number | undefined {
+    const fetchedAt = config?.precomputed?.fetchedAt
+    if (!config || typeof fetchedAt !== 'number' || !Number.isFinite(fetchedAt)) return undefined
+    const age = Date.now() - fetchedAt
+    // A fetch time in the future (a clock step) does not prove the flags are young.
+    if (!(age >= 0)) return undefined
+    // For flags downloaded in this session, setting the clock back does not make them younger.
+    const requestedAt = this.requestedAt.get(config)
+    return requestedAt === undefined ? age : Math.max(age, performance.now() - requestedAt)
   }
 
   /** Milliseconds until a configuration is older than `limit`. Infinity when there is no limit. */

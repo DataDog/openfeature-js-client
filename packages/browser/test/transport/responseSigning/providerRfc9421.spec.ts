@@ -68,9 +68,10 @@ afterEach(async () => {
   jest.restoreAllMocks()
 })
 
-function provider(mode: 'observe' | 'required') {
+function provider(mode: 'observe' | 'required', extra: Partial<FlaggingInitConfiguration> = {}) {
   const result = new DatadogProvider({
     ...defaultOptions,
+    ...extra,
     internalResponseSigning: { mode, trust: TRUST },
   } as FlaggingInitConfiguration)
   providers.push(result)
@@ -275,6 +276,53 @@ test.each([
     assignmentCalls().map(([, request]) => JSON.parse(request.body).data.attributes.subject.targeting_attributes)
   ).toEqual([{ ...context, plan: 'null' }, context])
   expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
+})
+
+describe('refetchAfter', () => {
+  // The fetcher stamps fetch times with `new Date()`, which the `Date.now` spy does not cover: fake only `Date`.
+  beforeEach(() =>
+    jest.useFakeTimers({
+      now: FIXTURE_NOW * 1000,
+      doNotFake: [
+        'setTimeout',
+        'clearTimeout',
+        'setInterval',
+        'clearInterval',
+        'setImmediate',
+        'clearImmediate',
+        'queueMicrotask',
+        'nextTick',
+        'performance',
+        'hrtime',
+        'requestAnimationFrame',
+        'cancelAnimationFrame',
+        'requestIdleCallback',
+        'cancelIdleCallback',
+      ],
+    })
+  )
+  afterEach(() => jest.useRealTimers())
+
+  test('required uses verified flags in memory without a request', async () => {
+    global.fetch = edge()
+    const subject = provider('required', { refetchAfter: 60_000 })
+    await subject.initialize(context)
+    await subject.onContextChange(context, context)
+
+    expect(assignmentCalls()).toHaveLength(1)
+    expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
+  })
+
+  test('required fetches when the proof of the flags in memory expired before refetchAfter', async () => {
+    global.fetch = edge({ expires: FIXTURE_NOW + 30 })
+    const subject = provider('required', { refetchAfter: 60_000 })
+    await subject.initialize(context)
+    jest.spyOn(Date, 'now').mockReturnValue((FIXTURE_NOW + 40) * 1000)
+
+    await expect(subject.onContextChange(context, context)).rejects.toThrow('expired-proof')
+    expect(assignmentCalls()).toHaveLength(2)
+    expect(subject.status).toBe(ProviderStatus.ERROR)
+  })
 })
 
 test('required rejects a changed body', async () => {
