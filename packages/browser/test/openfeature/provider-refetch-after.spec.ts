@@ -42,10 +42,16 @@ describe('DatadogProvider refetchAfter', () => {
       fetchedAt: age === undefined ? undefined : ((START - age) as TimeStamp),
     },
   })
-  /** Writes flags to the persisted cache with real timers, as fake-indexeddb schedules on them. */
-  const persist = async (config: FlagsConfiguration, cachedContext = context) => {
+  /**
+   * Writes flags to the persisted cache with real timers, as fake-indexeddb schedules on them. They are marked as
+   * downloaded without a token, unless `marker` is false, as earlier versions wrote them.
+   */
+  const persist = async (config: FlagsConfiguration, cachedContext = context, marker = true) => {
     jest.useRealTimers()
-    await new IndexedDBFlagsCache(options.clientToken).set(config, cachedContext)
+    await new IndexedDBFlagsCache(options.clientToken).set(
+      marker ? ({ assignmentAuthorized: false, ...config } as FlagsConfiguration) : config,
+      cachedContext
+    )
     jest.useFakeTimers({ now: START })
   }
   /** Lets fire-and-forget IndexedDB writes finish; fake-indexeddb schedules on real timers. */
@@ -173,6 +179,40 @@ describe('DatadogProvider refetchAfter', () => {
     expect(assignmentRequests()).toBe(2)
   })
 
+  it('does not warn when refetchAfter is Infinity with an age limit', () => {
+    const warn = jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+    create({ refetchAfter: Number.POSITIVE_INFINITY, staleAfter: 60 * 60 * 1000 })
+
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  it('fetches when the flags in use passed expireAfter and the clock is set back', async () => {
+    jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+    const provider = create({ refetchAfter: Number.POSITIVE_INFINITY, expireAfter: 60_000 })
+    await provider.initialize(context)
+    await jest.advanceTimersByTimeAsync(61_000)
+    expect(provider.status).toBe(ProviderStatus.ERROR)
+
+    jest.setSystemTime(START + 30_000)
+    await provider.onContextChange(context, context)
+
+    expect(assignmentRequests()).toBe(2)
+    expect(provider.status).toBe(ProviderStatus.READY)
+  })
+
+  it('fetches when the flags in use passed expireAfter, the provider closed, and the clock is set back', async () => {
+    jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+    const provider = create({ refetchAfter: Number.POSITIVE_INFINITY, expireAfter: 60_000 })
+    await provider.initialize(context)
+    await jest.advanceTimersByTimeAsync(61_000)
+    await provider.onClose()
+
+    jest.setSystemTime(START + 30_000)
+    await provider.initialize(context)
+
+    expect(assignmentRequests()).toBe(2)
+  })
+
   it('warns when refetchAfter is not less than staleAfter or expireAfter', () => {
     const warn = jest.spyOn(display, 'warn').mockImplementation(() => undefined)
     create({ refetchAfter: REFETCH_AFTER, staleAfter: REFETCH_AFTER })
@@ -235,6 +275,29 @@ describe('DatadogProvider refetchAfter', () => {
   })
 
   describe('assignment authorization', () => {
+    it('fetches instead of reusing persisted flags written without the token marker', async () => {
+      // Earlier versions persisted token downloads without `assignmentAuthorized`, under keys this version still reads.
+      await persist(cached(1000), context, false)
+      const provider = create({ refetchAfter: REFETCH_AFTER })
+      await provider.initialize(context)
+
+      expect(assignmentRequests()).toBe(1)
+    })
+
+    it('fetches again after falling back to persisted flags written without the token marker', async () => {
+      jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+      await persist(cached(1000), context, false)
+      fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      const provider = create({ refetchAfter: REFETCH_AFTER })
+      await provider.initialize(context)
+      expect(provider.status).toBe(ProviderStatus.STALE)
+
+      await provider.onContextChange(context, context)
+
+      expect(assignmentRequests()).toBe(2)
+      expect(provider.status).toBe(ProviderStatus.READY)
+    })
+
     const rejection = () =>
       new Response(JSON.stringify({ errors: [{ code: ASSIGNMENT_AUTHORIZATION_FAILED }] }), { status: 401 })
 
@@ -284,7 +347,10 @@ describe('DatadogProvider refetchAfter', () => {
     const provider = create({ refetchAfter: REFETCH_AFTER })
     jest.spyOn((provider as any).flagsCache, 'get').mockReturnValue(new Promise(() => undefined))
     const init = provider.initialize(context)
-    await jest.advanceTimersByTimeAsync(1_000)
+    await jest.advanceTimersByTimeAsync(99)
+    expect(assignmentRequests()).toBe(0)
+    await jest.advanceTimersByTimeAsync(1)
+    expect(assignmentRequests()).toBe(1)
     await init
 
     expect(assignmentRequests()).toBe(1)
@@ -406,7 +472,7 @@ describe('DatadogProvider refetchAfter', () => {
 
     expect(assignmentRequests()).toBe(0)
     expect(warn.mock.calls.map(([message]) => String(message))).toEqual([
-      '`refetchAfter` is Infinity and neither `staleAfter` nor `expireAfter` is set, so stored flags are never fetched again.',
+      '`refetchAfter` is Infinity and neither `staleAfter` nor `expireAfter` sets a limit, so stored flags are never fetched again.',
     ])
   })
 

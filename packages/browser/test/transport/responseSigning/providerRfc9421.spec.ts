@@ -319,8 +319,9 @@ describe('refetchAfter', () => {
     await subject.initialize(context)
     jest.spyOn(Date, 'now').mockReturnValue((FIXTURE_NOW + 40) * 1000)
 
-    await subject.onContextChange(context, context).catch(() => undefined)
+    await expect(subject.onContextChange(context, context)).rejects.toThrow('expired-proof')
     expect(assignmentCalls()).toHaveLength(2)
+    expect(subject.status).toBe(ProviderStatus.ERROR)
   })
 })
 
