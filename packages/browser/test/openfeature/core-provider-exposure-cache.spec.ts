@@ -337,6 +337,28 @@ describe('DatadogCoreProvider with a shared exposure cache', () => {
     expect(changedVariant.flagMetadata?.__dd_exposure_cache_hit).toBe(false)
   })
 
+  it('preserves exposure deduplication when a configuration replacement is rejected', async () => {
+    const tracking = createDatadogExposureLoggingHook(trackingConfig)
+    await tracking.initialize()
+    const provider = new DatadogCoreProvider({ exposureCache: tracking.exposureCache })
+    provider.setConfiguration(rulesConfiguration())
+    await OpenFeature.setProviderAndWait(DOMAIN, provider, context)
+    const client = OpenFeature.getClient(DOMAIN)
+    client.addHooks(...tracking.hooks)
+
+    const first = client.getBooleanDetails('holdout-flag', false)
+    expect(first.flagMetadata?.__dd_exposure_cache_hit).toBe(false)
+    expect(provider.setConfiguration({ rulesError: 'Malformed rules data' })).toBe(false)
+    const retained = client.getBooleanDetails('holdout-flag', false)
+    expect(retained.value).toBe(true)
+    expect(retained.flagMetadata?.__dd_core_configuration_id).toBe(first.flagMetadata?.__dd_core_configuration_id)
+    expect(retained.flagMetadata?.__dd_exposure_cache_hit).toBe(true)
+
+    jest.advanceTimersByTime(31000)
+    expect(exposureEvents(fetchMock)).toHaveLength(1)
+    await tracking.shutdown()
+  })
+
   it('does not stamp or record a failed evaluation', async () => {
     const tracking = createDatadogExposureLoggingHook(trackingConfig)
     await tracking.initialize()
