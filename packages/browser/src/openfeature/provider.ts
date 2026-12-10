@@ -5,11 +5,14 @@ import {
   acknowledgesExperimentationOptOut,
   canonicalizeFlagSelection,
   configMatchesContext,
+  type EnvironmentIdentity,
   evaluatePrecomputedConfiguration,
   experimentationOptOutPolicy,
   type FlagsConfiguration,
   type FlagTypeToValue,
   INVALID_EXPERIMENTATION_OPT_OUT,
+  precomputedEnvironmentIdentity,
+  withEnvironmentIdentity,
 } from '@datadog/flagging-core'
 import type {
   EvaluationContext,
@@ -840,6 +843,22 @@ export class DatadogProvider extends DatadogProviderBase {
     )
   }
 
+  /**
+   * The environment of flags that expireAfter or proof expiry retired, for their defaults. Only flags this provider
+   * could serve to the requested context name it: not flags of another context, and under required signing, not flags
+   * without a verified proof for it.
+   */
+  private retiredEnvironment(): EnvironmentIdentity | undefined {
+    const config = this.flagsConfiguration
+    const context = this.requestedEvaluationContext
+    const signing = this.configuration?.responseSigning
+    const proven =
+      signing?.mode !== 'required' || signing.isVerified(config, context) || signing.isExpired(config, context)
+    return proven && this.canUseConfiguration(config, context)
+      ? precomputedEnvironmentIdentity(config?.precomputed?.response)
+      : undefined
+  }
+
   private effectiveTrackingContext(): EvaluationContext {
     return this.experimentationOptOutMode !== ExperimentationOptOutMode.Disabled
       ? this.requestedEvaluationContext
@@ -1012,12 +1031,15 @@ export class DatadogProvider extends DatadogProviderBase {
     }
     if (this.signalExpired())
       return bindEvaluationTelemetryResult(
-        {
-          value: defaultValue,
-          reason: StandardResolutionReasons.ERROR,
-          errorCode: ErrorCode.GENERAL,
-          errorMessage: EXPIRED_MESSAGE,
-        },
+        withEnvironmentIdentity<ResolutionDetails<FlagTypeToValue<T>>>(
+          {
+            value: defaultValue,
+            reason: StandardResolutionReasons.ERROR,
+            errorCode: ErrorCode.GENERAL,
+            errorMessage: EXPIRED_MESSAGE,
+          },
+          this.retiredEnvironment()
+        ),
         this.telemetryPolicy,
         this.requestedEvaluationContext
       )
@@ -1048,12 +1070,16 @@ export class DatadogProvider extends DatadogProviderBase {
     }
     const verificationMessage = expired ? expiryMessage : unverified ? this.verificationError?.message : undefined
     const result: ResolutionDetails<FlagTypeToValue<T>> = verificationMessage
-      ? {
-          value: defaultValue,
-          reason: StandardResolutionReasons.ERROR,
-          errorCode: ErrorCode.GENERAL,
-          errorMessage: verificationMessage,
-        }
+      ? withEnvironmentIdentity<ResolutionDetails<FlagTypeToValue<T>>>(
+          {
+            value: defaultValue,
+            reason: StandardResolutionReasons.ERROR,
+            errorCode: ErrorCode.GENERAL,
+            errorMessage: verificationMessage,
+          },
+          // A never-verified response does not name the environment; an expired proof's flags were verified.
+          expired ? this.retiredEnvironment() : undefined
+        )
       : omitEvaluationTimestamp(
           evaluatePrecomputedConfiguration(
             unverified ? undefined : this.flagsConfiguration,
