@@ -39,8 +39,9 @@ pending if the same transport request stalls. The SDK relies on the transport's 
 default. For npm installations, see
 [how to bound each request attempt with `withTimeout`](https://docs.datadoghq.com/feature_flags/client/javascript/#set-a-timeout-and-retries-for-flag-configuration-requests).
 
-After the pending request completes, even an equivalent update starts a new download. A change to the
-effective context or assignment token starts a new download as well. Contexts that use custom JSON
+After the pending request completes, even an equivalent update starts a new download, unless `refetchAfter` lets
+the provider reuse flags it already has (see [Reuse recent flags without a request](#reuse-recent-flags-without-a-request)).
+A change to the effective context or assignment token starts a new download as well. Contexts that use custom JSON
 serialization skip deduplication.
 
 ## Configuration
@@ -205,6 +206,42 @@ Timers and clocks, for both limits:
   `PROVIDER_ERROR` late. Evaluations still return `STALE` or default values on time, unless the device clock was set
   back during the session. Reaching `expireAfter` can produce more than one `PROVIDER_ERROR` event, for example when a
   context change then fails.
+
+### Reuse recent flags without a request
+
+By default, the provider requests flags on initialization and on every context change. Set `refetchAfter` (in
+milliseconds, default `0`) to reuse flags the provider already has for the same context, until they reach that age.
+The provider checks the flags it would fall back to: flags in memory for the context, including
+`initialFlagsConfiguration`, otherwise the persisted cache. Younger flags are used without a request. Applications
+that reload often, or that set the same context again, send fewer flag configuration requests.
+
+```javascript
+const provider = new DatadogProvider({
+  // ...
+  refetchAfter: 5 * 60 * 1000, // 5 minutes: reuse younger flags, fetch older ones
+  staleAfter: 60 * 60 * 1000, // 1 hour
+  expireAfter: 24 * 60 * 60 * 1000, // 24 hours
+})
+```
+
+- Set `refetchAfter` lower than `staleAfter` and `expireAfter`, or to `Infinity`. When a finite value is not lower,
+  the provider logs a warning, and flags past those limits are fetched as usual.
+- The provider checks the age only on initialization and on context changes. It does not refetch on a timer. Flag
+  changes made on the server reach the application at the first initialization or context change after the stored flags
+  reach `refetchAfter`. Until then, `setContext` with the same context does not refresh the flags.
+- Flags used this way have status `READY`.
+- Before it sends a request, the provider can read the persisted cache to look for flags to reuse. It waits for that
+  read for at most 100 ms. When no stored flags can be used, this wait delays the request.
+- The provider fetches as usual when it has no flags for the context, when the stored flags have no fetch time or a
+  fetch time in the future, when they are past `staleAfter` or `expireAfter`, or when the persisted cache does not
+  answer within 100 ms.
+- `Infinity` reuses stored flags until they reach `staleAfter` or `expireAfter`. Without either limit, they are never
+  fetched again.
+- A context that carries a usable assignment token always fetches. Flags the provider downloads with an assignment
+  token are not reused this way: the next request goes to the server. Do not pass flags fetched with an assignment
+  token as `initialFlagsConfiguration` to a provider whose context has no token.
+- Flags kept after an authorization rejection are not reused while the provider keeps them in memory. A later read of
+  the same flags from the persisted cache, for example after a reload, can reuse them.
 
 ### Response signing (experimental)
 

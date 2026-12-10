@@ -178,6 +178,22 @@ export interface FlaggingInitConfiguration
    * A negative value or NaN is treated as 0. Infinity, or a value that is not a number, means no limit.
    */
   expireAfter?: number
+
+  /**
+   * Age in milliseconds at which stored flags are fetched again (default: 0, always fetch). The provider checks the age
+   * only on initialization and on context changes; it does not refetch on a timer. At those points, the provider checks
+   * the flags it would fall back to: flags in memory for the same context (including `initialFlagsConfiguration`),
+   * otherwise the persisted cache. If they are younger than this age, it uses them and sends no request. Otherwise it
+   * fetches as usual. The age counts from when the request for the flags was sent. Flags with no fetch time, or a fetch
+   * time in the future, are always fetched again. Flags past `staleAfter` or `expireAfter` are also fetched again, so
+   * set this option lower than both, or to Infinity. Infinity reuses stored flags of any age until they reach
+   * `staleAfter` or `expireAfter`; without either limit, they are never fetched again. The provider waits at most 100 ms
+   * for the persisted cache before it sends the request. Requests that carry a usable assignment token always fetch.
+   * Flags the provider downloads with an assignment token are not reused this way. Flags kept after an authorization
+   * rejection are not reused while the provider keeps them in memory; a later read of the same flags from the persisted
+   * cache can reuse them. A negative value, NaN, or a value that is not a number is treated as 0.
+   */
+  refetchAfter?: number
 }
 
 export interface FlaggingTrackingConfiguration extends Configuration {
@@ -197,6 +213,8 @@ export interface FlaggingConfiguration extends FlaggingTrackingConfiguration {
   staleAfter?: number
   /** Milliseconds, at least 0. undefined: no limit. */
   expireAfter?: number
+  /** Milliseconds, at least 0. 0: always fetch. Infinity: reuse until staleAfter or expireAfter. */
+  refetchAfter?: number
   fetchFlagsConfiguration: (
     context: EvaluationContext,
     options?: { signal?: AbortSignal; assignmentToken?: unknown }
@@ -301,6 +319,11 @@ function normalizeAgeLimit(value: unknown): number | undefined {
   return typeof value === 'number' && value !== Number.POSITIVE_INFINITY ? Math.max(0, value) || 0 : undefined
 }
 
+/** Only a positive number enables the fresh-cache path; anything else keeps the default of always fetching. */
+function normalizeRefetchAfter(value: unknown): number {
+  return typeof value === 'number' && value > 0 ? value : 0
+}
+
 /**
  * INTERNAL: the integration tests build a signing controller with test roots through this field. It is not part of
  * the package types; customers use `experimentalResponseSigning`.
@@ -315,13 +338,24 @@ export function validateAndBuildFlaggingConfiguration(
 ): FlaggingConfiguration | undefined {
   const staleAfter = normalizeAgeLimit(initConfiguration.staleAfter)
   const expireAfter = normalizeAgeLimit(initConfiguration.expireAfter)
+  const refetchAfter = normalizeRefetchAfter(initConfiguration.refetchAfter)
   const trackingConfiguration = validateAndBuildFlaggingTrackingConfiguration(initConfiguration, debug, {
     staleAfterMs: staleAfter,
     expireAfterMs: expireAfter,
+    refetchAfterMs: refetchAfter,
   })
   if (!trackingConfiguration) return
   if (staleAfter !== undefined && expireAfter !== undefined && staleAfter >= expireAfter)
     display.warn('`staleAfter` is not less than `expireAfter`, so flags expire before they become stale.')
+  const ageLimit = Math.min(staleAfter ?? Number.POSITIVE_INFINITY, expireAfter ?? Number.POSITIVE_INFINITY)
+  if (refetchAfter === Number.POSITIVE_INFINITY && ageLimit === Number.POSITIVE_INFINITY)
+    display.warn(
+      '`refetchAfter` is Infinity and neither `staleAfter` nor `expireAfter` sets a limit, so stored flags are never fetched again.'
+    )
+  else if (refetchAfter > 0 && refetchAfter !== Number.POSITIVE_INFINITY && refetchAfter >= ageLimit)
+    display.warn(
+      '`refetchAfter` is not less than `staleAfter` or `expireAfter`, so stored flags past those limits are refetched.'
+    )
   // The public option, or the internal field of the integration tests (it also accepts test roots).
   const signingOptions =
     (initConfiguration as FlaggingInitConfiguration & InternalResponseSigningInit).internalResponseSigning ??
@@ -332,6 +366,7 @@ export function validateAndBuildFlaggingConfiguration(
   return {
     staleAfter,
     expireAfter,
+    refetchAfter,
     responseSigning,
     fetchFlagsConfiguration: createFlagsConfigurationFetcher(initConfiguration, responseSigning, debug),
     ...trackingConfiguration,
