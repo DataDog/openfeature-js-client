@@ -110,6 +110,36 @@ describe.each(['core', 'online'] as const)('%s provider evaluation tracking', (k
     expect(fetchMock.mock.calls.filter(([url]) => url.includes('/exposures'))).toHaveLength(1)
   })
 
+  // @openfeature/react-sdk re-evaluates after every render and sets state when the
+  // details are not deeply equal, so per-call metadata made its hooks loop (FFL-3884).
+  it('returns equal details for repeated evaluations of an unchanged assignment', () => {
+    client.getBooleanDetails(flagKey, false)
+    jest.advanceTimersByTime(5)
+    const settled = client.getBooleanDetails(flagKey, false)
+    jest.advanceTimersByTime(5)
+    const repeated = client.getBooleanDetails(flagKey, false)
+
+    expect(repeated).toEqual(settled)
+    expect(settled.flagMetadata).not.toHaveProperty('__dd_eval_timestamp_ms')
+  })
+
+  it('records evaluation times without the timestamp metadata', () => {
+    const start = Date.now()
+    client.getBooleanValue(flagKey, false)
+    // Stay inside the 1s flush interval so both evaluations aggregate into one event.
+    jest.advanceTimersByTime(500)
+    client.getBooleanValue(flagKey, false)
+    jest.advanceTimersByTime(31_000)
+
+    const events = evaluationEvents()
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({
+      evaluation_count: 2,
+      first_evaluation: start,
+      last_evaluation: start + 500,
+    })
+  })
+
   it.each(['FLAG_NOT_FOUND', 'TYPE_MISMATCH', 'GENERAL'] as const)(
     'tracks %s fallbacks without exposure or RUM events',
     (errorCode) => {

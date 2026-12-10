@@ -30,8 +30,9 @@ import {
   ProviderStatus,
   StandardResolutionReasons,
 } from '@openfeature/web-sdk'
+import { clearStoredEntries } from '../cache/clear-cached-data'
 import { hasIndexedDB } from '../cache/helpers'
-import { IndexedDBFlagsCache } from '../cache/indexeddb-flags-cache'
+import { flagsCacheKeyMatcher, IndexedDBFlagsCache } from '../cache/indexeddb-flags-cache'
 import {
   bindDebugSignal,
   configurationDebugFields,
@@ -50,7 +51,7 @@ import {
   validateAndBuildFlaggingConfiguration,
 } from '../domain/configuration'
 import { createRequestDiagnostics, type FetchTrigger } from '../transport/requestDiagnostics'
-import { cloneSigningContext } from '../transport/responseSigning/context'
+import { cloneSigningContext, signingContextKey } from '../transport/responseSigning/context'
 import { ResponseVerificationError } from '../transport/responseSigning/controller'
 import { toProviderErrorEvent } from './error-event'
 import {
@@ -66,6 +67,7 @@ import { createLifecycleTelemetry } from './lifecycleTelemetry'
 import { DatadogProviderBase } from './provider-base'
 import { createProviderTracking, type ProviderTracking } from './provider-tracking'
 import { enrichEvaluationContextWithRumUser } from './rumIntegration'
+import { omitEvaluationTimestamp } from './stable-flag-metadata'
 import { runTrackingLifecycleOperation } from './tracking'
 
 /**
@@ -90,6 +92,16 @@ function waitWithAbort<T>(signal: AbortSignal, promise: PromiseLike<T> | T): Pro
   })
 }
 
+/** How long the `refetchAfter` check waits for the persisted cache before it sends the request. */
+const FRESH_CACHE_READ_BUDGET_MS = 100
+const FRESH_CACHE_READ_TIMEOUT = Symbol('fresh cache read timeout')
+
+/**
+ * Stored flags, marked with whether they were downloaded with an assignment token. `refetchAfter` does not reuse flags
+ * downloaded with a token for a request without one: that request goes to the server.
+ */
+type StoredFlagsConfiguration = FlagsConfiguration & { assignmentAuthorized?: boolean }
+
 const EXPIRED_MESSAGE = 'The flags are older than expireAfter'
 const STALE_AFTER_MESSAGE =
   'Flags reached `staleAfter`. The client serves them with reason STALE until a new response arrives.'
@@ -105,6 +117,8 @@ export class DatadogProvider extends DatadogProviderBase {
 
   /** Provider-level configuration */
   private readonly configuration?: FlaggingConfiguration
+  /** Selects the stored configurations that `clearCachedData` deletes. */
+  private readonly clientToken: string
 
   /** Controls both directions of the provider's RUM integration. */
   private readonly isRumIntegrationEnabled: boolean
@@ -123,6 +137,13 @@ export class DatadogProvider extends DatadogProviderBase {
   private expireDeadline = Number.POSITIVE_INFINITY
   /** The time each configuration counts its age from: its stored fetch time, or its first use without one. */
   private readonly receivedAt = new WeakMap<FlagsConfiguration, number>()
+  /** Monotonic time at which the request for each downloaded configuration was sent. */
+  private readonly requestedAt = new WeakMap<FlagsConfiguration, number>()
+  /**
+   * Flags downloaded with an assignment token, or kept after an authorization rejection. `refetchAfter` does not
+   * reuse them: the next request without a token goes to the server.
+   */
+  private readonly authorizedFlags = new WeakSet<FlagsConfiguration>()
 
   // TODO: Migrate this manual context plumbing to a provider `before` hook once
   // @openfeature/web-sdk supports returned EvaluationContext values for web hooks.
@@ -154,21 +175,17 @@ export class DatadogProvider extends DatadogProviderBase {
   private readonly tracking: ProviderTracking
 
   /**
-   * Concurrency control for initialize/onContextChange:
+   * OpenFeature derives provider status from the last context change to settle.
+   * Superseded operations follow `latestContextUpdate` so overlapping calls settle
+   * with the latest result. On close, a settled promise lets aborted calls finish.
    *
-   * Per OpenFeature spec, the SDK determines provider status from the
-   * last onContextChange to TERMINATE (resolve/reject), not the last
-   * to be CALLED. This creates a race condition when multiple calls
-   * overlap.
-   *
-   * Solution:
-   * 1. `contextUpdateAbortController`: allows aborting previous operation.
-   * 2. `latestContextUpdate`: the last-called context update
-   *    operation. Aborted updates delegate to it so all concurrent
-   *    updates resolve to the same result. On close, it is replaced
-   *    with a settled promise so aborted updates can finish.
+   * `#pendingContext` stores the effective context key and normalized assignment
+   * token so equivalent updates can join a pending download.
+   * Publish the new operation before emitting Reconciling, aborting the previous
+   * operation, or calling fetch, since those callbacks can start another update.
    */
   private latestContextUpdate: Promise<void> = Promise.resolve()
+  #pendingContext: { key: string; assignmentToken: string | undefined } | undefined
   private contextUpdateAbortController: AbortController = new AbortController()
 
   constructor(options: FlaggingInitConfiguration) {
@@ -177,6 +194,7 @@ export class DatadogProvider extends DatadogProviderBase {
     this.experimentationOptOutMode = getExperimentationOptOutMode(options, this.debug)
     this.requestDiagnostics = createRequestDiagnostics()
     this.configuration = validateAndBuildFlaggingConfiguration(options, this.debug)
+    this.clientToken = options.clientToken
     const getTrackingContext = () => this.effectiveTrackingContext()
     this.telemetryPolicy = createEvaluationTelemetryPolicy(this.metadata, options, getTrackingContext)
     registerDatadogProvider(this.metadata, options.recordExposures !== false)
@@ -194,11 +212,13 @@ export class DatadogProvider extends DatadogProviderBase {
     this.hooks = this.tracking.hooks
     this.exposureCache = this.tracking.exposureCache
 
-    if (hasIndexedDB() && this.configuration?.responseSigning?.mode !== 'required') {
+    const signing = this.configuration?.responseSigning
+    if (hasIndexedDB() && signing?.mode !== 'required') {
       this.flagsCache = new IndexedDBFlagsCache(
         options.clientToken,
         canonicalizeFlagSelection(options.flagSelection).selection,
-        this.configuration?.responseSigning?.cacheNamespace,
+        // Bound: the cache calls it without the controller as `this`.
+        signing && (() => signing.cacheNamespace()),
         this.debug
       )
     }
@@ -236,6 +256,7 @@ export class DatadogProvider extends DatadogProviderBase {
             : 'no_sdk_ttl',
       staleAfterMs: this.configuration?.staleAfter,
       expireAfterMs: this.configuration?.expireAfter,
+      refetchAfterMs: this.configuration?.refetchAfter,
       signingMode: this.configuration?.responseSigning?.mode ?? 'off',
       contextRevision: this.contextRevision,
       configurationRevision: this.configurationRevision,
@@ -287,6 +308,7 @@ export class DatadogProvider extends DatadogProviderBase {
       // Diagnostic shutdown must not interrupt application shutdown.
     }
     // Aborted updates must not delegate to their own pending promise during shutdown.
+    this.#pendingContext = undefined
     this.latestContextUpdate = Promise.resolve()
     this.contextUpdateAbortController.abort()
     try {
@@ -307,6 +329,74 @@ export class DatadogProvider extends DatadogProviderBase {
     }))
   }
 
+  /**
+   * Deletes the flag data that this provider stores in the browser: the stored flags for every evaluation context
+   * of this client token, and the exposure deduplication cache. Use it when a user logs out or deletes the account.
+   *
+   * The call also removes the flags from memory and stops a context update in progress, because its response can
+   * belong to the previous user. Until the next context update completes, evaluations return the default value with
+   * error code `PROVIDER_NOT_READY`. OpenFeature has no event that sets a provider back to `NOT_READY`, so the
+   * OpenFeature client status does not go back to `NOT_READY`. The call does not close the provider.
+   *
+   * The promise does not reject. If IndexedDB is not available or fails, the in-memory data is still removed.
+   */
+  async clearCachedData(): Promise<void> {
+    this.debug.event('cache.clear_started', () => ({ state: this.status, contextRevision: this.contextRevision }))
+    // Aborted updates must not delegate to their own pending promise, and must not persist their response.
+    this.latestContextUpdate = Promise.resolve()
+    this.contextUpdateAbortController.abort(new DOMException('Cached flag data was cleared', 'AbortError'))
+    this.contextUpdateAbortController = new AbortController()
+    clearTimeout(this.ageTimer)
+    this.ageTimer = undefined
+    this.expired = false
+    this.staleReached = false
+    this.proofExpirySignaled = false
+    this.verificationError = undefined
+    this.flagsConfiguration = undefined
+    this.verifiedConfiguration = undefined
+    // No old assignments remain, so there is no previous subject to isolate.
+    this.assignmentSubjectIsolationRequired = false
+    this.evaluationContext = undefined
+    this.requestedEvaluationContext = {}
+    this.configurationSource = 'none'
+    this.configurationRevision++
+    const previousState = this.status
+    this.status = ProviderStatus.NOT_READY
+    this.debug.event('provider.state_changed', () => ({ previousState, state: this.status, reason: 'cache_cleared' }))
+    // Components that show flag values evaluate again and get the defaults.
+    this.events.emit(ProviderEvents.ConfigurationChanged)
+    const clear = async (cache: string, operation: () => Promise<void> | void) => {
+      try {
+        await operation()
+        this.debug.event('cache.clear_completed', () => ({ cache, persistent: hasIndexedDB() }))
+      } catch (error) {
+        // Storage failures must not reach the application. The in-memory data is already removed.
+        this.debug.event('cache.clear_failed', () => ({ cache, error, action: 'memory_cleared' }))
+      }
+    }
+    await Promise.all([
+      clear('exposures', () => this.exposureCache?.clear()),
+      clear('assignments', async () => {
+        const signingNamespace = await this.configuration?.responseSigning?.cacheNamespace()
+        await clearStoredEntries(flagsCacheKeyMatcher(this.clientToken, signingNamespace))
+      }),
+    ])
+  }
+
+  /**
+   * Deletes all flag data that Datadog providers store in this browser origin, for all client tokens and users. It
+   * does not need a provider instance, so it can run before initialization, for example when a user deletes the
+   * account. It does not remove the flags that providers in use keep in memory: call `clearCachedData` on them to
+   * remove these flags. The promise does not reject.
+   */
+  static async clearAllCachedData(): Promise<void> {
+    try {
+      await clearStoredEntries(() => true)
+    } catch {
+      // Storage failures must not reach the application.
+    }
+  }
+
   public onContextChange(_oldContext: EvaluationContext, context: EvaluationContext): Promise<void> {
     return this.setContext(context)
   }
@@ -321,9 +411,16 @@ export class DatadogProvider extends DatadogProviderBase {
       : targetingContext
     // RUM user attributes must never supply or restore an assignment credential.
     const { context: sanitizedContext } = extractAssignmentToken(effectiveContext)
-    const evaluationContext: EvaluationContext = this.configuration?.responseSigning
-      ? cloneSigningContext(sanitizedContext)
-      : sanitizedContext
+    let evaluationContext = sanitizedContext
+    let key: string | undefined
+    try {
+      const snapshot = cloneSigningContext(sanitizedContext, true)
+      key = signingContextKey(snapshot)
+      evaluationContext = snapshot
+    } catch {
+      // Skip coalescing and keep the normal request context for each transport.
+      if (this.configuration?.responseSigning) evaluationContext = cloneSigningContext(sanitizedContext)
+    }
     debug.event('context.accepted', () => ({
       rawContext: targetingContext,
       effectiveContext,
@@ -335,27 +432,24 @@ export class DatadogProvider extends DatadogProviderBase {
     }))
     // Apply telemetry admission before the ordinary assignment refresh completes.
     this.telemetryPolicy.setContext(evaluationContext)
+    const pending = this.#pendingContext
+    if (!this.closed && pending && pending.key === key && pending.assignmentToken === assignmentToken) {
+      const existingUpdate = this.latestContextUpdate
+      debug.event('context.coalesced')
+      return existingUpdate
+    }
+
     this.requestedEvaluationContext = evaluationContext
     this.verificationError = undefined
     // Missing/unusable tokens preserve ordinary no-token behavior, but must not
     // remove a boundary already established by a request or server rejection.
     this.assignmentSubjectIsolationRequired ||= assignmentToken !== undefined
 
-    if (this.status === ProviderStatus.NOT_READY) {
-      // we're initializing, no status changes necessary
-    } else {
-      debug.event('provider.state_changed', () => ({ previousState: this.status, state: ProviderStatus.RECONCILING }))
-      this.status = ProviderStatus.RECONCILING
-      this.events.emit(ProviderEvents.Reconciling)
-    }
-
-    // abort any previous setContext operation
-    this.contextUpdateAbortController.abort(
-      new DOMException('Flag configuration fetch superseded by a newer context update', 'AbortError')
-    )
+    const previousController = this.contextUpdateAbortController
     this.contextUpdateAbortController = new AbortController()
 
     const signal = this.contextUpdateAbortController.signal
+    this.#pendingContext = key === undefined ? undefined : { key, assignmentToken }
     this.requestDiagnostics.accept(signal, trigger)
     bindDebugSignal(signal, debug)
     if (debug.enabled)
@@ -373,7 +467,17 @@ export class DatadogProvider extends DatadogProviderBase {
     // Important: OF SDK awaits for all onContextChange calls to exit
     // before marking the provider as ready. Make sure to respect
     // `signal`, so we don't block OF SDK unnecessarily.
-    this.latestContextUpdate = this.retrieveFlagsConfiguration(evaluationContext, { signal, assignmentToken })
+    // Publish the operation before synchronous event handlers or the custom fetch can reenter.
+    let startFetch!: () => void
+    const result = new Promise<Awaited<ReturnType<DatadogProvider['retrieveFlagsConfiguration']>>>(
+      (resolve, reject) => {
+        startFetch = () => {
+          if (signal.aborted) reject(signal.reason)
+          else resolve(this.retrieveFlagsConfiguration(evaluationContext, { signal, assignmentToken }))
+        }
+      }
+    )
+    const operation = result
       .then((result) =>
         // Preserve the existing timestamp-based reset for experiment reporting.
         // createdAt is a configuration timestamp, not an experiment revision.
@@ -401,6 +505,7 @@ export class DatadogProvider extends DatadogProviderBase {
           // call. We should update our state atomically here in a
           // single microtask (i.e., without any await/promise
           // scheduling).
+          this.#pendingContext = undefined
 
           if (
             this.configuration?.responseSigning?.mode === 'required' &&
@@ -510,6 +615,7 @@ export class DatadogProvider extends DatadogProviderBase {
             return this.latestContextUpdate
           } else {
             // Otherwise, this is a legitimate error
+            this.#pendingContext = undefined
             this.verificationError = error instanceof ResponseVerificationError ? error : undefined
             this.assignmentSubjectIsolationRequired ||=
               error instanceof GeneralError && error.message === ASSIGNMENT_AUTHORIZATION_FAILED
@@ -530,7 +636,20 @@ export class DatadogProvider extends DatadogProviderBase {
         }
       )
 
-    return this.latestContextUpdate
+    this.latestContextUpdate = operation
+    if (this.status === ProviderStatus.NOT_READY) {
+      // we're initializing, no status changes necessary
+    } else {
+      debug.event('provider.state_changed', () => ({ previousState: this.status, state: ProviderStatus.RECONCILING }))
+      this.status = ProviderStatus.RECONCILING
+      this.events.emit(ProviderEvents.Reconciling)
+    }
+
+    previousController.abort(
+      new DOMException('Flag configuration fetch superseded by a newer context update', 'AbortError')
+    )
+    startFetch()
+    return operation
   }
 
   /**
@@ -573,8 +692,71 @@ export class DatadogProvider extends DatadogProviderBase {
       optedOut,
       signingMode: signing?.mode ?? 'off',
     }))
+    const sourceOf = (config: FlagsConfiguration) =>
+      config === this.verifiedConfiguration ? 'verified_memory' : config === retainedConfig ? memorySource : 'indexeddb'
+
+    // Eligible stored flags younger than refetchAfter replace the request. A request with an assignment
+    // token, or one that needs same-subject isolation, always goes to the server.
+    const refetchAfter = this.configuration.refetchAfter ?? 0
+    if (refetchAfter > 0 && !allowSameSubject) {
+      // A slow persisted cache must not hold back the request.
+      let budget: ReturnType<typeof setTimeout> | undefined
+      const read = await waitWithAbort(
+        signal,
+        Promise.race([
+          cachedConfigPromise,
+          new Promise<typeof FRESH_CACHE_READ_TIMEOUT>((resolve) => {
+            budget = setTimeout(() => resolve(FRESH_CACHE_READ_TIMEOUT), FRESH_CACHE_READ_BUDGET_MS)
+          }),
+        ])
+      ).finally(() => clearTimeout(budget))
+      const config = read === FRESH_CACHE_READ_TIMEOUT ? undefined : read
+      const freshMiss = () => {
+        if (read === FRESH_CACHE_READ_TIMEOUT) return 'cache_read_timeout'
+        if (!config || !canUse(config)) return 'no_eligible_configuration'
+        const authorized = (config as StoredFlagsConfiguration).assignmentAuthorized
+        // Persisted entries from earlier versions have no marker and may hold flags downloaded with a token.
+        if (
+          this.authorizedFlags.has(config) ||
+          authorized === true ||
+          (authorized === undefined && sourceOf(config) === 'indexeddb')
+        )
+          return 'assignment_token'
+        const age = this.cacheAge(config)
+        if (age === undefined) return 'no_fetch_time'
+        if (!(age < refetchAfter)) return 'too_old'
+        // The flags in use keep the limits their timer reached: setting the clock back does not make them usable again.
+        if (
+          config === this.flagsConfiguration &&
+          !(performance.now() < Math.min(this.staleDeadline, this.expireDeadline))
+        )
+          return 'age_limit'
+        return this.staleLeft(config) > 0 && this.expireLeft(config) > 0 ? undefined : 'age_limit'
+      }
+      let miss = freshMiss()
+      if (!miss) {
+        // Installation waits for the exposure cache; check the limits again after it so the flags are still usable.
+        await waitWithAbort(signal, this.exposureCacheReady)
+        miss = freshMiss()
+      }
+      const age = this.cacheAge(config)
+      if (config && !miss) {
+        debug.event('cache.fresh_hit', () => ({
+          ...configurationDebugFields(config),
+          source: sourceOf(config),
+          ageMs: age,
+          refetchAfterMs: refetchAfter,
+          action: 'skip_request',
+        }))
+        // The app chose this age as fresh: report a usable configuration, not a fetch failure.
+        this.lifecycleTelemetry?.configurationReceived()
+        return { config, fromCache: false, source: sourceOf(config) }
+      }
+      debug.event('cache.fresh_miss', () => ({ reason: miss, ageMs: age, refetchAfterMs: refetchAfter }))
+    }
 
     try {
+      const requestedAt = performance.now()
       const config = await this.configuration.fetchFlagsConfiguration(context, { signal, assignmentToken })
       signal.throwIfAborted()
       if (signing?.mode === 'required' && !signing.isVerified(config, context))
@@ -584,9 +766,12 @@ export class DatadogProvider extends DatadogProviderBase {
       } else if (config.precomputedError) {
         this.lifecycleTelemetry?.providerError()
       }
+      this.requestedAt.set(config, requestedAt)
+      if (assignmentToken !== undefined) this.authorizedFlags.add(config)
+      const stored: StoredFlagsConfiguration = { ...config, assignmentAuthorized: assignmentToken !== undefined }
       // A response already past expireAfter is not installed, so do not persist it.
       if (this.expireLeft(config) > 0)
-        this.flagsCache?.set(config, context, optedOut, signal, ...(debug.enabled ? ([debug] as const) : ([] as const)))
+        this.flagsCache?.set(stored, context, optedOut, signal, ...(debug.enabled ? ([debug] as const) : ([] as const)))
       return { config, fromCache: false, source: 'network' }
     } catch (err) {
       const rejected = err instanceof GeneralError && err.message === ASSIGNMENT_AUTHORIZATION_FAILED
@@ -610,26 +795,22 @@ export class DatadogProvider extends DatadogProviderBase {
               : cachedConfigPromise
         const config = await waitWithAbort(signal, fallback)
         if (config && canUse(config)) {
+          // Unmarked persisted flags may come from a token download by an earlier version: keep them out of reuse.
+          if (
+            rejected ||
+            (sourceOf(config) === 'indexeddb' && (config as StoredFlagsConfiguration).assignmentAuthorized !== false)
+          )
+            this.authorizedFlags.add(config)
           debug.event('cache.fallback', () => ({
             error: err,
             requestedContext: context,
             ...configurationDebugFields(config),
-            source:
-              config === this.verifiedConfiguration
-                ? 'verified_memory'
-                : config === retainedConfig
-                  ? memorySource
-                  : 'indexeddb',
+            source: sourceOf(config),
           }))
           return {
             config,
             fromCache: true,
-            source:
-              config === this.verifiedConfiguration
-                ? 'verified_memory'
-                : config === retainedConfig
-                  ? memorySource
-                  : 'indexeddb',
+            source: sourceOf(config),
             ...(rejected && { rejection: err }),
           }
         }
@@ -701,6 +882,18 @@ export class DatadogProvider extends DatadogProviderBase {
       }))
       await waitWithAbort(signal, this.exposureCache?.clear())
     }
+  }
+
+  /** Milliseconds since the request for `config` was sent, or undefined without a usable fetch time. */
+  private cacheAge(config: FlagsConfiguration | undefined): number | undefined {
+    const fetchedAt = config?.precomputed?.fetchedAt
+    if (!config || typeof fetchedAt !== 'number' || !Number.isFinite(fetchedAt)) return undefined
+    const age = Date.now() - fetchedAt
+    // A fetch time in the future (a clock step) does not prove the flags are young.
+    if (!(age >= 0)) return undefined
+    // For flags downloaded in this session, setting the clock back does not make them younger.
+    const requestedAt = this.requestedAt.get(config)
+    return requestedAt === undefined ? age : Math.max(age, performance.now() - requestedAt)
   }
 
   /** Milliseconds until a configuration is older than `limit`. Infinity when there is no limit. */
@@ -887,15 +1080,17 @@ export class DatadogProvider extends DatadogProviderBase {
           // A never-verified response does not name the environment; an expired proof's flags were verified.
           expired ? this.retiredEnvironment() : undefined
         )
-      : evaluatePrecomputedConfiguration(
-          unverified ? undefined : this.flagsConfiguration,
-          type,
-          flagKey,
-          defaultValue,
-          context,
-          this.experimentationOptOutMode,
-          _logger,
-          diagnostics
+      : omitEvaluationTimestamp(
+          evaluatePrecomputedConfiguration(
+            unverified ? undefined : this.flagsConfiguration,
+            type,
+            flagKey,
+            defaultValue,
+            context,
+            this.experimentationOptOutMode,
+            _logger,
+            diagnostics
+          )
         )
     // A well-formed context is waiting for usable assignments, not invalid.
     const awaitingAssignments =
