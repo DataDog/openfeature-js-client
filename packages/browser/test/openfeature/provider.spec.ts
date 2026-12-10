@@ -284,7 +284,7 @@ describe('DatadogProvider', () => {
       expect(fetchMock).toHaveBeenCalled()
       const [url, requestOptions] = fetchMock.mock.calls[0]
       expect(url.toString()).toBe(
-        `https://preview.ff-cdn.datad0g.com/precompute-assignments?dd_env=test&cap_dependent-flags-variant-key=v1`
+        `https://compute.ff-cdn.datad0g.com/precompute-assignments?dd_env=test&cap_dependent-flags-variant-key=v1`
       )
       expect(requestOptions.method).toBe('POST')
 
@@ -935,7 +935,7 @@ describe('DatadogProvider', () => {
 
       expect(globalFetch).not.toHaveBeenCalled()
       expect(customFetch).toHaveBeenCalledWith(
-        'https://preview.ff-cdn.datad0g.com/precompute-assignments?dd_env=test&cap_dependent-flags-variant-key=v1',
+        'https://compute.ff-cdn.datad0g.com/precompute-assignments?dd_env=test&cap_dependent-flags-variant-key=v1',
         expect.objectContaining({
           method: 'POST',
           headers: {

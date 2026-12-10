@@ -756,13 +756,21 @@ describe('endpoint table', () => {
   )
   test('each signing endpoint has the one root and its own host; no other endpoint has trust', () => {
     for (const [origin, host] of [
+      ['https://compute.ff-cdn.datad0g.com', 'ff-cdn.datad0g.com'],
       ['https://preview.ff-cdn.datad0g.com', 'ff-cdn.datad0g.com'],
+      ['https://compute.ff-cdn.ap1.datadoghq.com', 'ff-cdn.ap1.datadoghq.com'],
       ['https://preview.ff-cdn.ap1.datadoghq.com', 'ff-cdn.ap1.datadoghq.com'],
+      ['https://compute.ff-cdn.datadoghq.com', 'ff-cdn.datadoghq.com'],
       ['https://preview.ff-cdn.datadoghq.com', 'ff-cdn.datadoghq.com'],
+      ['https://compute.ff-cdn.us3.datadoghq.com', 'ff-cdn.us3.datadoghq.com'],
       ['https://preview.ff-cdn.us3.datadoghq.com', 'ff-cdn.us3.datadoghq.com'],
+      ['https://compute.ff-cdn.us5.datadoghq.com', 'ff-cdn.us5.datadoghq.com'],
       ['https://preview.ff-cdn.us5.datadoghq.com', 'ff-cdn.us5.datadoghq.com'],
+      ['https://compute.ff-cdn.datadoghq.eu', 'ff-cdn.datadoghq.eu'],
       ['https://preview.ff-cdn.datadoghq.eu', 'ff-cdn.datadoghq.eu'],
+      ['https://compute.ff-cdn.uk1.datadoghq.com', 'ff-cdn.uk1.datadoghq.com'],
       ['https://preview.ff-cdn.uk1.datadoghq.com', 'ff-cdn.uk1.datadoghq.com'],
+      ['https://compute.ff-cdn.ap2.datadoghq.com', 'ff-cdn.ap2.datadoghq.com'],
       ['https://preview.ff-cdn.ap2.datadoghq.com', 'ff-cdn.ap2.datadoghq.com'],
     ])
       expect(chainTrustForEndpoint(new URL(`${origin}/precompute-assignments`))).toEqual({

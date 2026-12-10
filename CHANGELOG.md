@@ -6,6 +6,12 @@
 
 ---
 
+## Unreleased
+
+**Usage Notes:**
+
+- `DatadogProvider` and `DatadogCoreProvider` now fetch precomputed assignments from `compute.ff-cdn.<site>` instead of `preview.ff-cdn.<site>`. If your Content Security Policy `connect-src` directive or your network allowlist names `preview.ff-cdn.<site>`, add `compute.ff-cdn.<site>` before you upgrade. A `flaggingProxy` endpoint does not change. `experimentalResponseSigning` trusts both hosts ([#517](https://github.com/DataDog/openfeature-js-client/pull/517)) [BROWSER]
+
 ## @datadog/openfeature-browser@2.5.1
 
 **Bug Fixes:**
