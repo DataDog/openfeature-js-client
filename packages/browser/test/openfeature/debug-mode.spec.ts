@@ -480,6 +480,38 @@ describe('browser debug-mode scenarios', () => {
     expect(value.resolveStringEvaluation('string-flag', 'default', context, logger).value).toBe('red')
   })
 
+  it('records equal updates that join a pending request', async () => {
+    const value = provider()
+    await Promise.all([value.initialize(context), value.onContextChange(context, { ...context })])
+    await value.onContextChange(context, { ...context })
+
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(events('context.coalesced').map((record) => record.contextRevision)).toEqual([2])
+  })
+
+  it('keeps the selected update when a coalescing log synchronously starts another update', async () => {
+    const value = provider()
+    await value.initialize(context)
+    const download = deferred<Response>()
+    fetch.mockReturnValueOnce(download.promise)
+    let newerUpdate: Promise<void> | undefined
+    log.mockImplementation((line) => {
+      if (String(line).includes('"event":"context.coalesced"')) {
+        newerUpdate = value.onContextChange(context, { ...context, plan: 'enterprise' })
+      }
+    })
+
+    const originalUpdate = value.onContextChange(context, { ...context })
+    const equivalentUpdate = value.onContextChange(context, { ...context })
+    download.resolve(response())
+    await Promise.all([equivalentUpdate, newerUpdate])
+
+    expect(newerUpdate).toBeDefined()
+    expect(equivalentUpdate).toBe(originalUpdate)
+    expect(equivalentUpdate).not.toBe(newerUpdate)
+    expect(fetch).toHaveBeenCalledTimes(3)
+  })
+
   it('reports rejected numeric sources and excludes them from the accepted count', async () => {
     const partial = JSON.parse(JSON.stringify(precomputed))
     partial.data.attributes.flags['numeric-flag'].variationValue = '__NUMBER__'

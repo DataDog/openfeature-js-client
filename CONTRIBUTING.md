@@ -179,6 +179,8 @@ git checkout -b release/browser-2.4.0-core-3.6.0 origin/main
 
 2. Edit the `version` field in the `package.json` of each package that you release. Use semver: patch for fixes, minor for backward-compatible features, major for breaking changes.
 
+   **Update the response-signing build floor** (browser releases): set `BUILD_FLOOR` in `packages/browser/src/transport/responseSigning/protocol.ts` to the release date, or a date shortly before it, in Unix seconds. Never set it later than the release build time. Use the same value as the iOS and Android SDKs.
+
 3. Pin the internal dependencies to the new versions:
 
    ```bash

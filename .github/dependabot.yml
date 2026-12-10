@@ -7,6 +7,3 @@ updates:
     ignore:
       # Pinned to DataDog/ffe-system-test-data#95 until it merges. Remove after the pin moves to its merge commit.
       - dependency-name: 'packages/browser/test/ffe-response-signing-v1-data'
-      # verification.spec.ts and provider.spec.ts read the response-signing/v1 layout that #95 rewrites. The browser
-      # response signing wiring PR removes this ignore when it moves this pin.
-      - dependency-name: 'packages/browser/test/ffe-response-signing-data'
