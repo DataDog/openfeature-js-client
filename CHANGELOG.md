@@ -12,6 +12,11 @@
 
 - Add `clearCachedData()` to `DatadogProvider`. It deletes the flags that the provider stores in IndexedDB for every evaluation context of its client token, and its exposure deduplication cache. It also removes the flags from memory, and evaluations return defaults with `PROVIDER_NOT_READY` until the next context update. Add the static `DatadogProvider.clearAllCachedData()`, which deletes the stored data of all client tokens without a provider instance. Use them on logout or account deletion ([#525](https://github.com/DataDog/openfeature-js-client/pull/525)) [BROWSER]
 
+**Performance:**
+
+- Make `DatadogNodeServerProvider` cheaper to construct and initialize. The provider no longer allocates dependency telemetry maps until a flag dependency is evaluated, and it skips the diagnostics bookkeeping when `onDiagnostic` is not set ([#531](https://github.com/DataDog/openfeature-js-client/pull/531)) [NODE-SERVER]
+- Prepare received configurations without collecting every flag descriptor first ([#531](https://github.com/DataDog/openfeature-js-client/pull/531)) [CORE]
+
 ## @datadog/openfeature-browser@2.5.1
 
 **Bug Fixes:**
