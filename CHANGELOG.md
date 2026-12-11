@@ -14,7 +14,7 @@
 
 **Performance:**
 
-- Make `DatadogNodeServerProvider` cheaper to construct and initialize. The provider no longer allocates dependency telemetry maps until a flag dependency is evaluated, and it skips the diagnostics bookkeeping when `onDiagnostic` is not set ([#531](https://github.com/DataDog/openfeature-js-client/pull/531)) [NODE-SERVER]
+- Make `DatadogNodeServerProvider` cheaper to construct and initialize. Dependency telemetry sidecars, including the default ones in `DatadogNodeServerProvider` and `DatadogCoreProvider`, no longer allocate their maps until an evaluation produces dependency telemetry. `initialize()` skips the diagnostics bookkeeping when `onDiagnostic` is not set ([#531](https://github.com/DataDog/openfeature-js-client/pull/531)) [NODE-SERVER]
 - Prepare received configurations without collecting every flag descriptor first ([#531](https://github.com/DataDog/openfeature-js-client/pull/531)) [CORE]
 
 ## @datadog/openfeature-browser@2.5.1

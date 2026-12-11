@@ -40,7 +40,7 @@ export function prepareUniversalFlagConfiguration(
   const flagsDescriptor = Object.getOwnPropertyDescriptor(configuration, 'flags')
   const flags = flagsDescriptor && 'value' in flagsDescriptor ? flagsDescriptor.value : undefined
   if (!flags || typeof flags !== 'object') return configuration
-  // Read one descriptor per key: collecting them all first allocates two extra objects per call.
+  // Read one descriptor per key instead of first building a descriptor map for every flag.
   for (const key of Object.keys(flags)) {
     const descriptor = Object.getOwnPropertyDescriptor(flags, key)
     if (!descriptor || !('value' in descriptor)) continue
