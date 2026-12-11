@@ -1,0 +1,11 @@
+{
+  "site": "datad0g.com",
+  "service": "ffe-perf-bench-smoke",
+  "flaggingProxy": {
+    "precompute": "http://127.0.0.1:8787/precompute-assignments",
+    "rules": "http://127.0.0.1:8787/rules"
+  },
+  "profiles": {
+    "smoke": { "env": "smoke", "clientTokenEnv": "FFE_BENCH_SMOKE_TOKEN" }
+  }
+}

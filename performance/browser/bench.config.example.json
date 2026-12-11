@@ -1,0 +1,8 @@
+{
+  "site": "datad0g.com",
+  "service": "ffe-perf-bench",
+  "profiles": {
+    "small": { "env": "bench-small", "clientTokenEnv": "FFE_BENCH_CLIENT_TOKEN_SMALL" },
+    "large": { "env": "bench-large", "clientTokenEnv": "FFE_BENCH_CLIENT_TOKEN_LARGE" }
+  }
+}

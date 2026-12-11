@@ -1,0 +1,11 @@
+workflows:
+  - id: boolean_rule
+    flag_key: boolean-false-assignment
+    value_type: BOOLEAN
+    context: { targeting_key: alice, attributes: { should_disable_feature: true } }
+    expected: { value: false }
+  - id: deliberate_mismatch
+    flag_key: boolean-false-assignment
+    value_type: BOOLEAN
+    context: { targeting_key: bob, attributes: { should_disable_feature: false } }
+    expected: { value: false }

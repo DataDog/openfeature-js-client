@@ -1,0 +1,11 @@
+workflows:
+  - id: string_lookup
+    flag_key: string-flag
+    value_type: STRING
+    context: { targeting_key: test_subject }
+    expected: { variant: variation-123, value: red }
+  - id: boolean_lookup
+    flag_key: boolean-flag
+    value_type: BOOLEAN
+    context: { targeting_key: test_subject }
+    expected: { variant: variation-124, value: true }
