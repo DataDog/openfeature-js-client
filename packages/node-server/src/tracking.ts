@@ -34,23 +34,28 @@ type StagedDependencyTelemetry = PreparedDependencyTelemetry & {
  * @internal
  */
 export class DependencyTelemetrySidecar {
-  private readonly batchesByMetadata = new WeakMap<object, StagedDependencyTelemetry>()
-  private readonly batchesByContext = new WeakMap<object, StagedDependencyTelemetry>()
-  private readonly evaluationAliases = new WeakMap<object, StagedDependencyTelemetry>()
+  // Every provider owns a sidecar, but only configurations with flag dependencies stage batches.
+  // The maps are created on the first staged batch so that constructing a provider stays cheap.
+  private batchesByMetadata?: WeakMap<object, StagedDependencyTelemetry>
+  private batchesByContext?: WeakMap<object, StagedDependencyTelemetry>
+  private evaluationAliases?: WeakMap<object, StagedDependencyTelemetry>
 
   constructor(readonly collectDependencyEvaluations = true) {}
 
   stage(rootMetadata: object, rootContext: object, telemetry: PreparedDependencyTelemetry): void {
     if (telemetry.dependencyEvaluations.length > 0 || telemetry.dependencyExposures.length > 0) {
       const batch = { ...telemetry, rootMetadata, rootContext }
+      this.batchesByMetadata ??= new WeakMap()
+      this.batchesByContext ??= new WeakMap()
       this.batchesByMetadata.set(rootMetadata, batch)
       this.batchesByContext.set(rootContext, batch)
     }
   }
 
   associateDependencyEvaluations(alias: object, metadata: object | undefined): void {
-    const batch = metadata === undefined ? undefined : this.batchesByMetadata.get(metadata)
+    const batch = metadata === undefined ? undefined : this.batchesByMetadata?.get(metadata)
     if (batch !== undefined && batch.dependencyEvaluations.length > 0) {
+      this.evaluationAliases ??= new WeakMap()
       this.evaluationAliases.set(alias, batch)
     }
   }
@@ -61,13 +66,13 @@ export class DependencyTelemetrySidecar {
     context?: object
   ): readonly DependencyEvaluation[] {
     const batch =
-      (metadata === undefined ? undefined : this.batchesByMetadata.get(metadata)) ??
-      (alias === undefined ? undefined : this.evaluationAliases.get(alias)) ??
-      (context === undefined ? undefined : this.batchesByContext.get(context))
+      (metadata === undefined ? undefined : this.batchesByMetadata?.get(metadata)) ??
+      (alias === undefined ? undefined : this.evaluationAliases?.get(alias)) ??
+      (context === undefined ? undefined : this.batchesByContext?.get(context))
     if (batch === undefined) {
       return []
     }
-    if (alias !== undefined) this.evaluationAliases.delete(alias)
+    if (alias !== undefined) this.evaluationAliases?.delete(alias)
     const evaluations = batch.dependencyEvaluations
     batch.dependencyEvaluations = []
     if (batch.dependencyExposures.length === 0) {
@@ -80,7 +85,7 @@ export class DependencyTelemetrySidecar {
     if (metadata === undefined) {
       return []
     }
-    const batch = this.batchesByMetadata.get(metadata)
+    const batch = this.batchesByMetadata?.get(metadata)
     if (batch === undefined) return []
     const exposures = batch.dependencyExposures
     batch.dependencyExposures = []
@@ -92,7 +97,7 @@ export class DependencyTelemetrySidecar {
     if (metadata === undefined) {
       return
     }
-    const batch = this.batchesByMetadata.get(metadata)
+    const batch = this.batchesByMetadata?.get(metadata)
     if (batch === undefined) {
       return
     }
@@ -103,8 +108,8 @@ export class DependencyTelemetrySidecar {
   }
 
   private deleteBatch(batch: StagedDependencyTelemetry): void {
-    if (this.batchesByMetadata.get(batch.rootMetadata) === batch) this.batchesByMetadata.delete(batch.rootMetadata)
-    if (this.batchesByContext.get(batch.rootContext) === batch) this.batchesByContext.delete(batch.rootContext)
+    if (this.batchesByMetadata?.get(batch.rootMetadata) === batch) this.batchesByMetadata.delete(batch.rootMetadata)
+    if (this.batchesByContext?.get(batch.rootContext) === batch) this.batchesByContext.delete(batch.rootContext)
   }
 }
 

@@ -171,8 +171,10 @@ export class DatadogNodeServerProvider implements Provider {
       return Promise.resolve()
     }
 
-    const initialization = this.initializeConfiguration()
-    if (this.diagnostics) this.initialization = initialization
+    // Only diagnostics need the outcome and the pending initialization; skip that bookkeeping otherwise.
+    if (!this.diagnostics) return this.initializeConfiguration()
+    const initialization = this.initializeWithDiagnostics(this.diagnostics)
+    this.initialization = initialization
     return initialization
   }
 
@@ -182,15 +184,19 @@ export class DatadogNodeServerProvider implements Provider {
       this.setError(new Error(`Initialization timeout after ${timeoutMs}ms`))
     )
 
+    await this.initController.wait()
+    await this.exposureCache?.init()
+    if (!this.configuration) {
+      throw new Error('Flag configuration is unavailable')
+    }
+  }
+
+  private async initializeWithDiagnostics(diagnostics: SDKDiagnostics): Promise<void> {
     try {
-      await this.initController.wait()
-      await this.exposureCache?.init()
-      if (!this.configuration) {
-        throw new Error('Flag configuration is unavailable')
-      }
-      this.diagnostics?.finish('ready')
+      await this.initializeConfiguration()
+      diagnostics.finish('ready')
     } catch (error) {
-      this.diagnostics?.finish('failed')
+      diagnostics.finish('failed')
       throw error
     } finally {
       this.initialization = undefined
