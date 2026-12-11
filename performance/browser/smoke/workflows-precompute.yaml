@@ -1,11 +1,16 @@
-workflows:
-  - id: string_lookup
-    flag_key: string-flag
+# Smoke workflows for the local mock (packages/browser/test/data/precomputed-v1.json). Same format as workflows.yaml.
+flags:
+  - key: string-flag
     value_type: STRING
-    context: { targeting_key: test_subject }
-    expected: { variant: variation-123, value: red }
-  - id: boolean_lookup
-    flag_key: boolean-flag
+    contexts:
+      matching: {targetingKey: test_subject, attributes: {}}
+      matching_variant: variation-123
+      non_matching: {targetingKey: test_subject, attributes: {}}
+      non_matching_variant: variation-123
+  - key: boolean-flag
     value_type: BOOLEAN
-    context: { targeting_key: test_subject }
-    expected: { variant: variation-124, value: true }
+    contexts:
+      matching: {targetingKey: test_subject, attributes: {}}
+      matching_variant: variation-124
+      non_matching: {targetingKey: test_subject, attributes: {}}
+      non_matching_variant: variation-124

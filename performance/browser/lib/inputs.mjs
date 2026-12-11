@@ -37,26 +37,35 @@ function normalizeValueType(type) {
   return value
 }
 
-/** Returns the workflows for one profile in the shape that the page expects. */
-export function loadWorkflows(path, profile) {
+/**
+ * Returns the workflows in the shape that the page expects. Each workflow has checks for its matching and
+ * non-matching contexts. The evaluation timing uses the matching context.
+ */
+export function loadWorkflows(path) {
   const document = parse(readFileSync(path, 'utf8'))
-  const list = Array.isArray(document) ? document : (pick(document, 'workflows', 'flags') ?? [])
-  return list.map((entry) => {
-    const override = entry.profiles?.[profile] ?? {}
-    const merged = { ...entry, ...override }
-    const expected = pick(merged, 'expected', 'expect') ?? {}
+  return (document.flags ?? []).map((flag) => {
+    const contexts = flag.contexts ?? {}
     return {
-      id: String(pick(merged, 'id', 'name', 'workflow')),
-      flagKey: pick(merged, 'flag_key', 'flagKey', 'flag'),
-      valueType: normalizeValueType(pick(merged, 'value_type', 'valueType', 'variation_type', 'variationType', 'type')),
-      defaultValue: pick(merged, 'default_value', 'defaultValue'),
-      context: toEvaluationContext(pick(merged, 'context', 'evaluation_context', 'subject')),
-      expected: {
-        variant: pick(expected, 'variant', 'variant_key', 'variationKey') ?? pick(merged, 'expected_variant'),
-        value: pick(expected, 'value') ?? pick(merged, 'expected_value'),
-      },
+      id: flag.key,
+      flagKey: flag.key,
+      valueType: normalizeValueType(flag.value_type),
+      context: toEvaluationContext(contexts.matching),
+      expected: { variant: contexts.matching_variant },
+      checks: [
+        { kind: 'matching', context: toEvaluationContext(contexts.matching), expected: { variant: contexts.matching_variant } },
+        {
+          kind: 'non_matching',
+          context: toEvaluationContext(contexts.non_matching),
+          expected: { variant: contexts.non_matching_variant },
+        },
+      ],
     }
   })
+}
+
+/** Reads the first context line of a contexts JSONL file. */
+export function firstContext(path) {
+  return toEvaluationContext(JSON.parse(readFileSync(path, 'utf8').split('\n')[0]))
 }
 
 /** Reads the profile settings. Client tokens come only from environment variables and are never written. */
@@ -73,6 +82,8 @@ export function loadProfile(configPath, profile) {
     flaggingProxy: config.flaggingProxy,
     env: settings.env,
     clientToken,
-    startupContext: toEvaluationContext(settings.startupContext ?? config.startupContext ?? {}),
+    startupContext: settings.startupContextFile
+      ? firstContext(settings.startupContextFile)
+      : toEvaluationContext(settings.startupContext ?? config.startupContext ?? {}),
   }
 }

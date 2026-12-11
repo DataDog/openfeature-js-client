@@ -2,6 +2,7 @@
 import { DatadogProvider } from '@datadog/openfeature-browser'
 import {
   checkFlag,
+  mergeChecks,
   clearMarks,
   collectTimings,
   environment,
@@ -51,8 +52,13 @@ async function setContext(context) {
 async function evaluateWorkflows({ workflows, iterations, batchSize }) {
   const results = []
   for (const workflow of workflows) {
+    const checks = []
+    for (const item of workflow.checks ?? []) {
+      await setContext(item.context)
+      checks.push({ kind: item.kind, ...checkFlag(client, { ...workflow, expected: item.expected }) })
+    }
     const contextChangeMs = await setContext(workflow.context)
-    const check = checkFlag(client, workflow)
+    const check = mergeChecks(checks, checkFlag(client, workflow))
     const timing = check.ok ? timeEvaluations(client, workflow, iterations, batchSize) : null
     results.push({ id: workflow.id, contextChangeMs, check, timing })
   }

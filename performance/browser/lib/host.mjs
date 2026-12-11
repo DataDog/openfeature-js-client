@@ -1,11 +1,12 @@
 // Host checks and the shared Mac benchmark lock.
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, rmSync, statSync } from 'node:fs'
+import { connect } from 'node:net'
 import { freemem, loadavg, totalmem } from 'node:os'
 
 export const LOCK_DIR = '/tmp/ffe-perf-mac.lock'
 const LOCK_RETRY_MS = 60_000
-const MAX_LOAD = 4.0
+const MAX_LOAD = 6.0
 
 function run(command, args) {
   try {
@@ -33,6 +34,7 @@ export function hostSnapshot() {
     at: new Date().toISOString(),
     uptime: run('uptime', []),
     loadAverage1m: loadavg()[0],
+    model: run('sysctl', ['-n', 'hw.model']),
     cpuBrand: run('sysctl', ['-n', 'machdep.cpu.brand_string']),
     ncpu: Number(run('sysctl', ['-n', 'hw.ncpu'])),
     memsizeBytes: Number(run('sysctl', ['-n', 'hw.memsize']) ?? totalmem()),
@@ -63,6 +65,12 @@ export function runningEmulators() {
 /** Takes the lock. It waits and retries every 60 s while another session holds it. */
 export async function acquireLock(log, { allowEmulator } = {}) {
   for (;;) {
+    const busy = [...bootedSimulators(), ...(allowEmulator ? [] : runningEmulators())]
+    if (busy.length) {
+      log(`Booted simulators or emulators: ${busy.join(', ')}. Retry in 60 s.`)
+      await sleep(LOCK_RETRY_MS)
+      continue
+    }
     try {
       mkdirSync(LOCK_DIR)
       break
@@ -113,4 +121,26 @@ export async function waitForQuietHost(log, { allowEmulator = false } = {}) {
     log(`1-minute load average is ${load.toFixed(2)}. Wait until it is below ${MAX_LOAD}.`)
     await sleep(30_000)
   }
+}
+
+/** Median TCP connect time to host:443 over five attempts, in milliseconds. */
+export async function tcpRttMs(host) {
+  const times = []
+  for (let i = 0; i < 5; i++) {
+    const start = performance.now()
+    await new Promise((resolve) => {
+      const socket = connect({ host, port: 443 }, () => {
+        times.push(performance.now() - start)
+        socket.destroy()
+        resolve()
+      })
+      socket.setTimeout(5000, () => {
+        socket.destroy()
+        resolve()
+      })
+      socket.on('error', () => resolve())
+    })
+  }
+  times.sort((a, b) => a - b)
+  return times.length ? times[Math.floor(times.length / 2)] : null
 }

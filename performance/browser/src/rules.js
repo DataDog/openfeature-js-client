@@ -7,7 +7,7 @@ import {
   DatadogCoreProvider,
   fetchRulesConfiguration,
 } from '@datadog/openfeature-browser/rules-based'
-import { checkFlag, clearMarks, collectTimings, environment, MARK, OpenFeature, timeEvaluations } from './common'
+import { checkFlag, mergeChecks, clearMarks, collectTimings, environment, MARK, OpenFeature, timeEvaluations } from './common'
 
 const CONFIGURATION_URL_FRAGMENT = '/config/rules-based/client'
 let client
@@ -49,10 +49,15 @@ async function initialize(options) {
 async function evaluateWorkflows({ workflows, iterations, batchSize }) {
   const results = []
   for (const workflow of workflows) {
+    const checks = []
+    for (const item of workflow.checks ?? []) {
+      await OpenFeature.setContext(item.context)
+      checks.push({ kind: item.kind, ...checkFlag(client, { ...workflow, expected: item.expected }) })
+    }
     const start = performance.now()
     await OpenFeature.setContext(workflow.context)
     const contextChangeMs = performance.now() - start
-    const check = checkFlag(client, workflow)
+    const check = mergeChecks(checks, checkFlag(client, workflow))
     const timing = check.ok ? timeEvaluations(client, workflow, iterations, batchSize) : null
     results.push({ id: workflow.id, contextChangeMs, check, timing })
   }

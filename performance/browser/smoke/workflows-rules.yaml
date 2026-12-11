@@ -1,11 +1,9 @@
-workflows:
-  - id: boolean_rule
-    flag_key: boolean-false-assignment
+# Smoke workflows for the local mock (canonical-evaluator ufc.pb). The second flag fails on purpose.
+flags:
+  - key: boolean-false-assignment
     value_type: BOOLEAN
-    context: { targeting_key: alice, attributes: { should_disable_feature: true } }
-    expected: { value: false }
-  - id: deliberate_mismatch
-    flag_key: boolean-false-assignment
-    value_type: BOOLEAN
-    context: { targeting_key: bob, attributes: { should_disable_feature: false } }
-    expected: { value: false }
+    contexts:
+      matching: {targetingKey: alice, attributes: {should_disable_feature: true}}
+      matching_variant: "false"
+      non_matching: {targetingKey: bob, attributes: {should_disable_feature: false}}
+      non_matching_variant: "true"

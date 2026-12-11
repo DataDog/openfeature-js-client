@@ -111,6 +111,17 @@ export function checkFlag(client, flag) {
   }
 }
 
+/** Combines the context checks and the final check. The workflow passes only when all of them pass. */
+export function mergeChecks(checks, final) {
+  const failed = checks.filter((check) => !check.ok)
+  return {
+    ok: final.ok && failed.length === 0,
+    problems: [...failed.flatMap((check) => check.problems.map((problem) => `${check.kind}: ${problem}`)), ...final.problems],
+    actual: final.actual,
+    checks,
+  }
+}
+
 /**
  * Times `iterations` evaluations of one flag in batches. Each sample is the mean time of one evaluation in one
  * batch, in nanoseconds. A warm-up of one batch runs first and is not recorded.

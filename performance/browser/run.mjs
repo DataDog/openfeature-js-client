@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { chromium } from 'playwright-core'
-import { acquireLock, hostSnapshot } from './lib/host.mjs'
+import { acquireLock, hostSnapshot, tcpRttMs } from './lib/host.mjs'
 import { loadProfile, loadWorkflows } from './lib/inputs.mjs'
 import { summarize } from './lib/stats.mjs'
 import { startServer } from './server.mjs'
@@ -41,7 +41,7 @@ const mode = args.mode
 if (mode !== 'precompute' && mode !== 'rules') throw new Error('--mode must be precompute or rules')
 const profileName = args.profile
 const profile = loadProfile(args.config, profileName)
-const workflows = args.workflows ? loadWorkflows(args.workflows, profileName) : []
+const workflows = args.workflows ? loadWorkflows(args.workflows) : []
 const runs = Number(args.runs)
 const iterations = Number(args.iterations)
 const batchSize = Number(args.batch)
@@ -223,7 +223,8 @@ async function evaluation(origin, trackExposures) {
   })
 }
 
-const VALUE_TYPES = { BOOLEAN: 'boolean', STRING: 'string', INTEGER: 'integer', NUMERIC: 'number', JSON: 'object' }
+// Wire names of variationType, in upper case. Staging sends them in lower case, for example "object".
+const VALUE_TYPES = { BOOLEAN: 'boolean', STRING: 'string', INTEGER: 'integer', NUMERIC: 'number', NUMBER: 'number', JSON: 'object', OBJECT: 'object' }
 
 /** Precompute only: lookup time per value type, over up to --type-flags flags of each type. */
 async function valueTypes(origin) {
@@ -236,11 +237,11 @@ async function valueTypes(origin) {
     const body = await bodyPromise
     const flags = Object.entries(body?.data?.attributes?.flags ?? {})
     const limit = Number(args['type-flags'])
-    const groups = Object.entries(VALUE_TYPES)
-      .map(([wire, valueType]) => ({
+    const groups = [...new Set(Object.values(VALUE_TYPES))]
+      .map((valueType) => ({
         valueType,
         flags: flags
-          .filter(([, flag]) => flag.variationType === wire)
+          .filter(([, flag]) => VALUE_TYPES[String(flag.variationType).toUpperCase()] === valueType)
           .slice(0, limit)
           .map(([flagKey]) => ({ flagKey, valueType })),
       }))
@@ -290,10 +291,15 @@ async function main() {
     sdk: { name: '@datadog/openfeature-browser', version: build.sdkVersion, webSdkVersion: build.webSdkVersion },
     bundleBytes: build.bundleBytes,
     settings: { runs, iterations, batchSize, lock: !args['no-lock'] },
+    configurationHost: profile.flaggingProxy?.[mode]
+      ? new URL(profile.flaggingProxy[mode]).host
+      : `${mode === 'rules' ? 'ufc-client' : 'preview'}.ff-cdn.${profile.site}`,
+    startedAt: new Date().toISOString(),
     hostBefore: hostSnapshot(),
     measurements: {},
   }
   try {
+    raw.rttMs = await tcpRttMs(raw.configurationHost.split(':')[0])
     const chrome = await launch(mkdtempSync(join(tmpdir(), 'ffe-perf-browser-')))
     raw.chromeVersion = chrome.browser()?.version() ?? null
     raw.userAgent = await (chrome.pages()[0] ?? (await chrome.newPage())).evaluate(() => navigator.userAgent)
