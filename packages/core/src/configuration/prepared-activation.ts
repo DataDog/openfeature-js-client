@@ -40,8 +40,10 @@ export function prepareUniversalFlagConfiguration(
   const flagsDescriptor = Object.getOwnPropertyDescriptor(configuration, 'flags')
   const flags = flagsDescriptor && 'value' in flagsDescriptor ? flagsDescriptor.value : undefined
   if (!flags || typeof flags !== 'object') return configuration
-  for (const descriptor of Object.values(Object.getOwnPropertyDescriptors(flags))) {
-    if (!('value' in descriptor)) continue
+  // Read one descriptor per key: collecting them all first allocates two extra objects per call.
+  for (const key of Object.keys(flags)) {
+    const descriptor = Object.getOwnPropertyDescriptor(flags, key)
+    if (!descriptor || !('value' in descriptor)) continue
     const flag = descriptor.value
     // Leave malformed flag shapes to the existing per-flag validation.
     if (flag && Array.isArray(flag.allocations)) {
