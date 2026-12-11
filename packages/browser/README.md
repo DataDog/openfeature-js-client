@@ -31,6 +31,19 @@ const client = OpenFeature.getClient()
 const flagValue = await client.getBooleanValue('my-flag', false)
 ```
 
+## Context updates
+
+`OpenFeature.setContext()` compares the context after RUM user enrichment and the normalized assignment
+token (`dd_assignment_token`). An equivalent update joins a pending assignment download and can remain
+pending if the same transport request stalls. The SDK relies on the transport's timeout behavior by
+default. For npm installations, see
+[how to bound each request attempt with `withTimeout`](https://docs.datadoghq.com/feature_flags/client/javascript/#set-a-timeout-and-retries-for-flag-configuration-requests).
+
+After the pending request completes, even an equivalent update starts a new download, unless `refetchAfter` lets
+the provider reuse flags it already has (see [Reuse recent flags without a request](#reuse-recent-flags-without-a-request)).
+A change to the effective context or assignment token starts a new download as well. Contexts that use custom JSON
+serialization skip deduplication.
+
 ## Configuration
 
 ```javascript
@@ -194,6 +207,86 @@ Timers and clocks, for both limits:
   back during the session. Reaching `expireAfter` can produce more than one `PROVIDER_ERROR` event, for example when a
   context change then fails.
 
+### Reuse recent flags without a request
+
+By default, the provider requests flags on initialization and on every context change. Set `refetchAfter` (in
+milliseconds, default `0`) to reuse flags the provider already has for the same context, until they reach that age.
+The provider checks the flags it would fall back to: flags in memory for the context, including
+`initialFlagsConfiguration`, otherwise the persisted cache. Younger flags are used without a request. Applications
+that reload often, or that set the same context again, send fewer flag configuration requests.
+
+```javascript
+const provider = new DatadogProvider({
+  // ...
+  refetchAfter: 5 * 60 * 1000, // 5 minutes: reuse younger flags, fetch older ones
+  staleAfter: 60 * 60 * 1000, // 1 hour
+  expireAfter: 24 * 60 * 60 * 1000, // 24 hours
+})
+```
+
+- Set `refetchAfter` lower than `staleAfter` and `expireAfter`, or to `Infinity`. When a finite value is not lower,
+  the provider logs a warning, and flags past those limits are fetched as usual.
+- The provider checks the age only on initialization and on context changes. It does not refetch on a timer. Flag
+  changes made on the server reach the application at the first initialization or context change after the stored flags
+  reach `refetchAfter`. Until then, `setContext` with the same context does not refresh the flags.
+- Flags used this way have status `READY`.
+- Before it sends a request, the provider can read the persisted cache to look for flags to reuse. It waits for that
+  read for at most 100 ms. When no stored flags can be used, this wait delays the request.
+- The provider fetches as usual when it has no flags for the context, when the stored flags have no fetch time or a
+  fetch time in the future, when they are past `staleAfter` or `expireAfter`, or when the persisted cache does not
+  answer within 100 ms.
+- `Infinity` reuses stored flags until they reach `staleAfter` or `expireAfter`. Without either limit, they are never
+  fetched again.
+- A context that carries a usable assignment token always fetches. Flags the provider downloads with an assignment
+  token are not reused this way: the next request goes to the server. Do not pass flags fetched with an assignment
+  token as `initialFlagsConfiguration` to a provider whose context has no token.
+- Flags kept after an authorization rejection are not reused while the provider keeps them in memory. A later read of
+  the same flags from the persisted cache, for example after a reload, can reuse them.
+
+### Response signing (experimental)
+
+Experimental. Response signing is in preview. The API can change or be removed in a minor release, based on
+customer feedback.
+
+With `experimentalResponseSigning`, the SDK verifies that each precomputed assignment response was signed by Datadog
+for this request: an RFC 9421 signature over the response and the request, with a certificate chain to a root that
+the SDK pins. TLS protects the connection, but a proxy, a CDN or a TLS-intercepting network can still change the flags.
+A signed response lets the SDK detect that.
+
+```typescript
+const provider = new DatadogProvider({
+  clientToken: '<client-token>',
+  site: 'datad0g.com',
+  env: 'staging',
+  experimentalResponseSigning: { mode: 'observe' },
+})
+```
+
+- `off` (default): ordinary requests, and the verifier does not load.
+- `observe`: the SDK verifies each response, and uses its flags even when verification fails. It logs one warning for
+  each reason code.
+- `required`: the SDK uses only verified flags. It does not use `initialFlagsConfiguration` or the persisted cache.
+  When verification fails, evaluations return the default value, and the provider changes to `ERROR`.
+
+In `required`, a proof is valid for at most 5 minutes, and the provider does not refresh on its own. Call
+`OpenFeature.setContext(...)` more often than that. When a proof expires, the next evaluation returns the default value
+and changes the provider to `ERROR`. No timer does this, so `PROVIDER_ERROR` comes only with that evaluation. When a
+refresh of the same context fails while its verified flags are still current, the provider keeps those flags and
+changes to `STALE`.
+
+The verifier loads as a separate chunk in `observe` and `required`. CDN users serve the `chunks/` directory next to
+`datadog-openfeature-browser.js`. The SDK pins one root, the Datadog Remote Config root R1, for the default flags
+endpoint of each supported site: `datad0g.com`, `datadoghq.com`, `us3.datadoghq.com`, `us5.datadoghq.com`,
+`datadoghq.eu`, `ap1.datadoghq.com`, `ap2.datadoghq.com` and `uk1.datadoghq.com`. With a custom or proxy endpoint,
+`observe` sends ordinary requests with one warning, and `required` fails closed: the provider sends no assignment
+request.
+
+Error messages have the format `Flag response signing failed (<code>): <what failed>. <fix hint>.` iOS, Android and
+the browser use the same codes, of type `ResponseSigningFailureReason`: `unsupported-request`, `unsupported-site`,
+`unavailable-crypto`, `missing-anchor`, `missing-proof`, `invalid-proof`, `response-too-large`,
+`invalid-certificate`, `invalid-signature`, `expired-proof`, `verifier-unavailable` (browser only), and
+`revoked-certificate`. `revoked-certificate` is a draft rule, and its message is `Response signing: revoked-certificate`.
+
 ### Flag selection
 
 Use `flagSelection` to load only the flags that match a set of tags or key patterns:
@@ -335,6 +428,52 @@ const result = await client.getBooleanDetails('premium-feature', false)
 console.log(result.value) // Flag value
 console.log(result.reason) // Evaluation reason
 ```
+
+### Clear stored flag data on logout or account deletion
+
+The provider stores the flags of each evaluation context in IndexedDB, so that it can serve them when the network is
+not available. It also stores an exposure deduplication cache. A new context does not replace the entries of a previous
+context, and `OpenFeature.close()` keeps them.
+
+To delete this data, for example when a user logs out, call `clearCachedData()` on the provider:
+
+```javascript
+const provider = new DatadogProvider({ clientToken: '<CLIENT_TOKEN>', applicationId: '<APPLICATION_ID>' })
+await OpenFeature.setProviderAndWait(provider, { targetingKey: 'user-123' })
+
+// When the user logs out:
+window.DD_RUM?.clearUser?.() // With RUM, the RUM user attributes are otherwise added to the next context
+await provider.clearCachedData()
+await OpenFeature.setContext({ targetingKey: 'anonymous-session-id' })
+```
+
+`clearCachedData()` deletes:
+
+- The stored flags of all evaluation contexts of the client token of the provider, including the entries of earlier SDK
+  versions and of other flag selections.
+- The exposure deduplication cache of the provider configuration, in memory and in IndexedDB, when the provider records
+  exposures. This call does not clear the exposure caches of other configurations of the same client token, for example
+  another `env` or `service`.
+
+It also removes the flags from memory and stops a context update in progress. Until the next context update completes,
+evaluations return the default value with error code `PROVIDER_NOT_READY`. OpenFeature has no event that sets a provider
+back to `NOT_READY`, so `client.providerStatus` stays `READY` if it was `READY`. A `setProviderAndWait()` or
+`OpenFeature.setContext()` call that the clear stops resolves without flags, and OpenFeature then reports `READY`. The
+provider stays registered, so set the next context after the call.
+
+To delete the data of all client tokens without a provider instance, for example before initialization when a user
+deletes the account, call the static method:
+
+```javascript
+await DatadogProvider.clearAllCachedData()
+```
+
+`clearAllCachedData()` does not remove the flags that providers in use keep in memory. Call `clearCachedData()` on them
+to remove these flags.
+
+Both promises resolve when the deletion commits to IndexedDB, or when it fails. They do not reject. If IndexedDB is not
+available or fails, `clearCachedData()` still removes the in-memory data, and in debug mode it logs storage failures.
+Another open tab of the same origin can store new data for its own user after the call.
 
 ### Subject authorization for assignment downloads
 

@@ -47,6 +47,7 @@ import { registerDatadogProvider, supportsExposureAdmission } from './exposure-s
 import { stampExposureCacheVerdict } from './exposures'
 import { getPrecomputedDependencyEvaluations } from './precomputed-dependencies'
 import { DatadogProviderBase } from './provider-base'
+import { omitEvaluationTimestamp } from './stable-flag-metadata'
 
 export interface DatadogCoreProviderConfiguration
   extends
@@ -212,15 +213,17 @@ export class DatadogCoreProvider extends DatadogProviderBase {
   ): ResolutionDetails<FlagTypeToValue<T>> {
     context = extractAssignmentToken(context).context
     const result = withCoreConfigurationId(
-      evaluate(
-        this.flagsConfiguration,
-        type,
-        flagKey,
-        defaultValue,
-        context,
-        logger,
-        this.experimentationOptOutMode,
-        diagnostics
+      omitEvaluationTimestamp(
+        evaluate(
+          this.flagsConfiguration,
+          type,
+          flagKey,
+          defaultValue,
+          context,
+          logger,
+          this.experimentationOptOutMode,
+          diagnostics
+        )
       ),
       this.flagsConfigurationId
     )
