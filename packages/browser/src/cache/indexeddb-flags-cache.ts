@@ -12,12 +12,27 @@ import { openDB, STORE_NAME } from './indexeddb-store'
 
 type CacheVersion = 'v2' | 'v3' | 'v4'
 
+function configKeyPrefix(clientToken: string): string {
+  return `flags-config-${buildStorageKeySuffix(clientToken)}-`
+}
+
 function buildConfigKey(clientToken: string, context: EvaluationContext): string {
-  const tokenSuffix = buildStorageKeySuffix(clientToken)
   // Sort keys so {a:1, b:2} and {b:2, a:1} produce the same hash
   const sortedContext = JSON.stringify(context, Object.keys(context).sort())
   const contextHash = getMD5Hash(sortedContext)
-  return `flags-config-${tokenSuffix}-${contextHash}`
+  return `${configKeyPrefix(clientToken)}${contextHash}`
+}
+
+/**
+ * Selects the stored configurations of one client token, for all contexts, versions, opt-out policies and flag
+ * selections, and the signed-context entries of one signing namespace.
+ */
+export function flagsCacheKeyMatcher(clientToken: string, signingNamespace?: string): (key: string) => boolean {
+  const prefix = configKeyPrefix(clientToken)
+  return (key) =>
+    key.startsWith(prefix) ||
+    key.includes(`-${prefix}`) ||
+    (!!signingNamespace && key.startsWith(`${signingNamespace}-`))
 }
 
 /** The SHA-256 of a signing context key, as hex. A missing WebCrypto rejects, and the caller skips the cache. */

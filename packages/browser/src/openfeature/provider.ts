@@ -27,8 +27,9 @@ import {
   ProviderStatus,
   StandardResolutionReasons,
 } from '@openfeature/web-sdk'
+import { clearStoredEntries } from '../cache/clear-cached-data'
 import { hasIndexedDB } from '../cache/helpers'
-import { IndexedDBFlagsCache } from '../cache/indexeddb-flags-cache'
+import { flagsCacheKeyMatcher, IndexedDBFlagsCache } from '../cache/indexeddb-flags-cache'
 import {
   bindDebugSignal,
   configurationDebugFields,
@@ -113,6 +114,8 @@ export class DatadogProvider extends DatadogProviderBase {
 
   /** Provider-level configuration */
   private readonly configuration?: FlaggingConfiguration
+  /** Selects the stored configurations that `clearCachedData` deletes. */
+  private readonly clientToken: string
 
   /** Controls both directions of the provider's RUM integration. */
   private readonly isRumIntegrationEnabled: boolean
@@ -188,6 +191,7 @@ export class DatadogProvider extends DatadogProviderBase {
     this.experimentationOptOutMode = getExperimentationOptOutMode(options, this.debug)
     this.requestDiagnostics = createRequestDiagnostics()
     this.configuration = validateAndBuildFlaggingConfiguration(options, this.debug)
+    this.clientToken = options.clientToken
     const getTrackingContext = () => this.effectiveTrackingContext()
     this.telemetryPolicy = createEvaluationTelemetryPolicy(this.metadata, options, getTrackingContext)
     registerDatadogProvider(this.metadata, options.recordExposures !== false)
@@ -320,6 +324,74 @@ export class DatadogProvider extends DatadogProviderBase {
       request: 'aborted',
       transportDrain: 'best_effort',
     }))
+  }
+
+  /**
+   * Deletes the flag data that this provider stores in the browser: the stored flags for every evaluation context
+   * of this client token, and the exposure deduplication cache. Use it when a user logs out or deletes the account.
+   *
+   * The call also removes the flags from memory and stops a context update in progress, because its response can
+   * belong to the previous user. Until the next context update completes, evaluations return the default value with
+   * error code `PROVIDER_NOT_READY`. OpenFeature has no event that sets a provider back to `NOT_READY`, so the
+   * OpenFeature client status does not go back to `NOT_READY`. The call does not close the provider.
+   *
+   * The promise does not reject. If IndexedDB is not available or fails, the in-memory data is still removed.
+   */
+  async clearCachedData(): Promise<void> {
+    this.debug.event('cache.clear_started', () => ({ state: this.status, contextRevision: this.contextRevision }))
+    // Aborted updates must not delegate to their own pending promise, and must not persist their response.
+    this.latestContextUpdate = Promise.resolve()
+    this.contextUpdateAbortController.abort(new DOMException('Cached flag data was cleared', 'AbortError'))
+    this.contextUpdateAbortController = new AbortController()
+    clearTimeout(this.ageTimer)
+    this.ageTimer = undefined
+    this.expired = false
+    this.staleReached = false
+    this.proofExpirySignaled = false
+    this.verificationError = undefined
+    this.flagsConfiguration = undefined
+    this.verifiedConfiguration = undefined
+    // No old assignments remain, so there is no previous subject to isolate.
+    this.assignmentSubjectIsolationRequired = false
+    this.evaluationContext = undefined
+    this.requestedEvaluationContext = {}
+    this.configurationSource = 'none'
+    this.configurationRevision++
+    const previousState = this.status
+    this.status = ProviderStatus.NOT_READY
+    this.debug.event('provider.state_changed', () => ({ previousState, state: this.status, reason: 'cache_cleared' }))
+    // Components that show flag values evaluate again and get the defaults.
+    this.events.emit(ProviderEvents.ConfigurationChanged)
+    const clear = async (cache: string, operation: () => Promise<void> | void) => {
+      try {
+        await operation()
+        this.debug.event('cache.clear_completed', () => ({ cache, persistent: hasIndexedDB() }))
+      } catch (error) {
+        // Storage failures must not reach the application. The in-memory data is already removed.
+        this.debug.event('cache.clear_failed', () => ({ cache, error, action: 'memory_cleared' }))
+      }
+    }
+    await Promise.all([
+      clear('exposures', () => this.exposureCache?.clear()),
+      clear('assignments', async () => {
+        const signingNamespace = await this.configuration?.responseSigning?.cacheNamespace()
+        await clearStoredEntries(flagsCacheKeyMatcher(this.clientToken, signingNamespace))
+      }),
+    ])
+  }
+
+  /**
+   * Deletes all flag data that Datadog providers store in this browser origin, for all client tokens and users. It
+   * does not need a provider instance, so it can run before initialization, for example when a user deletes the
+   * account. It does not remove the flags that providers in use keep in memory: call `clearCachedData` on them to
+   * remove these flags. The promise does not reject.
+   */
+  static async clearAllCachedData(): Promise<void> {
+    try {
+      await clearStoredEntries(() => true)
+    } catch {
+      // Storage failures must not reach the application.
+    }
   }
 
   public onContextChange(_oldContext: EvaluationContext, context: EvaluationContext): Promise<void> {
