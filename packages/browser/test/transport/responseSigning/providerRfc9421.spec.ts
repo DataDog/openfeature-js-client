@@ -359,7 +359,7 @@ test('debug logs report the rule code, and errors report only the shared reason 
   const signing = createResponseSigningController({ mode: 'observe', trust: TRUST }, { site: 'datad0g.com' }, debug)!
   jest.spyOn(display, 'warn').mockImplementation(() => undefined)
   const request = await signing.prepare(
-    'https://preview.ff-cdn.datad0g.com/precompute-assignments',
+    'https://compute.ff-cdn.datad0g.com/precompute-assignments',
     { 'content-type': 'application/json', 'dd-client-token': 'pub' },
     '{}',
     debug
@@ -390,7 +390,7 @@ describe('the edge signing-skipped header', () => {
   async function exchange(mode: 'observe' | 'required', skipped: string, debug: DebugLogger) {
     const signing = createResponseSigningController({ mode, trust: TRUST }, { site: 'datad0g.com' }, debug)!
     const request = await signing.prepare(
-      'https://preview.ff-cdn.datad0g.com/precompute-assignments',
+      'https://compute.ff-cdn.datad0g.com/precompute-assignments',
       { 'content-type': 'application/json', 'dd-client-token': 'pub' },
       '{}',
       debug

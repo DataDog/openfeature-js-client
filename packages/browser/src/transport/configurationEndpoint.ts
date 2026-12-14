@@ -25,7 +25,7 @@ export function buildConfigurationUrl(options: ConfigurationEndpointOptions, end
     url = new URL(`https://${options.flaggingProxy}`)
   } else {
     source = 'sdk'
-    const host = buildEndpointHost(options.site || 'datadoghq.com', endpoint === 'rules' ? 'ufc-client' : 'preview')
+    const host = buildEndpointHost(options.site || 'datadoghq.com', endpoint === 'rules' ? 'ufc-client' : 'compute')
     url = new URL(
       endpoint === 'rules'
         ? `https://${host}/api/v2/feature-flagging/config/rules-based/client`

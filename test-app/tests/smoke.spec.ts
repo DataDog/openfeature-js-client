@@ -328,7 +328,7 @@ for (const scenario of [
         })
         return
       }
-      if (url.hostname === 'preview.ff-cdn.datad0g.com' && !scenario.rules) {
+      if (url.hostname === 'compute.ff-cdn.datad0g.com' && !scenario.rules) {
         const targetingKey = request.postDataJSON().data.attributes.subject.targeting_key
         requests.push({ path: url.pathname, method: request.method(), targetingKey })
         await route.fulfill({

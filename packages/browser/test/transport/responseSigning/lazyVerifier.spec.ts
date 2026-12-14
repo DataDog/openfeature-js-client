@@ -19,7 +19,7 @@ type Provider = typeof import('../../../src/openfeature/provider')
 
 const STAGING = { site: 'datad0g.com', clientToken: 'pub0123456789abcdef0123456789abcdef' }
 const HEADERS = { 'content-type': 'application/json', 'dd-client-token': STAGING.clientToken }
-const URL = 'https://preview.ff-cdn.datad0g.com/precompute-assignments'
+const URL = 'https://compute.ff-cdn.datad0g.com/precompute-assignments'
 const TRUST = { roots: [ROOT_A], host: 'ff-cdn.datad0g.com' }
 
 // jsdom realms: Node WebCrypto rejects jsdom buffers, so the bridge copies them into Node buffers, as provider.spec.ts.
