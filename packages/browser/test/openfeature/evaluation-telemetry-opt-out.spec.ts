@@ -621,7 +621,8 @@ describe('evaluation telemetry opt-out', () => {
       reason: 'ERROR',
     })
     jest.advanceTimersByTime(31_000)
-    expect(evaluationCount()).toBe(optedOut ? 0 : 1)
+    expect(evaluationCount()).toBe(1)
+    if (optedOut) expectAnonymousEvaluations()
   })
 
   function events(track: string): Record<string, unknown>[] {

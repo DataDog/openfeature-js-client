@@ -79,7 +79,7 @@ export type PrecomputedConfigurationResponse = {
 export type PrecomputedFlag<T extends FlagValueType = FlagValueType> = {
   allocationKey: string
   variationKey: string
-  variationType: T
+  variationType: T | (T extends 'number' ? 'integer' : never)
   variationValue: FlagTypeToValue<T>
   reason: ResolutionReason
   doLog: boolean
@@ -118,7 +118,7 @@ export type PrecomputedFlagMetadata = {
   // for package API compatibility; server fallback/error results also use it.
   // Primary keys (used by browser and core readers)
   allocationKey?: string
-  variationType?: FlagValueType
+  variationType?: FlagValueType | 'integer'
   doLog?: boolean
 
   // Evaluation-time metadata (also consumed by server-side dd-trace-js)

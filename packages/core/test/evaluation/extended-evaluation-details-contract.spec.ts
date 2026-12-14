@@ -193,6 +193,19 @@ describe('extended evaluation details contract', () => {
     expect(rehydrateEvaluationDetails(details(envelope)).parentEvaluations[0].exposureCacheHit).toBe(verdict)
   })
 
+  it('treats an optional null parent value as absent', () => {
+    const encoded = encodeExtendedEvaluationDetails({
+      version: 1,
+      parentEvaluations: [{ ...parent, value: null }],
+    })!
+    const decoded = rehydrateEvaluationDetails(
+      details('{"v":1,"p":[{"k":"parent","v":null,"r":"DEFAULT","l":false,"p":false}]}')
+    ).parentEvaluations[0]
+
+    expect(encoded).not.toContain('"v":null')
+    expect(decoded).not.toHaveProperty('value')
+  })
+
   it('maps an unknown error code to GENERAL without dropping its sanitized message', () => {
     const raw = JSON.stringify({
       v: 1,

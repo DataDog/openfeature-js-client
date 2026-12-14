@@ -88,6 +88,58 @@ describe('dependent flag evaluation', () => {
     )
   })
 
+  it.each([
+    ['INTEGER', 'integer'],
+    ['NUMERIC', 'double'],
+  ] as const)(
+    'preserves the declared %s value type across rules, protobuf and precomputed producers',
+    (type, expected) => {
+      const rules = evaluateRulesBasedConfigurationWithTrace(
+        configuration({
+          root: dependentBooleanFlag('root', [flagCondition('parent', OperatorType.ONE_OF, ['on'])]),
+          parent: numericFlag('parent', type, 1),
+        }),
+        'boolean',
+        'root',
+        false,
+        { targetingKey: 'subject' },
+        logger
+      )
+      const protobuf = evaluateRulesBasedConfigurationWithTrace(
+        protobufDependentConfiguration(true, type),
+        'boolean',
+        'root',
+        false,
+        { targetingKey: 'subject' },
+        logger
+      )
+      const precomputedMetadata: FlagMetadata = {}
+      expect(
+        bindPrecomputedDependencyEvaluations(
+          precomputedMetadata,
+          [{ flagKey: 'parent', isPresentInAssignment: true }],
+          {
+            parent: {
+              allocationKey: 'default',
+              variationKey: 'on',
+              variationType: type === 'INTEGER' ? ('integer' as never) : 'number',
+              variationValue: 1,
+              reason: 'STATIC',
+              doLog: true,
+            },
+          }
+        )
+      ).toBeUndefined()
+
+      const envelopes = [
+        rules.details.flagMetadata?.[EXTENDED_EVALUATION_DETAILS_METADATA_KEY],
+        protobuf.details.flagMetadata?.[EXTENDED_EVALUATION_DETAILS_METADATA_KEY],
+        precomputedMetadata[EXTENDED_EVALUATION_DETAILS_METADATA_KEY],
+      ]
+      expect(envelopes.map((envelope) => JSON.parse(envelope as string).p[0].t)).toEqual([expected, expected, expected])
+    }
+  )
+
   it('ignores future fields in a JSON flag-evaluation reference', () => {
     const condition = flagCondition('prerequisite', OperatorType.ONE_OF, ['on'])
     Object.assign(condition.flagEvaluation, { property: 'variant', futureOption: { enabled: true } })
@@ -1440,6 +1492,16 @@ function booleanFlag(key: string, variant: 'on' | 'off'): Flag {
   }
 }
 
+function numericFlag(key: string, variationType: 'INTEGER' | 'NUMERIC', value: number): Flag {
+  return {
+    key,
+    enabled: true,
+    variationType,
+    variations: { on: { key: 'on', value } },
+    allocations: [{ key: 'default', doLog: true, rules: [], splits: [{ variationKey: 'on', shards: [] }] }],
+  }
+}
+
 function elevenEdgeChain(): Record<string, Flag> {
   const flags: Record<string, Flag> = { node11: booleanFlag('node11', 'on') }
   for (let index = 10; index >= 0; index -= 1) {
@@ -1488,10 +1550,22 @@ function flagCondition(key: string, operator: OperatorType.ONE_OF | OperatorType
   }
 }
 
-function protobufDependentConfiguration(prerequisiteHasAllocation: boolean) {
-  const variation = {
+function protobufDependentConfiguration(
+  prerequisiteHasAllocation: boolean,
+  prerequisiteVariationType: 'BOOLEAN' | 'INTEGER' | 'NUMERIC' = 'BOOLEAN'
+) {
+  const booleanVariation = {
     keyStringIndex: 0,
     value: { case: 'booleanValue' as const, value: true },
+  }
+  const prerequisiteVariation = {
+    keyStringIndex: 0,
+    value:
+      prerequisiteVariationType === 'INTEGER'
+        ? { case: 'integerValue' as const, value: BigInt(1) }
+        : prerequisiteVariationType === 'NUMERIC'
+          ? { case: 'numericValue' as const, value: 1 }
+          : booleanVariation.value,
   }
   const split = {
     ranges: [],
@@ -1527,12 +1601,12 @@ function protobufDependentConfiguration(prerequisiteHasAllocation: boolean) {
     flags: {
       root: {
         variationType: VariationType.BOOLEAN,
-        variations: [variation],
+        variations: [booleanVariation],
         allocations: [rootAllocation],
       },
       prerequisite: {
-        variationType: VariationType.BOOLEAN,
-        variations: [variation],
+        variationType: VariationType[prerequisiteVariationType],
+        variations: [prerequisiteVariation],
         allocations: prerequisiteHasAllocation ? [prerequisiteAllocation] : [],
       },
     },
