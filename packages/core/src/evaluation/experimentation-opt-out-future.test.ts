@@ -274,6 +274,24 @@ it('preserves the JSON wire representation and prepares replacement flags indepe
   )
 })
 
+it('prepares a configuration object once and leaves later flags to their first evaluation', () => {
+  const activation = '2026-10-01T12:00:00.123456788Z'
+  const configuration = jsonRules(activation)
+  prepareUniversalFlagConfiguration(configuration)
+
+  const late = { ...jsonRules(activation).flags.flag, key: 'late' }
+  const readLate = jest.fn(() => activation)
+  Object.defineProperty(late.allocations[0], 'randomizationActivatedAt', { get: readLate })
+  configuration.flags.late = late
+  prepareUniversalFlagConfiguration(configuration)
+  expect(readLate).not.toHaveBeenCalled()
+
+  const result = evaluateRulesBasedConfiguration(configuration, 'boolean', 'late', false, context, logger, mode)
+  expect(result.value).toBe(true)
+  expect(result.errorCode).toBeUndefined()
+  expect(readLate).toHaveBeenCalledTimes(1)
+})
+
 it('does not invoke configuration or flag-map accessors during preparation', () => {
   const configuration = jsonRules('2026-10-01T12:00:00.123456788Z')
   const flagGetter = jest.fn(() => configuration.flags.flag)
