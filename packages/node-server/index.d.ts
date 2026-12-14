@@ -1696,9 +1696,9 @@ type PreparedDependencyTelemetry = {
  */
 export declare class DependencyTelemetrySidecar {
 	readonly collectDependencyEvaluations: boolean;
-	private readonly batchesByMetadata;
-	private readonly batchesByContext;
-	private readonly evaluationAliases;
+	private batchesByMetadata?;
+	private batchesByContext?;
+	private evaluationAliases?;
 	constructor(collectDependencyEvaluations?: boolean);
 	stage(rootMetadata: object, rootContext: object, telemetry: PreparedDependencyTelemetry): void;
 	associateDependencyEvaluations(alias: object, metadata: object | undefined): void;
@@ -1766,6 +1766,7 @@ export declare class DatadogNodeServerProvider implements Provider {
 	 */
 	initialize(): Promise<void>;
 	private initializeConfiguration;
+	private initializeWithDiagnostics;
 	/** Called by the integration once before a sequential configuration poll, including its retries. */
 	reportConfigurationFetchStart(): void;
 	/** Called after the poll succeeds or exhausts retries; cancellations are not fetch failures. */

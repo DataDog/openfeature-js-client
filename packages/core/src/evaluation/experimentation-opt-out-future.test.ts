@@ -383,3 +383,28 @@ describe.each([false, true])('JSON inactive opt-out (prepared: %s)', (prepared) 
     expect(exclusion).toHaveBeenCalledTimes(2)
   })
 })
+
+it('prepares non-enumerable flags on their first evaluation instead of on receipt', () => {
+  const activation = '2026-10-01T12:00:00.123456788Z'
+  const configuration = jsonRules(activation)
+  const hidden = { ...jsonRules(activation).flags.flag, key: 'hidden' }
+  const readHidden = jest.fn(() => activation)
+  Object.defineProperty(hidden.allocations[0], 'randomizationActivatedAt', { get: readHidden })
+  Object.defineProperty(configuration.flags, 'hidden', { enumerable: false, value: hidden })
+
+  prepareUniversalFlagConfiguration(configuration)
+  expect(readHidden).not.toHaveBeenCalled()
+
+  const visible = evaluateRulesBasedConfiguration(configuration, 'boolean', 'flag', false, context, logger, mode)
+  const nonEnumerable = evaluateRulesBasedConfiguration(
+    configuration,
+    'boolean',
+    'hidden',
+    false,
+    context,
+    logger,
+    mode
+  )
+  expect(nonEnumerable.value).toBe(visible.value)
+  expect(nonEnumerable.errorCode).toBe(visible.errorCode)
+})
