@@ -2,7 +2,6 @@ import type { FlagsConfiguration } from '@datadog/flagging-core'
 import type { EvaluationContext } from '@openfeature/web-sdk'
 import {
   type ResponseSigningController,
-  type ResponseSigningMode,
   ResponseVerificationError,
   signingContextKey,
   type VerifiedResponse,
@@ -13,7 +12,7 @@ import {
  * `admit`, `isVerified` and `isExpired` keep the proof of each configuration for its context, as a real controller
  * must, so the wiring tests can check the gate.
  */
-export function fakeSigningController(mode: ResponseSigningMode = 'required'): ResponseSigningController {
+export function fakeSigningController(mode: ResponseSigningController['mode'] = 'required'): ResponseSigningController {
   const verified = new WeakMap<FlagsConfiguration, VerifiedResponse & { context: string }>()
   const now = () => Date.now() / 1000
   return {

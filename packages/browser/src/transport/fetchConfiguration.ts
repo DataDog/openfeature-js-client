@@ -414,7 +414,7 @@ async function isAssignmentAuthorizationRejection(response: Response): Promise<b
 
 export function createFlagsConfigurationFetcher(
   initConfiguration: FlaggingInitConfiguration,
-  // Internal: response signing has no public option yet. Only tests pass a controller.
+  // The controller of the `experimentalResponseSigning` option; undefined when signing is off.
   signing?: ResponseSigningController,
   debug: DebugLogger = NO_DEBUG
 ) {

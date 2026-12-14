@@ -1600,9 +1600,9 @@ type PreparedDependencyTelemetry = {
 };
 declare class DependencyTelemetrySidecar {
 	readonly collectDependencyEvaluations: boolean;
-	private readonly batchesByMetadata;
-	private readonly batchesByContext;
-	private readonly evaluationAliases;
+	private batchesByMetadata?;
+	private batchesByContext?;
+	private evaluationAliases?;
 	constructor(collectDependencyEvaluations?: boolean);
 	stage(rootMetadata: object, rootContext: object, telemetry: PreparedDependencyTelemetry): void;
 	associateDependencyEvaluations(alias: object, metadata: object | undefined): void;

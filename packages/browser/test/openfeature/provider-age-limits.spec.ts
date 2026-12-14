@@ -119,6 +119,18 @@ describe('DatadogProvider age limits', () => {
     expect(onError).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['staleAfter', 'expireAfter'])('refreshes an equal context after %s before the timer runs', async (limit) => {
+    const provider = create({ [limit]: LIMIT })
+    await provider.initialize(context)
+
+    jest.setSystemTime(START + LIMIT)
+    expect(provider.status).toBe(ProviderStatus.READY)
+    await provider.onContextChange(context, context)
+
+    expect(global.fetch).toHaveBeenCalledTimes(2)
+    expect(provider.status).toBe(ProviderStatus.READY)
+  })
+
   it('restores READY after a new successful response', async () => {
     const provider = create({ expireAfter: LIMIT })
     const onReady = jest.fn()

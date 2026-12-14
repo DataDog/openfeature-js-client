@@ -64,14 +64,14 @@ const logger = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 test.each([
-  ['off', 'datad0g.com'],
-  ['observe', 'datadoghq.com'],
-  ['required', 'datadoghq.com'],
-] as const)('mode %s on %s does not load the verifier chunk', async (mode, site) => {
+  ['off', 'the staging endpoint', {}],
+  ['observe', 'a proxy endpoint', { flaggingProxy: 'https://flags-proxy.example' }],
+  ['required', 'a proxy endpoint', { flaggingProxy: 'https://flags-proxy.example' }],
+] as const)('mode %s on %s does not load the verifier chunk', async (mode, _endpoint, extra) => {
   jest.spyOn(display, 'warn').mockImplementation(() => undefined)
   jest.spyOn(display, 'error').mockImplementation(() => undefined)
   const { controller, loads } = isolatedController()
-  const signing = controller.createResponseSigningController({ mode }, { ...STAGING, site })
+  const signing = controller.createResponseSigningController({ mode }, { ...STAGING, ...extra })
   if (signing) await expect(signing.prepare(URL, HEADERS, '{}')).rejects.toThrow('unsupported-site')
   await settle()
   expect(loads()).toBe(0)

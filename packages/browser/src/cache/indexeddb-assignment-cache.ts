@@ -70,7 +70,7 @@ export class IndexedDBAssignmentCache extends SimpleAssignmentCache {
     this.persistScheduled = false
     return this.enqueue(async () => {
       // Keep a counter so other instances can reject their pre-clear writes.
-      const stored = await this.update((current) => ({ generation: current.generation + 1, entries: [] }))
+      const stored = await this.update(clearedExposures)
       this.storedGeneration = stored.generation
     })
   }
@@ -177,6 +177,11 @@ export class IndexedDBAssignmentCache extends SimpleAssignmentCache {
     }))
     return updated
   }
+}
+
+/** An empty snapshot with a new generation, so that other instances reject their pre-clear writes. */
+export function clearedExposures(value: unknown): StoredExposures {
+  return { generation: readStored(value).generation + 1, entries: [] }
 }
 
 function readStored(value: unknown): StoredExposures {

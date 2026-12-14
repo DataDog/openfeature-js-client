@@ -32,7 +32,7 @@ export const VERIFIER_LOAD_TIMEOUT_MS = 5000
 
 const OBSERVE_UNSUPPORTED_SITE_MESSAGE = `${signingFailureMessage('unsupported-site')} Flags are not verified, and requests are sent without signing.`
 
-/** INTERNAL: no public option builds a controller yet. */
+/** The controller options that `experimentalResponseSigning` gives, and test-only trust. */
 export interface SigningControllerOptions {
   mode: ResponseSigningMode
   /** @internal Tests only: roots and host instead of the endpoint table. */
@@ -52,8 +52,8 @@ export function createResponseSigningController(
   const { mode } = options
   debug.event('signing.configured', () => ({ mode }))
   if (!['off', 'observe', 'required'].includes(mode)) {
-    debug.event('init.failed', () => ({ field: 'responseSigning.mode', reason: 'invalid_signing_mode' }))
-    throw new Error('Invalid response signing mode')
+    debug.event('init.failed', () => ({ field: 'experimentalResponseSigning.mode', reason: 'invalid_signing_mode' }))
+    throw new Error('experimentalResponseSigning.mode must be off, observe, or required')
   }
   if (mode === 'off') return undefined
   // Only an exact endpoint of the table has trust. A custom or proxy endpoint has none, so it is unsupported.

@@ -1,4 +1,4 @@
-import { ChainError, decodeBase64, decodeCertificate, spkiPin } from './certificate'
+import { bundledRoot, ChainError, spkiPin } from './certificate'
 import { type ChainTrust, chainTrustForEndpoint } from './endpoints'
 
 /**
@@ -24,10 +24,14 @@ export async function signingHeaderValue(endpoint: URL): Promise<string | undefi
 export async function signingHeaderValueForTrust(trust: ChainTrust): Promise<string | undefined> {
   const pins: string[] = []
   for (const root of trust.roots) {
+    // A root that fails decodeBase64 or the certificate encoding rules gets no pin. verifyChain skips only the
+    // first kind; with the second, that root fails its encoding rule.
+    const decoded = bundledRoot(root)
+    if (!decoded || decoded instanceof ChainError) continue
     try {
-      pins.push(await spkiPin(decodeCertificate(decodeBase64(root, Number.MAX_SAFE_INTEGER))))
+      pins.push(await spkiPin(decoded))
     } catch (error) {
-      // As verifyChain: a root that does not decode is skipped. Without WebCrypto there is no pin either.
+      // Without WebCrypto there is no pin either.
       if (!(error instanceof ChainError)) throw error
     }
   }

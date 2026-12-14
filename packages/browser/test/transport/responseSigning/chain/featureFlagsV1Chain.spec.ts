@@ -19,12 +19,12 @@ const FILES: Record<string, { sha256: string; cases: number }> = {
   'v1-alg-mixed.json': { sha256: '295c6425484a2c857096c1d91add09ac8abe97410c62b14c3e2b3e4a87b7b48e', cases: 81 },
   'v1-cert-ecdsa.json': { sha256: '969f011dd13a22102f67223dec24d8f2315512b22de00874ebda607b80f8485b', cases: 11 },
   'v1-der.json': { sha256: '5346fad154a96df36a9f06f87beb37b32c709ba2ec5be622fc07a7f665fcd197', cases: 97 },
-  'v1-fuzz-regressions.json': { sha256: '2770352ca7f7ed9cffdefb4023fc290c69869709398594f12b3b8912b45331fb', cases: 83 },
-  'v1-integers.json': { sha256: '4c4165aab1539e2f22f1916e0b741a72fddc2bcc6932d92d5b26eeebb2c003fc', cases: 58 },
+  'v1-fuzz-regressions.json': { sha256: '35f32e25594e2ebbf0f318325fc150ac6d433b4a579b77251b901259a4de484d', cases: 83 },
+  'v1-integers.json': { sha256: 'befb8ab02da65d27dfef178c91d20cbedc3723591be18521c403fcaefece06d0', cases: 63 },
   'v1-limbo.json': { sha256: '88426134267af31abd28fff71a1834a3a7d4b26d5b18ff846de7f759ab606fc8', cases: 297 },
-  'v1-rc-profile.json': { sha256: '78e03ad3cea48d15555b63979e9764119368ac1a64bf469749e4829667a40263', cases: 131 },
-  'v1-rules.json': { sha256: '28bcf6c927cc3e976a2164f1c668886a5f732d8b10c502070e3739fdb0c477fe', cases: 83 },
-  'v1-validity.json': { sha256: '61e495ffba9e6c32dfe875b44391222804187b6226530d7161a8a12f2ea28083', cases: 32 },
+  'v1-rc-profile.json': { sha256: 'cf335afddc0f5a42055135519132d3f951e34f3a311af1595332f47cfb5ea9c8', cases: 131 },
+  'v1-rules.json': { sha256: '5d51463b6dac79042b95adadda1f277420af30063f1f395398b50b1c2d5ed70b', cases: 95 },
+  'v1-validity.json': { sha256: '51f62568c6da7e86114abe4332bcf4ff607ff3c7670fcbd7c62fb81f370cee6d', cases: 32 },
   'v1-wycheproof-p1363.json': {
     sha256: 'db437ab9399e92e1d70e3199dc1c80d92e219f3823d0e23fd05c59cd8ebf1871',
     cases: 262,
@@ -50,7 +50,7 @@ async function run(vector: Case) {
   )
 }
 
-test('the case files match the pinned hashes and counts: 1,135 cases', () => {
+test('the case files match the pinned hashes and counts: 1,152 cases', () => {
   expect(
     readdirSync(CORPUS_DIRECTORY)
       .filter((name) => name.endsWith('.json'))
@@ -61,7 +61,11 @@ test('the case files match the pinned hashes and counts: 1,135 cases', () => {
     expect([name, createHash('sha256').update(raw).digest('hex')]).toEqual([name, sha256])
     expect([name, JSON.parse(raw.toString()).cases.length]).toEqual([name, cases])
   }
-  expect(Object.values(FILES).reduce((total, { cases }) => total + cases, 0)).toBe(1135)
+  expect(Object.values(FILES).reduce((total, { cases }) => total + cases, 0)).toBe(1152)
+})
+
+test.each(Object.entries(FILES))('loadCases returns every case of %s', (name, { cases }) => {
+  expect(loadCases(name)).toHaveLength(cases)
 })
 
 describe.each(Object.keys(FILES))('%s', (name) => {

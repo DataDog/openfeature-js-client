@@ -33,6 +33,11 @@ test('preserves invalid dates in detached snapshots without confusing them with 
   expect(signingContextKey(copy)).not.toBe(signingContextKey({ date: null }))
 })
 
+test('distinguishes null and non-finite numbers in context keys', () => {
+  const keys = [null, NaN, Infinity, -Infinity].map((value) => signingContextKey({ nested: { value } }))
+  expect(new Set(keys).size).toBe(keys.length)
+})
+
 describe('Date-valued signing contexts', () => {
   test.each([
     ['top-level', { d: new Date(0) }, { d: new Date(1) }],
