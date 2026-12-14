@@ -76,7 +76,7 @@ jobs:
         run: yarn test:node-install:with-of
 
       - name: Test node package installation (with minimum OpenFeature)
-        run: OF_SERVER_SDK_VERSION=1.15.0 OF_CORE_VERSION=1.3.0 yarn test:node-install:with-of
+        run: OF_SERVER_SDK_VERSION=1.17.0 OF_CORE_VERSION=1.6.0 yarn test:node-install:with-of
 
       - name: Comment entrypoint bundle sizes
         if: ${{ always() && github.event_name == 'pull_request' }}

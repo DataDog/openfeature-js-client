@@ -2,7 +2,6 @@ import * as root from '@datadog/openfeature-node-server'
 import {
   DatadogNodeServerProvider,
   type DatadogNodeServerProviderOptions,
-  DependencyTelemetrySidecar,
   fetchPrecomputedConfiguration,
   type PrecomputedConfigurationFetchOptions,
   configurationToString as serializePrecomputed,
@@ -37,13 +36,12 @@ export async function loadProvider(
 ) {
   return new DatadogCoreProvider({
     configuration: await fetchRulesConfiguration(fetchOptions),
-    dependencyTelemetrySidecar: new DependencyTelemetrySidecar(),
     ...options,
   })
 }
 
 export async function loadTrackedProvider(fetchOptions: RulesConfigurationFetchOptions) {
-  const tracking = createExposureTracking({ collectDependencyEvaluations: true })
+  const tracking = createExposureTracking()
   const options: DatadogCoreProviderOptions = {
     configuration: await fetchRulesConfiguration(fetchOptions),
     ...tracking.providerOptions,
@@ -63,11 +61,7 @@ export async function loadTrackedProvider(fetchOptions: RulesConfigurationFetchO
 }
 
 export function loadLegacyProviderWithTracking(exposureChannel: DatadogNodeServerProviderOptions['exposureChannel']) {
-  const tracking = createExposureTracking({ collectDependencyEvaluations: true })
-  return new DatadogNodeServerProvider({
-    exposureChannel,
-    dependencyTelemetrySidecar: tracking.providerOptions.dependencyTelemetrySidecar,
-  })
+  return new DatadogNodeServerProvider({ exposureChannel })
 }
 
 // @ts-expect-error: Rules fetching is only exported from the rules-based entrypoint.

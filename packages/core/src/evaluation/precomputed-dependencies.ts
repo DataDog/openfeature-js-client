@@ -5,6 +5,12 @@ import type { FlagKeyObfuscation } from '../configuration/flag-key-obfuscation'
 import { encodePrecomputedFlagKey } from '../configuration/flag-key-obfuscation'
 import { INVALID_PRECOMPUTED_NUMBER } from '../configuration/precomputed-json'
 import { isDependencyEvaluations, isPrecomputedErrorFlag, precomputedFlagIssue } from '../configuration/wire-validation'
+import {
+  createParentEvaluationDetailsWire,
+  EXTENDED_EVALUATION_DETAILS_METADATA_KEY,
+  encodeExtendedEvaluationDetails,
+  rehydrateEvaluationDetails,
+} from './extended-evaluation-details'
 import { getOwnProperty, hasOwnKey } from './getOwnProperty'
 import { createSplitFeatureMetadata, HAS_EVALUATION_FEATURES_METADATA_KEY } from './split-features'
 
@@ -14,12 +20,6 @@ export type PrecomputedDependencyEvaluationDetails = Omit<EvaluationDetails<Flag
   value?: FlagValue
   /** Successful dependencies only; errors are reached-evaluation telemetry. */
   isPresentInAssignment?: boolean
-}
-
-const DEPENDENCY_EVALUATIONS = Symbol.for('@datadog/flagging/precomputed-dependency-evaluations')
-
-type MetadataWithDependencyEvaluations = FlagMetadata & {
-  [DEPENDENCY_EVALUATIONS]?: readonly PrecomputedDependencyEvaluationDetails[]
 }
 
 export function bindPrecomputedDependencyEvaluations(
@@ -61,21 +61,72 @@ export function bindPrecomputedDependencyEvaluations(
     }
     resolved.push(details)
   }
-  Object.defineProperty(metadata, DEPENDENCY_EVALUATIONS, {
-    configurable: false,
-    enumerable: false,
-    value: Object.freeze(resolved),
-    writable: false,
+  const envelope = encodeExtendedEvaluationDetails({
+    version: 1,
+    parentEvaluations: resolved.map((details) =>
+      // Precomputed dependency errors are schema-validated output from the trusted UFC producer.
+      createParentEvaluationDetailsWire(
+        details.flagKey,
+        details,
+        details.isPresentInAssignment === true,
+        details.errorMessage
+      )
+    ),
   })
+  if (envelope !== undefined) metadata[EXTENDED_EVALUATION_DETAILS_METADATA_KEY] = envelope
   return undefined
 }
 
 export function getPrecomputedDependencyEvaluations(details: {
   flagMetadata?: FlagMetadata
 }): readonly PrecomputedDependencyEvaluationDetails[] {
-  return details.flagMetadata
-    ? ((details.flagMetadata as MetadataWithDependencyEvaluations)[DEPENDENCY_EVALUATIONS] ?? [])
-    : []
+  if (details.flagMetadata === undefined) return []
+  const evaluatedAtMs = details.flagMetadata.__dd_eval_timestamp_ms
+  const observeFullEvaluationData = details.flagMetadata.__dd_observe_full_evaluation_data
+  return rehydrateEvaluationDetails({
+    flagKey: '',
+    value: false,
+    reason: 'UNKNOWN',
+    flagMetadata: details.flagMetadata,
+  }).parentEvaluations.map((parent) => ({
+    flagKey: parent.flagKey,
+    ...(parent.value === undefined ? {} : { value: parent.value }),
+    ...(parent.variant === undefined ? {} : { variant: parent.variant }),
+    reason: parent.reason,
+    ...(parent.errorCode === undefined ? {} : { errorCode: parent.errorCode }),
+    ...(parent.errorMessage === undefined ? {} : { errorMessage: parent.errorMessage }),
+    ...(parent.reason === 'ERROR' ? {} : { isPresentInAssignment: parent.isPresentInAssignment }),
+    flagMetadata: {
+      ...(typeof evaluatedAtMs === 'number' ? { __dd_eval_timestamp_ms: evaluatedAtMs } : {}),
+      ...(typeof observeFullEvaluationData === 'boolean'
+        ? { __dd_observe_full_evaluation_data: observeFullEvaluationData }
+        : {}),
+      ...(parent.allocationKey === undefined
+        ? {}
+        : {
+            __dd_allocation_key: parent.allocationKey,
+            allocationKey: parent.allocationKey,
+          }),
+      ...(parent.serialId === undefined ? {} : { __dd_split_serial_id: parent.serialId }),
+      ...(parent.reason === 'ERROR' ? {} : { __dd_do_log: parent.doLog, doLog: parent.doLog }),
+      ...featureMetadata(parent.features),
+    },
+  }))
+}
+
+function featureMetadata(features: ReturnType<typeof rehydrateEvaluationDetails>['features']): FlagMetadata {
+  const metadata: FlagMetadata = {}
+  for (const [route, prefix] of [
+    ['publicHook', '__dd_feature.'],
+    ['exposureEvent', '__dd_exposure_feature.'],
+    ['evaluationEvent', '__dd_evaluation_feature.'],
+  ] as const) {
+    const values = features?.[route]
+    if (values === undefined) continue
+    for (const [key, value] of Object.entries(values)) metadata[`${prefix}${key}`] = value
+  }
+  if (features?.evaluationEvent !== undefined) metadata.__dd_has_evaluation_features = true
+  return metadata
 }
 
 function toEvaluationDetails(
@@ -143,6 +194,7 @@ function toEvaluationDetails(
       __dd_do_log: flag.doLog,
       allocationKey: flag.allocationKey,
       doLog: flag.doLog,
+      variationType: flag.variationType,
       ...(typeof flag.serialId === 'number' ? { __dd_split_serial_id: flag.serialId } : {}),
       ...featureEntries,
       ...(hasEvaluationFeatures ? { [HAS_EVALUATION_FEATURES_METADATA_KEY]: true } : {}),

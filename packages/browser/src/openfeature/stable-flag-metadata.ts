@@ -1,5 +1,4 @@
 import type { FlagMetadata } from '@openfeature/web-sdk'
-import { getPrecomputedDependencyEvaluations } from './precomputed-dependencies'
 
 // The key that @datadog/flagging-core stamps on every evaluation, and that its
 // FlagEvaluationAggregator reads.
@@ -20,9 +19,6 @@ const EVALUATION_TIMESTAMP_METADATA_KEY = '__dd_eval_timestamp_ms'
  */
 export function omitEvaluationTimestamp<T extends { flagMetadata?: FlagMetadata }>(result: T): T {
   removeEvaluationTimestamp(result.flagMetadata)
-  for (const dependency of getPrecomputedDependencyEvaluations(result)) {
-    removeEvaluationTimestamp(dependency.flagMetadata)
-  }
   return result
 }
 

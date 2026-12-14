@@ -199,22 +199,69 @@ describe('Exposures End-to-End', () => {
         dependencyFlags
       )
 
+      const rootDetails = {
+        flagKey: 'root',
+        value: true,
+        variant: 'root-on',
+        reason: 'TARGETING_MATCH' as const,
+        flagMetadata,
+      }
+      stampExposureCacheVerdict(rootDetails, { targetingKey: 'subject' }, cache)
+
       tracking.hooks[0].finally!(
         {
           context: { targetingKey: 'subject' },
           providerMetadata: new DatadogCoreProvider().metadata,
         } as HookContext,
-        {
+        rootDetails
+      )
+
+      // Only the three immutable evaluation-time verdicts read the cache.
+      expect(hasSpy).toHaveBeenCalledTimes(3)
+      // Cache insertion follows successful delivery; the valid later parent is
+      // still recorded after the earlier parent throws.
+      expect(setSpy.mock.calls.map(([entry]) => entry.flag.key)).toEqual(['rejected', 'root'])
+    } finally {
+      await tracking.shutdown?.()
+    }
+  })
+
+  it('preserves an explicit root miss across repeated evaluations and configuration refreshes', async () => {
+    fetchMock.mockResolvedValue({ ok: true, status: 200 })
+    const tracking = createDatadogExposureLoggingHook(baseProviderConfig)
+    await tracking.initialize()
+    try {
+      const evaluate = (configurationId: string) => {
+        const details: EvaluationDetails<boolean> = {
           flagKey: 'root',
           value: true,
           variant: 'root-on',
           reason: 'TARGETING_MATCH',
-          flagMetadata,
+          flagMetadata: {
+            allocationKey: 'root-allocation',
+            doLog: true,
+            __dd_core_configuration_id: configurationId,
+          },
         }
-      )
+        stampExposureCacheVerdict(details, { targetingKey: 'subject' }, tracking.exposureCache)
+        tracking.hooks[0].finally!(
+          {
+            context: { targetingKey: 'subject' },
+            providerMetadata: new DatadogCoreProvider().metadata,
+          } as HookContext,
+          details
+        )
+      }
 
-      expect(hasSpy).toHaveBeenCalledTimes(3)
-      expect(setSpy.mock.calls.map(([entry]) => entry.flag.key)).toEqual(['rejected', 'root'])
+      evaluate('snapshot-1')
+      evaluate('snapshot-1')
+      triggerBatch()
+      expect(parseExposureEvents(getExposuresCalls()[0][1].body)).toHaveLength(1)
+
+      evaluate('snapshot-2')
+      triggerBatch()
+      expect(getExposuresCalls()).toHaveLength(2)
+      expect(parseExposureEvents(getExposuresCalls()[1][1].body)).toHaveLength(1)
     } finally {
       await tracking.shutdown?.()
     }

@@ -5,6 +5,7 @@ import type {
   FlagMetadata,
   FlagValue,
 } from '@openfeature/core'
+import type { DatadogFlagEvaluationDetails } from '../evaluation/extended-evaluation-details'
 import {
   type FeatureValue,
   featuresWithPrefix,
@@ -114,6 +115,50 @@ export class FlagEvaluationAggregator {
     }))
   }
 
+  /** Aggregate a stateless Datadog evaluation record without synthetic OpenFeature metadata. */
+  addDatadogEvaluation(context: EvaluationContext, details: DatadogFlagEvaluationDetails, error?: string): void {
+    const detailLevel = details.telemetryPolicy.evaluations
+    if (detailLevel === 'NONE') {
+      return
+    }
+    const observeFullData = detailLevel === 'FULL'
+    const capturedContext = detailLevel === 'ANONYMOUS' ? {} : captureEvaluationContext(context, observeFullData)
+    const sanitizedError = sanitizeEvaluationError(
+      error ?? details.errorCode ?? (details.reason === 'ERROR' ? 'GENERAL' : undefined)
+    )
+    const runtimeDefaultUsed = isDatadogRuntimeDefaultUsed(details)
+    const identity = {
+      flagKey: details.flagKey,
+      variantKey: details.variant,
+      allocationKey: details.allocationKey,
+      targetingRuleKey: details.targetingRuleKey,
+      ...capturedContext,
+      features: canonicalFeatureMap(details.features?.evaluationEvent),
+      error: sanitizedError,
+      runtimeDefaultUsed,
+    }
+    const keyString = `${detailLevel}:${getMD5Hash(JSON.stringify(identity))}`
+    const existingData = this.aggregatedData.get(keyString)
+    if (existingData) {
+      existingData.count++
+      existingData.lastEvaluation = details.evaluatedAtMs as TimeStamp
+    } else {
+      this.aggregatedData.set(keyString, {
+        ...identity,
+        count: 1,
+        firstEvaluation: details.evaluatedAtMs as TimeStamp,
+        lastEvaluation: details.evaluatedAtMs as TimeStamp,
+        runtimeDefaultUsed,
+      })
+    }
+    this.notify(() => ({
+      type: 'add',
+      aggregationId: `${this.generation}:${keyString}`,
+      aggregationSize: this.aggregatedData.size,
+      data: this.aggregatedData.get(keyString)!,
+    }))
+  }
+
   private notify(fields: () => AggregationDiagnostic): void {
     if (this.observe) {
       try {
@@ -166,6 +211,15 @@ function canonicalEvaluationFeatures(metadata: FlagMetadata | undefined): Record
   return canonical
 }
 
+function canonicalFeatureMap(
+  features: Record<string, FeatureValue> | undefined
+): Record<string, FeatureValue> | undefined {
+  if (features === undefined) return undefined
+  const canonical: Record<string, FeatureValue> = Object.create(null)
+  for (const key of Object.keys(features).sort()) canonical[key] = features[key]
+  return canonical
+}
+
 function getEvaluationTimestamp<T extends FlagValue>(details: EvaluationDetails<T>): TimeStamp {
   const metadataTimestamp = details.flagMetadata?.[EVALUATION_TIMESTAMP_METADATA_KEY]
   return Number.isFinite(metadataTimestamp) ? (metadataTimestamp as TimeStamp) : timeStampNow()
@@ -178,4 +232,9 @@ function isRuntimeDefaultUsed<T extends FlagValue>(details: EvaluationDetails<T>
   // variant, so nullish variant is the SDK-visible signal that the caller's default
   // value was returned.
   return details.variant == null
+}
+
+function isDatadogRuntimeDefaultUsed(details: DatadogFlagEvaluationDetails): boolean {
+  if (details.errorCode !== undefined || details.reason === 'ERROR') return true
+  return details.reason === 'DEFAULT' && details.variant == null && details.allocationKey == null
 }

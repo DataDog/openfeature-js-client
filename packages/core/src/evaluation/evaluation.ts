@@ -32,6 +32,11 @@ import {
   experimentationOptOutPolicy,
   INVALID_EXPERIMENTATION_OPT_OUT,
 } from './experimentation-opt-out'
+import {
+  createParentEvaluationDetailsWire,
+  EXTENDED_EVALUATION_DETAILS_METADATA_KEY,
+  encodeExtendedEvaluationDetails,
+} from './extended-evaluation-details'
 import { evaluatePrecomputedConfiguration } from './precomputed-evaluation'
 import type { FlagEvaluation, ResolveFlagEvaluation } from './rules'
 import { type Flag, type UniversalFlagConfigurationV1, variantTypeToFlagValueType } from './ufc-v1'
@@ -195,7 +200,7 @@ export function evaluateRulesBasedConfiguration<T extends FlagValueType>(
     context,
     logger,
     experimentationOptOutMode,
-    { collectDependencyEvaluations: false, collectDependencyExposures: false, diagnostics }
+    { collectDependencyEvaluations: true, collectDependencyExposures: true, diagnostics }
   ).details
 }
 
@@ -265,10 +270,50 @@ export function evaluateRulesBasedConfigurationWithTrace<T extends FlagValueType
       dependencyExposures: [],
     }
   }
-  return {
+  const completed = {
     ...trace,
     details: { ...trace.details, flagMetadata: { ...trace.details.flagMetadata, ...metadata } },
   }
+  if (options.collectDependencyEvaluations === false || completed.dependencyEvaluations.length === 0) return completed
+  const selected = new Set(completed.dependencyExposures.map(({ flagKey }) => flagKey))
+  const envelope = encodeExtendedEvaluationDetails({
+    version: 1,
+    parentEvaluations: completed.dependencyEvaluations.map(({ flagKey, details }) =>
+      createParentEvaluationDetailsWire(
+        flagKey,
+        details,
+        selected.has(flagKey),
+        sanitizeDependencyErrorMessage(details.errorMessage)
+      )
+    ),
+  })
+  if (envelope === undefined) return completed
+  return {
+    ...completed,
+    details: {
+      ...completed.details,
+      flagMetadata: {
+        ...completed.details.flagMetadata,
+        [EXTENDED_EVALUATION_DETAILS_METADATA_KEY]: envelope,
+      },
+    },
+  }
+}
+
+/** Retain only evaluator-authored dependency diagnostics; never transport arbitrary caught exception text. */
+function sanitizeDependencyErrorMessage(message: string | undefined): string | undefined {
+  if (message === undefined) return undefined
+  const stableSuffixes = [
+    'prerequisite flag is missing',
+    'prerequisite flag evaluation failed',
+    'prerequisite flag evaluation returned no variant',
+    'maximum flag dependency depth exceeded',
+    'flag dependency cycle detected',
+    'Targeting key is required for split evaluation',
+  ]
+  return stableSuffixes.some((suffix) => message === suffix || message.endsWith(`failed: ${suffix}`))
+    ? message
+    : undefined
 }
 
 function evaluateRules<T extends FlagValueType>(

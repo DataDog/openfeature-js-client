@@ -54,18 +54,23 @@ async function run() {
       context
     )
   } else {
-    const provider = new DatadogCoreProvider({ enableEvaluationTelemetryOptOutParameter: activated, debugMode })
-    coreProvider = provider
-    const configuration =
-      mode === 'rules' ? configurationFromString(JSON.stringify(rulesWire)) : await fetchAssignments(context)
-    provider.setConfiguration(configuration)
-    await OpenFeature.setProviderAndWait(wrapProvider(provider), context)
     tracking = composeDatadogTrackingHooks(
       createDatadogEvaluationLoggingHook(options),
       createDatadogExposureLoggingHook(options),
       createDatadogRumTrackingHook({ debugMode })
     )
     await tracking.initialize()
+    const provider = new DatadogCoreProvider({
+      enableEvaluationTelemetryOptOutParameter: activated,
+      debugMode,
+      exposureCache: tracking.exposureCache,
+    })
+    coreProvider = provider
+    const configuration =
+      mode === 'rules' ? configurationFromString(JSON.stringify(rulesWire)) : await fetchAssignments(context)
+    if (configuration.rules) configuration.rules.response.observeFullEvaluationData = true
+    provider.setConfiguration(configuration)
+    await OpenFeature.setProviderAndWait(wrapProvider(provider), context)
     client.addHooks(...tracking.hooks)
   }
   let customerHooks = 0

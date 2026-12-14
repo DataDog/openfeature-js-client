@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import { getGlobalObject } from '@datadog/browser-core'
 import type { FlagEvaluationEvent } from '@datadog/flagging-core'
 import {
@@ -21,13 +20,21 @@ import {
   DatadogDevtools,
   type DatadogTrackingHooks,
 } from '../../src/rules-based'
-import precomputedResponse from '../data/precomputed-v1.json'
+import precomputedResponseFixture from '../data/precomputed-v1.json'
 import rulesWire from '../data/rules-v1-wire.json'
 import { createDeferred } from '../transport/fetchTestUtils'
 
 const domain = 'evaluation-telemetry-opt-out'
 const attribute = 'dd_evaluation_telemetry_opt_out'
 const options = { clientToken: 'local-token', env: 'test', flagEvaluationTrackingInterval: 1000 }
+const precomputedResponse = structuredClone(precomputedResponseFixture)
+Object.assign(precomputedResponse.data.attributes, { observeFullEvaluationData: true })
+
+function fullRulesConfiguration() {
+  const configuration = configurationFromString(JSON.stringify(rulesWire))
+  if (configuration.rules) configuration.rules.response.observeFullEvaluationData = true
+  return configuration
+}
 
 describe('evaluation telemetry opt-out', () => {
   let originalFetch: typeof globalThis.fetch
@@ -75,11 +82,21 @@ describe('evaluation telemetry opt-out', () => {
         })
         await OpenFeature.setProviderAndWait(domain, provider, context)
       } else {
-        const provider = new DatadogCoreProvider({ enableEvaluationTelemetryOptOutParameter: activated })
+        const exposure = createDatadogExposureLoggingHook(options)
+        tracking = composeDatadogTrackingHooks(
+          createDatadogEvaluationLoggingHook(options),
+          exposure,
+          createDatadogRumTrackingHook()
+        )
+        await tracking.initialize()
+        const provider = new DatadogCoreProvider({
+          enableEvaluationTelemetryOptOutParameter: activated,
+          exposureCache: exposure.exposureCache,
+        })
         coreProvider = provider
         provider.setConfiguration(
           mode === 'rules'
-            ? configurationFromString(JSON.stringify(rulesWire))
+            ? fullRulesConfiguration()
             : configurationFromString(
                 JSON.stringify({
                   version: 1,
@@ -91,12 +108,6 @@ describe('evaluation telemetry opt-out', () => {
               )
         )
         await OpenFeature.setProviderAndWait(domain, provider, context)
-        tracking = composeDatadogTrackingHooks(
-          createDatadogEvaluationLoggingHook(options),
-          createDatadogExposureLoggingHook(options),
-          createDatadogRumTrackingHook()
-        )
-        await tracking.initialize()
         client.addHooks(...tracking.hooks)
       }
       return client
@@ -109,9 +120,10 @@ describe('evaluation telemetry opt-out', () => {
       expect(client.getBooleanDetails('missing', false).errorCode).toBe('FLAG_NOT_FOUND')
       expect(client.getStringDetails(flag, 'fallback').errorCode).toBe('TYPE_MISMATCH')
       jest.advanceTimersByTime(31_000)
-      expect(evaluationCount()).toBe(activated ? 0 : 4)
+      expect(evaluationCount()).toBe(4)
+      if (activated) expectAnonymousEvaluations()
       expect(events('exposures')).toHaveLength(1)
-      expect(rum).toHaveBeenCalledTimes(activated ? 0 : 2)
+      expect(rum).toHaveBeenCalledTimes(2)
     })
 
     it.each([undefined, false, null, 'true', 1, 0, [true], { enabled: true }])(
@@ -126,7 +138,7 @@ describe('evaluation telemetry opt-out', () => {
       }
     )
 
-    it('suppresses error telemetry when a customer before hook throws', async () => {
+    it('anonymizes error telemetry when a customer before hook throws', async () => {
       const client = await initialize(true, true)
       const customerFinally = jest.fn()
       client.addHooks({
@@ -137,7 +149,8 @@ describe('evaluation telemetry opt-out', () => {
       })
       expect(client.getBooleanDetails(flag, false)).toMatchObject({ value: false, errorCode: 'GENERAL' })
       jest.advanceTimersByTime(31_000)
-      expect(evaluationCount()).toBe(0)
+      expect(evaluationCount()).toBe(1)
+      expectAnonymousEvaluations()
       expect(events('exposures')).toHaveLength(0)
       expect(customerFinally).toHaveBeenCalledTimes(1)
     })
@@ -162,9 +175,9 @@ describe('evaluation telemetry opt-out', () => {
       await update(false)
       expect(client.getBooleanValue(flag, false)).toBe(true)
       jest.advanceTimersByTime(31_000)
-      expect(evaluationCount()).toBe(2)
+      expect(evaluationCount()).toBe(3)
       expect(events('exposures')).toHaveLength(2)
-      expect(rum).toHaveBeenCalledTimes(2)
+      expect(rum).toHaveBeenCalledTimes(3)
       // Explicit application instrumentation remains outside this control.
       getGlobalObject<{ DD_RUM?: DDRum }>().DD_RUM?.addFeatureFlagEvaluation('manual-flag', 'manual-value')
       expect(rum).toHaveBeenLastCalledWith('manual-flag', 'manual-value')
@@ -178,7 +191,7 @@ describe('evaluation telemetry opt-out', () => {
     [true, true],
   ])('preserves opt-out through MultiProvider with activation=%s, nested=%s', async (activated, nested) => {
     const provider = new DatadogCoreProvider({ enableEvaluationTelemetryOptOutParameter: activated })
-    provider.setConfiguration(configurationFromString(JSON.stringify(rulesWire)))
+    provider.setConfiguration(fullRulesConfiguration())
     const inner = new MultiProvider([{ provider }])
     await OpenFeature.setProviderAndWait(domain, nested ? new MultiProvider([{ provider: inner }]) : inner, {
       targetingKey: 'user',
@@ -201,8 +214,9 @@ describe('evaluation telemetry opt-out', () => {
     })
     expect(client.getBooleanDetails('test-flag', false)).toMatchObject({ value: false, reason: 'ERROR' })
     jest.advanceTimersByTime(31_000)
-    expect(evaluationCount()).toBe(activated ? 0 : 2)
-    expect(rum).toHaveBeenCalledTimes(activated ? 0 : 1)
+    expect(evaluationCount()).toBe(2)
+    if (activated) expectAnonymousEvaluations()
+    expect(rum).toHaveBeenCalledTimes(1)
     expect(events('exposures')).toEqual([])
   })
 
@@ -241,7 +255,7 @@ describe('evaluation telemetry opt-out', () => {
       return provider
     }
     const provider = new MultiProvider([
-      { provider: createChild('suppressed', true) },
+      { provider: createChild('anonymous', true) },
       { provider: createChild('reported', false) },
     ])
     await OpenFeature.setProviderAndWait(domain, provider, context)
@@ -250,12 +264,17 @@ describe('evaluation telemetry opt-out', () => {
     const client = OpenFeature.getClient(domain)
     client.addHooks(...tracking.hooks)
 
-    expect(client.getBooleanValue('suppressed', false)).toBe(true)
+    expect(client.getBooleanValue('anonymous', false)).toBe(true)
     expect(client.getBooleanValue('reported', false)).toBe(true)
     jest.advanceTimersByTime(31_000)
-    expect(evaluationCount()).toBe(1)
-    expect(rum).toHaveBeenCalledTimes(1)
-    expect(rum).toHaveBeenCalledWith('reported', 'variation-124')
+    expect(evaluationCount()).toBe(2)
+    expect(evaluations().find((event) => event.flag.key === 'anonymous')).toEqual(
+      expect.not.objectContaining({ targeting_key: expect.anything() })
+    )
+    expect(rum.mock.calls).toEqual([
+      ['anonymous', 'variation-124'],
+      ['reported', 'variation-124'],
+    ])
   })
 
   it.each([false, true])('binds built-in online hooks through MultiProvider with activation=%s', async (activated) => {
@@ -272,14 +291,15 @@ describe('evaluation telemetry opt-out', () => {
     })
     expect(OpenFeature.getClient(domain).getBooleanValue('boolean-flag', false)).toBe(true)
     jest.advanceTimersByTime(31_000)
-    expect(evaluationCount()).toBe(activated ? 0 : 1)
-    expect(rum).toHaveBeenCalledTimes(activated ? 0 : 1)
+    expect(evaluationCount()).toBe(1)
+    if (activated) expectAnonymousEvaluations()
+    expect(rum).toHaveBeenCalledTimes(1)
     expect(events('exposures')).toEqual([])
   })
 
   it('does not apply a Datadog child policy to an unrelated provider result', async () => {
     const datadog = new DatadogCoreProvider({ enableEvaluationTelemetryOptOutParameter: true })
-    datadog.setConfiguration(configurationFromString(JSON.stringify(rulesWire)))
+    datadog.setConfiguration(fullRulesConfiguration())
     const fallback = new InMemoryProvider({
       unrelated: { defaultVariant: 'on', variants: { on: true }, disabled: false },
     })
@@ -298,12 +318,14 @@ describe('evaluation telemetry opt-out', () => {
       reason: 'STATIC',
     })
     jest.advanceTimersByTime(31_000)
+    // An unrelated provider has no Datadog FULL policy metadata. Its
+    // pseudonymous evaluation event and RUM tracking remain admissible.
     expect(rum).toHaveBeenCalledWith('unrelated', 'on')
     expect(evaluationCount()).toBe(1)
   })
 
   it.each([false, true])('allows rules to target the attribute with activation=%s', async (activated) => {
-    const configuration = configurationFromString(JSON.stringify(rulesWire))
+    const configuration = fullRulesConfiguration()
     const rules = configuration.rules!.response
     rules.strings = rules.strings.map((value) => (value === 'country' ? attribute : value === 'US' ? 'true' : value))
     rules.regexes = rules.regexes.map((value) => (value === '^US$' ? '^true$' : value))
@@ -342,16 +364,17 @@ describe('evaluation telemetry opt-out', () => {
     expect(client.getBooleanValue('boolean-flag', false)).toBe(true)
     await update
     jest.advanceTimersByTime(31_000)
-    expect(evaluationCount()).toBe(0)
-    expect(rum).not.toHaveBeenCalled()
+    expect(evaluationCount()).toBe(1)
+    expectAnonymousEvaluations()
+    expect(rum).toHaveBeenCalledTimes(1)
     expect(events('exposures')).toHaveLength(1)
     expect(fetchAssignments).toHaveBeenCalledTimes(2)
 
     client.clearHooks()
     expect(client.getBooleanValue('boolean-flag', false)).toBe(true)
     jest.advanceTimersByTime(31_000)
-    expect(evaluationCount()).toBe(1)
-    expect(rum).toHaveBeenCalledTimes(1)
+    expect(evaluationCount()).toBe(2)
+    expect(rum).toHaveBeenCalledTimes(2)
   })
 
   it('refreshes the full context and keeps telemetry suppressed when that refresh fails', async () => {
@@ -385,14 +408,15 @@ describe('evaluation telemetry opt-out', () => {
     // The online provider preserves its previous assignment after transport failure.
     expect(client.getBooleanValue('boolean-flag', false)).toBe(true)
     jest.advanceTimersByTime(31_000)
-    expect(evaluationCount()).toBe(0)
+    expect(evaluationCount()).toBe(2)
+    expectAnonymousEvaluations()
     expect(events('exposures')).toHaveLength(1)
 
     await OpenFeature.setContext(domain, context)
     expect(client.getBooleanValue('boolean-flag', false)).toBe(true)
     expect(fetchAssignments).toHaveBeenCalledTimes(4)
     jest.advanceTimersByTime(31_000)
-    expect(evaluationCount()).toBe(1)
+    expect(evaluationCount()).toBe(3)
   })
 
   it.each([
@@ -421,14 +445,16 @@ describe('evaluation telemetry opt-out', () => {
     await OpenFeature.setProviderAndWait(domain, provider, { targetingKey: 'A', [attribute]: true })
     const client = OpenFeature.getClient(domain)
     const nextContext = { targetingKey: nextSubject, [attribute]: false }
-    const suppressed = activated && nextSubject !== 'A'
+    // Until the refreshed assignment is accepted, telemetry follows the
+    // context that produced the active assignment (A opted out). RUM remains
+    // admissible for both anonymous and full evaluation policies.
     const update = OpenFeature.setContext(domain, nextContext)
 
     expect(provider.status).toBe(ProviderStatus.RECONCILING)
     expect(client.getBooleanDetails('boolean-flag', false)).toMatchObject({ value: true, variant: 'variation-124' })
     jest.advanceTimersByTime(31_000)
-    expect(evaluationCount()).toBe(suppressed ? 0 : 1)
-    expect(rum).toHaveBeenCalledTimes(suppressed ? 0 : 1)
+    expect(evaluationCount()).toBe(1)
+    expect(rum).toHaveBeenCalledTimes(1)
     expect(events('exposures')).toHaveLength(1)
 
     pending.resolve({ ok: false, statusText: 'offline', text: async () => JSON.stringify(responseB) })
@@ -436,19 +462,19 @@ describe('evaluation telemetry opt-out', () => {
     expect(provider.status).toBe(ProviderStatus.ERROR)
     expect(client.getBooleanDetails('boolean-flag', false)).toMatchObject({ value: true, variant: 'variation-124' })
     jest.advanceTimersByTime(31_000)
-    expect(evaluationCount()).toBe(suppressed ? 0 : 2)
-    expect(rum).toHaveBeenCalledTimes(suppressed ? 0 : 2)
+    expect(evaluationCount()).toBe(2)
+    expect(rum).toHaveBeenCalledTimes(2)
     expect(events('exposures')).toHaveLength(1)
 
     await OpenFeature.setContext(domain, nextContext)
     expect(provider.status).toBe(ProviderStatus.READY)
     expect(client.getBooleanDetails('boolean-flag', true)).toMatchObject({ value: false, variant: 'B-variant' })
     jest.advanceTimersByTime(31_000)
-    expect(evaluationCount()).toBe(suppressed ? 1 : 3)
-    expect(rum).toHaveBeenCalledTimes(suppressed ? 1 : 3)
+    expect(evaluationCount()).toBe(3)
+    expect(rum).toHaveBeenCalledTimes(3)
     expect(evaluations().slice(-1)[0]).toMatchObject({
-      targeting_key: `sha256_${createHash('sha256').update(nextSubject).digest('hex')}`,
-      context: expect.not.objectContaining({ evaluation: expect.anything() }),
+      targeting_key: nextSubject,
+      context: expect.objectContaining({ evaluation: { [attribute]: false } }),
       evaluation_count: 1,
     })
     expect(events('exposures')).toHaveLength(2)
@@ -472,7 +498,8 @@ describe('evaluation telemetry opt-out', () => {
     expect(OpenFeature.getClient(domain).getBooleanValue('boolean-flag', false)).toBe(true)
     jest.advanceTimersByTime(31_000)
     expect(evaluationCount()).toBe(1)
-    expect(rum).toHaveBeenCalledTimes(1)
+    expectAnonymousEvaluations()
+    expect(rum).toHaveBeenCalledWith('boolean-flag', 'variation-124')
     expect(events('exposures')).toHaveLength(1)
     pendingA.resolve({ ok: true, text: async () => JSON.stringify(await precomputedResponse) })
     pendingB.resolve({ ok: true, text: async () => JSON.stringify(await precomputedResponse) })
@@ -498,7 +525,8 @@ describe('evaluation telemetry opt-out', () => {
     expect(client.getBooleanValue('boolean-flag', false)).toBe(true)
     expect(fetchAssignments).toHaveBeenCalledTimes(2)
     jest.advanceTimersByTime(31_000)
-    expect(evaluationCount()).toBe(0)
+    expect(evaluationCount()).toBe(2)
+    expectAnonymousEvaluations()
 
     const other = new DatadogProvider({
       ...options,
@@ -509,8 +537,8 @@ describe('evaluation telemetry opt-out', () => {
     await OpenFeature.setProviderAndWait('other-opt-out-provider', other, { targetingKey: 'other', [attribute]: true })
     expect(OpenFeature.getClient('other-opt-out-provider').getBooleanValue('boolean-flag', false)).toBe(true)
     jest.advanceTimersByTime(31_000)
-    expect(evaluationCount()).toBe(1)
-    expect(evaluations()[0].targeting_key).toBe(`sha256_${createHash('sha256').update('other').digest('hex')}`)
+    expect(evaluationCount()).toBe(3)
+    expect(evaluations().slice(-1)[0].targeting_key).toBe('other')
   })
 
   it('preserves opt-out through the Datadog developer-tools wrapper', async () => {
@@ -526,9 +554,10 @@ describe('evaluation telemetry opt-out', () => {
     await OpenFeature.setProviderAndWait(domain, provider, { targetingKey: 'user', [attribute]: true })
     expect(OpenFeature.getClient(domain).getBooleanValue('boolean-flag', false)).toBe(true)
     jest.advanceTimersByTime(31_000)
-    expect(evaluationCount()).toBe(0)
+    expect(evaluationCount()).toBe(1)
+    expectAnonymousEvaluations()
     expect(events('exposures')).toHaveLength(1)
-    expect(rum).not.toHaveBeenCalled()
+    expect(rum).toHaveBeenCalledWith('boolean-flag', 'variation-124')
   })
 
   it.each([false, true])('counts emissions with activation=%s and boolean true', async (activated) => {
@@ -556,9 +585,10 @@ describe('evaluation telemetry opt-out', () => {
     expect(client.getStringValue('boolean-flag', 'fallback')).toBe('fallback')
     jest.advanceTimersByTime(31_000)
 
-    expect(evaluations().reduce((count, event) => count + event.evaluation_count, 0)).toBe(activated ? 0 : 4)
+    expect(evaluations().reduce((count, event) => count + event.evaluation_count, 0)).toBe(4)
+    if (activated) expectAnonymousEvaluations()
     expect(events('exposures')).toHaveLength(1)
-    expect(rum).toHaveBeenCalledTimes(activated ? 0 : 2)
+    expect(rum).toHaveBeenCalledTimes(2)
     expect(customerHook).toHaveBeenCalledTimes(4)
     expect(fetchAssignments).toHaveBeenCalledTimes(1)
     expect(fetchAssignments.mock.calls[0][1].body.includes(attribute)).toBe(true)
@@ -591,7 +621,8 @@ describe('evaluation telemetry opt-out', () => {
       reason: 'ERROR',
     })
     jest.advanceTimersByTime(31_000)
-    expect(evaluationCount()).toBe(optedOut ? 0 : 1)
+    expect(evaluationCount()).toBe(1)
+    if (optedOut) expectAnonymousEvaluations()
   })
 
   function events(track: string): Record<string, unknown>[] {
@@ -611,5 +642,13 @@ describe('evaluation telemetry opt-out', () => {
 
   function evaluationCount(): number {
     return evaluations().reduce((count, event) => count + event.evaluation_count, 0)
+  }
+
+  function expectAnonymousEvaluations(): void {
+    expect(evaluations().length).toBeGreaterThan(0)
+    for (const event of evaluations()) {
+      expect(event).not.toHaveProperty('targeting_key')
+      expect(event.context).not.toHaveProperty('evaluation')
+    }
   }
 })

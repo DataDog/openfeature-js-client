@@ -15,8 +15,17 @@ import {
   ExposureHook,
   type FlaggingInitConfiguration,
 } from '../../src/rules-based'
-import precomputedResponse from '../data/precomputed-v1.json'
+import precomputedResponseFixture from '../data/precomputed-v1.json'
 import rulesWire from '../data/rules-v1-wire.json'
+
+const precomputedResponse = structuredClone(precomputedResponseFixture)
+Object.assign(precomputedResponse.data.attributes, { observeFullEvaluationData: true })
+
+function fullRulesConfiguration() {
+  const configuration = configurationFromString(JSON.stringify(rulesWire))
+  if (configuration.rules) configuration.rules.response.observeFullEvaluationData = true
+  return configuration
+}
 
 const tracking = {
   clientToken: 'recording-token',
@@ -242,7 +251,7 @@ describe('per-provider recording options', () => {
       )
       const createProvider = async (domain: string, options: DatadogCoreProviderConfiguration = {}) => {
         const provider = new DatadogCoreProvider({ exposureCache: exposureLogging.exposureCache, ...options })
-        provider.setConfiguration(configurationFromString(JSON.stringify(rulesWire)))
+        provider.setConfiguration(fullRulesConfiguration())
         await OpenFeature.setProviderAndWait(domain, provider, context)
         return OpenFeature.getClient(domain)
       }
@@ -296,7 +305,7 @@ describe('per-provider recording options', () => {
     it('applies both options through DatadogDevtools', async () => {
       const { exposureCache } = await setup()
       const inner = new DatadogCoreProvider({ exposureCache, recordExposures: false, trackEvaluations: false })
-      inner.setConfiguration(configurationFromString(JSON.stringify(rulesWire)))
+      inner.setConfiguration(fullRulesConfiguration())
       await OpenFeature.setProviderAndWait('devtools-peek', new DatadogDevtools(inner), context)
 
       expect(OpenFeature.getClient('devtools-peek').getBooleanValue('test-flag', false)).toBe(true)

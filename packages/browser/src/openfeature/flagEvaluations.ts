@@ -1,5 +1,10 @@
 import { addTelemetryDebug, type Context } from '@datadog/browser-core'
-import { FlagEvaluationAggregator, type FlagEvaluationEvent } from '@datadog/flagging-core'
+import {
+  type DatadogFlagEvaluationDetails,
+  FlagEvaluationAggregator,
+  type FlagEvaluationEvent,
+  rehydrateEvaluationDetails,
+} from '@datadog/flagging-core'
 import {
   ErrorCode,
   type EvaluationContext,
@@ -16,11 +21,18 @@ import {
   withEvaluationTelemetryPolicy,
 } from './evaluation-telemetry-policy'
 import { createFlagEvaluationTransport, type FlagEvaluationTransport } from './flagEvaluationTransport'
-import { getPrecomputedDependencyEvaluations } from './precomputed-dependencies'
 import type { DatadogTrackingHooks, DatadogTrackingHooksOptions, ManagedTrackingHook } from './tracking'
 import { composeDatadogTrackingHooks, createTrackingHookController } from './tracking'
 
 let aggregationInstances = 0
+const RETAINED_PARENT_EVALUATIONS = '__dd_retained_parent_evaluations'
+
+type RetainedParentEvaluations = {
+  context: EvaluationContext
+  evaluatedAtMs: number
+  parents: readonly DatadogFlagEvaluationDetails[]
+  telemetryPolicy: DatadogFlagEvaluationDetails['telemetryPolicy']
+}
 
 export function createFlagEvalEVPHook(
   configuration: FlaggingTrackingConfiguration,
@@ -30,10 +42,6 @@ export function createFlagEvalEVPHook(
 ): ManagedTrackingHook {
   const transport = sharedTransport ?? createFlagEvaluationTransport(configuration)
   const flagEvaluationBatch = transport.batch
-  const completedDependencies = new WeakMap<
-    HookContext,
-    { context: EvaluationContext; evaluations: ReturnType<typeof getPrecomputedDependencyEvaluations> }
-  >()
   const aggregationInstanceId = ++aggregationInstances
   const debug = configuration.debug?.child({ channel: 'evaluation', aggregationInstanceId }) ?? NO_DEBUG
   let activeEvaluation = debug
@@ -99,52 +107,77 @@ export function createFlagEvalEVPHook(
           if (!sharedTransport) transport.stop()
         }
       },
-      // Provider hooks run before application after hooks. Retain prerequisite
-      // telemetry in case a later hook replaces the successful root result.
+      // An application `after` hook can replace an otherwise successful result
+      // with fresh error details that do not retain provider flag metadata. Keep
+      // only the immutable reached-parent records and provider-bound context in
+      // this hook invocation's OpenFeature-owned storage. The final root is
+      // always reconstructed from the actual result returned to the caller.
       after: (hookContext: HookContext, details: EvaluationDetails<FlagValue>) => {
         try {
-          const evaluations = getPrecomputedDependencyEvaluations(details)
-          if (evaluations.length === 0) return
           const context = getEvaluationTrackingContext(details, () => getEvaluationContext(hookContext.context))
-          completedDependencies.set(hookContext, { context, evaluations })
+          const extended = rehydrateEvaluationDetails(details)
+          const parents = extended.parentEvaluations.map((parent) =>
+            Object.freeze({ ...parent, telemetryPolicy: Object.freeze({ ...parent.telemetryPolicy }) })
+          )
+          hookContext.hookData?.set(RETAINED_PARENT_EVALUATIONS, {
+            context: Object.freeze({ ...context }),
+            evaluatedAtMs: extended.evaluatedAtMs,
+            parents: Object.freeze(parents),
+            telemetryPolicy: Object.freeze({ ...extended.telemetryPolicy }),
+          } satisfies RetainedParentEvaluations)
         } catch {
-          // Telemetry capture must not turn a successful evaluation into an error.
+          // Retention must not turn a successful evaluation into an error.
         }
       },
       // Failed evaluations skip `after`; `finally` receives the result returned to the application.
       finally: (hookContext: HookContext, details: EvaluationDetails<FlagValue>) => {
-        const completed = completedDependencies.get(hookContext)
-        completedDependencies.delete(hookContext)
         const evaluation = evaluationDebug(hookContext.context, debug)
         try {
-          // OpenFeature can copy a customer hook's error.code without validation.
-          // Restrict telemetry to standard OpenFeature error codes.
-          const errorCode =
-            details.errorCode === undefined || Object.values(ErrorCode).includes(details.errorCode)
-              ? details.errorCode
-              : ErrorCode.GENERAL
+          const retained = hookContext.hookData?.get(RETAINED_PARENT_EVALUATIONS) as
+            RetainedParentEvaluations | undefined
+          hookContext.hookData?.delete(RETAINED_PARENT_EVALUATIONS)
           const context =
-            completed?.context ?? getEvaluationTrackingContext(details, () => getEvaluationContext(hookContext.context))
-          const dependencies = getPrecomputedDependencyEvaluations(details)
-          const retainedDependencies = dependencies.length > 0 ? dependencies : (completed?.evaluations ?? [])
+            retained?.context ?? getEvaluationTrackingContext(details, () => getEvaluationContext(hookContext.context))
+          const extended = rehydrateEvaluationDetails(details)
+          const { parentEvaluations: finalParents, ...finalRoot } = extended
+          const retainedEvaluationPolicy =
+            finalRoot.telemetryPolicy.evaluations === 'ANONYMOUS' ? 'ANONYMOUS' : retained?.telemetryPolicy.evaluations
+          const parentEvaluations = retained
+            ? retained.parents.map((parent) => ({
+                ...parent,
+                telemetryPolicy: {
+                  ...parent.telemetryPolicy,
+                  ...(retainedEvaluationPolicy && { evaluations: retainedEvaluationPolicy }),
+                },
+              }))
+            : finalParents
+          const root = retained
+            ? {
+                ...finalRoot,
+                evaluatedAtMs: retained.evaluatedAtMs,
+                telemetryPolicy: {
+                  ...retained.telemetryPolicy,
+                  ...(retainedEvaluationPolicy && { evaluations: retainedEvaluationPolicy }),
+                },
+              }
+            : finalRoot
+          const records = [...parentEvaluations, root] as DatadogFlagEvaluationDetails[]
           activeEvaluation = evaluation
           try {
-            for (const dependency of retainedDependencies) {
-              const dependencyErrorCode =
-                dependency.errorCode === undefined || Object.values(ErrorCode).includes(dependency.errorCode)
-                  ? dependency.errorCode
+            for (const record of records) {
+              const errorCode =
+                record.errorCode === undefined || Object.values(ErrorCode).includes(record.errorCode)
+                  ? record.errorCode
                   : ErrorCode.GENERAL
-              aggregator.addEvaluation(context, dependency as EvaluationDetails<FlagValue>, dependencyErrorCode)
+              aggregator.addDatadogEvaluation(context, record, errorCode)
             }
-            aggregator.addEvaluation(context, details, errorCode)
           } finally {
             activeEvaluation = debug
           }
           evaluation.event('evaluation.aggregated', () => ({
             context,
-            details,
-            errorCode,
-            countDelta: retainedDependencies.length + 1,
+            details: root,
+            countDelta: records.length,
           }))
         } catch (error) {
           evaluation.event('evaluation.aggregation_failed', () => ({ error, details }))

@@ -23,7 +23,7 @@ import {
   INVALID_EXPERIMENTATION_OPT_OUT,
 } from './experimentation-opt-out'
 import { getOwnProperty, hasOwnKey } from './getOwnProperty'
-import { bindPrecomputedDependencyEvaluations, getPrecomputedDependencyEvaluations } from './precomputed-dependencies'
+import { bindPrecomputedDependencyEvaluations } from './precomputed-dependencies'
 import { createSplitFeatureMetadata, HAS_EVALUATION_FEATURES_METADATA_KEY } from './split-features'
 
 const NOOP_LOGGER: Logger = {
@@ -85,9 +85,6 @@ export function evaluatePrecomputedConfiguration<T extends FlagValueType>(
     )
     const flagMetadata = details.flagMetadata ?? {}
     Object.assign(flagMetadata, metadata)
-    for (const dependency of getPrecomputedDependencyEvaluations(details)) {
-      Object.assign(dependency.flagMetadata, metadata)
-    }
     return { ...details, flagMetadata }
   }
 

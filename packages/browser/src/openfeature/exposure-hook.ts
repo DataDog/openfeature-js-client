@@ -3,6 +3,8 @@ import {
   type FeatureValue,
   featuresWithPrefix,
   METADATA_FEATURE_PREFIX,
+  rehydrateEvaluationDetails,
+  type TelemetryPolicy,
 } from '@datadog/flagging-core'
 import type {
   EvaluationContext,
@@ -14,11 +16,6 @@ import type {
 } from '@openfeature/web-sdk'
 import { getEvaluationTrackingContext } from './evaluation-telemetry-policy'
 import { recordsExposures, supportsExposureAdmission } from './exposure-scope'
-import { getPrecomputedDependencyEvaluations } from './precomputed-dependencies'
-
-const METADATA_ALLOCATION_KEY = '__dd_allocation_key'
-const METADATA_DO_LOG = '__dd_do_log'
-const METADATA_EXPOSURE_CACHE_HIT = '__dd_exposure_cache_hit'
 
 /**
  * A completed flag evaluation and its Datadog exposure decision.
@@ -65,12 +62,12 @@ class ExposureEvaluationImpl implements ExposureEvaluation {
   private readonly recordsExposures: boolean
 
   constructor(
-    hookContext: HookContext,
     details: EvaluationDetails<FlagValue>,
     trackingContext: EvaluationContext | undefined,
-    recordsExposures: boolean
+    recordsExposures: boolean,
+    private readonly telemetryPolicy: TelemetryPolicy
   ) {
-    this.flagKey = hookContext?.flagKey ?? details.flagKey
+    this.flagKey = details.flagKey
     this.details = details
     this.recordsExposures = recordsExposures
     // The caller resolves the provider-bound context once for the whole graph.
@@ -87,8 +84,8 @@ class ExposureEvaluationImpl implements ExposureEvaluation {
   }
 
   get allocation(): string | undefined {
-    const allocationKey = this.details.flagMetadata?.[METADATA_ALLOCATION_KEY]
-    return typeof allocationKey === 'string' ? allocationKey : undefined
+    const allocation = this.details.flagMetadata?.__dd_allocation_key ?? this.details.flagMetadata?.allocationKey
+    return typeof allocation === 'string' ? allocation : undefined
   }
 
   get context(): EvaluationContext | undefined {
@@ -107,16 +104,20 @@ class ExposureEvaluationImpl implements ExposureEvaluation {
       this.details.reason !== 'ERROR' &&
       this.details.variant != null &&
       typeof this.allocation === 'string' &&
-      this.details.flagMetadata?.[METADATA_DO_LOG] === true
+      (this.details.flagMetadata?.__dd_do_log === true || this.details.flagMetadata?.doLog === true)
     )
   }
 
   isCacheHit(): boolean {
-    return this.isExposure() && this.details.flagMetadata?.[METADATA_EXPOSURE_CACHE_HIT] === true
+    return this.isExposure() && this.details.flagMetadata?.__dd_exposure_cache_hit === true
   }
 
   shouldSend(): boolean {
-    return this.isExposure() && this.details.flagMetadata?.[METADATA_EXPOSURE_CACHE_HIT] === false
+    return (
+      this.isExposure() &&
+      this.telemetryPolicy.exposures === 'FULL' &&
+      this.details.flagMetadata?.__dd_exposure_cache_hit === false
+    )
   }
 
   getFeatures(): Readonly<Record<string, FeatureValue>> {
@@ -191,22 +192,10 @@ export class ExposureHook implements Hook {
   /** Runs in the final hook stage, so a later hook's error is seen. */
   finally(hookContext: HookContext, evaluationDetails: EvaluationDetails<FlagValue>): void {
     if (evaluationDetails == null || !supportsExposureAdmission(hookContext)) return
-    let evaluations: Array<
-      EvaluationDetails<FlagValue> | (Omit<EvaluationDetails<FlagValue>, 'value'> & { value?: FlagValue })
-    >
+    let telemetryPolicy: TelemetryPolicy
     try {
-      const succeeded =
-        evaluationDetails.errorCode === undefined &&
-        evaluationDetails.reason !== 'ERROR' &&
-        evaluationDetails.variant != null
-      evaluations = succeeded
-        ? [
-            ...getPrecomputedDependencyEvaluations(evaluationDetails).filter(
-              (dependency) => dependency.isPresentInAssignment
-            ),
-            evaluationDetails,
-          ]
-        : [evaluationDetails]
+      completeExposureDecision(evaluationDetails)
+      telemetryPolicy = rehydrateEvaluationDetails(evaluationDetails).telemetryPolicy
     } catch (error) {
       this.logCallbackFailure(error)
       return
@@ -218,22 +207,12 @@ export class ExposureHook implements Hook {
     } catch {
       // An unreadable caller context must not suppress an otherwise valid callback.
     }
-    for (const evaluation of evaluations) {
-      try {
-        // The callback must read the final verdict, whether or not a provider or
-        // tracking hook finalized the decision first.
-        completeExposureDecision(evaluation)
-        this.callback(
-          new ExposureEvaluationImpl(
-            evaluation === evaluationDetails ? hookContext : ({ flagKey: evaluation.flagKey } as HookContext),
-            evaluation as EvaluationDetails<FlagValue>,
-            trackingContext,
-            providerRecordsExposures
-          )
-        )
-      } catch (error) {
-        this.logCallbackFailure(error)
-      }
+    try {
+      this.callback(
+        new ExposureEvaluationImpl(evaluationDetails, trackingContext, providerRecordsExposures, telemetryPolicy)
+      )
+    } catch (error) {
+      this.logCallbackFailure(error)
     }
   }
 

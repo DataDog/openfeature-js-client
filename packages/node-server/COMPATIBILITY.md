@@ -2,18 +2,22 @@
 
 ## OpenFeature SDK Version Support
 
-This package supports `@openfeature/server-sdk` versions `>=1.15.0 <2.0.0`.
+This package supports `@openfeature/server-sdk` versions `>=1.17.0 <2.0.0`.
 
 ### Version Requirements
 
-| @openfeature/server-sdk | @openfeature/core | Notes                     |
-| ----------------------- | ----------------- | ------------------------- |
-| 1.15.0+                 | 1.3.0+            | Minimum supported version |
-| 1.17.0+                 | ^1.6.0+           | Current recommended       |
+| @openfeature/server-sdk | @openfeature/core | Notes               |
+| ----------------------- | ----------------- | ------------------- |
+| 1.17.0                  | ^1.6.0            | Minimum tested pair |
 
-### Why 1.15.0 Minimum?
+For newer server SDK versions, install an `@openfeature/core` version that satisfies that
+server SDK release's declared peer dependency. The core range is not fixed across all supported
+server SDK versions.
 
-The provider interface requires features introduced in `@openfeature/server-sdk@1.15.0`. Earlier versions may produce warnings or fail tests.
+### Why 1.17.0 Minimum?
+
+Exposure finalization requires the evaluation details passed to `finally` hooks, introduced in
+`@openfeature/server-sdk@1.17.0`. Earlier versions cannot finalize stateless exposure decisions.
 
 ### Installation
 

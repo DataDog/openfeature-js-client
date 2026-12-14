@@ -152,8 +152,9 @@ export function evaluateForSubject<T extends FlagValueType>(
             ...(hasEvaluationFeatures ? { [HAS_EVALUATION_FEATURES_METADATA_KEY]: true } : {}),
             // Legacy keys (internal) - to be removed from server-side
             allocationKey: allocation.key,
-            variationType: variantTypeToFlagValueType(flag.variationType),
-            doLog: allocation.doLog,
+            variationType:
+              flag.variationType === 'INTEGER' ? 'integer' : variantTypeToFlagValueType(flag.variationType),
+            doLog: !!allocation.doLog,
           } as PrecomputedFlagMetadata,
         }
       }

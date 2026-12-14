@@ -25,11 +25,14 @@ export interface EvaluationTelemetryPolicy {
   readonly tracksEvaluations: boolean
   setContext(context: EvaluationContext): void
   allowsTelemetry(context: EvaluationContext): boolean
+  evaluationDetailLevel(context: EvaluationContext): 'NONE' | 'ANONYMOUS' | undefined
+  exposureDetailLevel(): 'NONE' | 'FULL'
 }
 
 export function createEvaluationTelemetryPolicy(
   metadata: ProviderMetadata,
-  configuration: EvaluationTelemetryOptOutConfiguration & Pick<ProviderRecordingConfiguration, 'trackEvaluations'>,
+  configuration: EvaluationTelemetryOptOutConfiguration &
+    Pick<ProviderRecordingConfiguration, 'trackEvaluations' | 'recordExposures'>,
   getTrackingContext?: () => EvaluationContext
 ): EvaluationTelemetryPolicy {
   const enabled = configuration.enableEvaluationTelemetryOptOutParameter === true
@@ -58,6 +61,17 @@ export function createEvaluationTelemetryPolicy(
       const activeOptedOut = tracking && (subjects.get(tracking.targetingKey) ?? isOptedOut(tracking))
       return !enabled || !(isOptedOut(context) || currentContextOptedOut || activeOptedOut)
     },
+    evaluationDetailLevel(context: EvaluationContext) {
+      if (!trackEvaluations) return 'NONE' as const
+      const tracking = getTrackingContext?.()
+      const activeOptedOut = tracking && (subjects.get(tracking.targetingKey) ?? isOptedOut(tracking))
+      return enabled && (isOptedOut(context) || currentContextOptedOut || activeOptedOut)
+        ? ('ANONYMOUS' as const)
+        : undefined
+    },
+    exposureDetailLevel() {
+      return configuration.recordExposures === false ? ('NONE' as const) : ('FULL' as const)
+    },
   }
   policies.set(metadata, policy)
   return policy
@@ -78,8 +92,14 @@ export function bindEvaluationTelemetryResult<T extends FlagValue>(
   if (context) {
     result.flagMetadata ??= {}
     resultContexts.set(result.flagMetadata, context)
+    const evaluations = policy.evaluationDetailLevel(context)
+    if (evaluations !== undefined) result.flagMetadata['__dd_telemetry_policy.evaluations'] = evaluations
   }
-  if (result.flagMetadata) resultPolicies.set(result.flagMetadata, policy)
+  if (result.flagMetadata) {
+    const exposures = policy.exposureDetailLevel()
+    if (exposures !== 'FULL') result.flagMetadata['__dd_telemetry_policy.exposures'] = exposures
+    resultPolicies.set(result.flagMetadata, policy)
+  }
   return result
 }
 
@@ -135,18 +155,40 @@ export function withEvaluationTelemetryPolicy<T extends Hook>(
       const allowed = candidates.every(
         (policy) => atStart?.get(policy) !== false && policy.allowsTelemetry(context.context)
       )
-      // A customer hook can change consent during evaluation. Do not restore admission mid-call.
+      const detailLevel = allowed
+        ? undefined
+        : candidates.some((policy) => !policy.tracksEvaluations)
+          ? 'NONE'
+          : 'ANONYMOUS'
+      // A customer hook can change consent during evaluation. Retain the most
+      // restrictive detail level observed during the invocation.
       evaluationDebug(context.context, debug).event('tracking.policy', () => ({
-        allowed,
+        allowed: detailLevel === undefined,
+        detailLevel: detailLevel ?? 'FULL',
         context: context.context,
         details,
-        reason: allowed
-          ? 'admitted'
-          : candidates.some((policy) => !policy.tracksEvaluations)
-            ? 'track_evaluations_disabled'
-            : 'evaluation_telemetry_opt_out',
+        reason:
+          detailLevel === undefined
+            ? 'admitted'
+            : detailLevel === 'NONE'
+              ? 'track_evaluations_disabled'
+              : 'evaluation_telemetry_opt_out',
       }))
-      if (allowed) return hook.finally?.(context, details, hints)
+      if (detailLevel === 'NONE') return
+      if (detailLevel === 'ANONYMOUS') {
+        return hook.finally?.(
+          context,
+          {
+            ...details,
+            flagMetadata: {
+              ...details.flagMetadata,
+              '__dd_telemetry_policy.evaluations': 'ANONYMOUS',
+            },
+          },
+          hints
+        )
+      }
+      return hook.finally?.(context, details, hints)
     },
   }
 }

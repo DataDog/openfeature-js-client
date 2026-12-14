@@ -1,5 +1,4 @@
 import type { FlagMetadata } from '@openfeature/web-sdk'
-import { inheritPrecomputedDependencyEvaluations } from '../../src/openfeature/precomputed-dependencies'
 import { omitEvaluationTimestamp } from '../../src/openfeature/stable-flag-metadata'
 
 describe('omitEvaluationTimestamp', () => {
@@ -16,19 +15,16 @@ describe('omitEvaluationTimestamp', () => {
     expect(flagMetadata).toEqual({ __dd_observe_full_evaluation_data: false, allocationKey: 'allocation' })
   })
 
-  it('removes the evaluation timestamp from dependency evaluations', () => {
-    const dependencyMetadata: FlagMetadata = { __dd_eval_timestamp_ms: 1771771771000, allocationKey: 'parent' }
-    const source: FlagMetadata = {}
-    Object.defineProperty(source, Symbol.for('@datadog/flagging/precomputed-dependency-evaluations'), {
-      value: [{ flagKey: 'parent', flagMetadata: dependencyMetadata }],
-    })
-    const flagMetadata: FlagMetadata = { __dd_eval_timestamp_ms: 1771771771000 }
-    inheritPrecomputedDependencyEvaluations(source, flagMetadata)
+  it('keeps the stateless dependent-evaluation envelope unchanged', () => {
+    const envelope = '{"v":1,"p":[]}'
+    const flagMetadata: FlagMetadata = {
+      __dd_eval_timestamp_ms: 1771771771000,
+      __dd_extended_evaluation_details: envelope,
+    }
 
     omitEvaluationTimestamp({ value: true, flagMetadata })
 
-    expect(flagMetadata).toEqual({})
-    expect(dependencyMetadata).toEqual({ allocationKey: 'parent' })
+    expect(flagMetadata).toEqual({ __dd_extended_evaluation_details: envelope })
   })
 
   it('accepts results without metadata', () => {

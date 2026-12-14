@@ -45,7 +45,6 @@ import {
 } from './experimentation-opt-out'
 import { registerDatadogProvider, supportsExposureAdmission } from './exposure-scope'
 import { stampExposureCacheVerdict } from './exposures'
-import { getPrecomputedDependencyEvaluations } from './precomputed-dependencies'
 import { DatadogProviderBase } from './provider-base'
 import { omitEvaluationTimestamp } from './stable-flag-metadata'
 
@@ -73,9 +72,6 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     {
       finally: (context, details) => {
         if (!supportsExposureAdmission(context)) return
-        for (const dependency of getPrecomputedDependencyEvaluations(details)) {
-          if (dependency.isPresentInAssignment) completeExposureDecision(dependency)
-        }
         completeExposureDecision(details)
       },
     },
@@ -232,7 +228,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     if (this.exposureCache) {
       stampExposureCacheVerdict({ ...result, flagKey }, context, this.exposureCache)
     }
-    return bindEvaluationTelemetryResult(result, this.telemetryPolicy)
+    return bindEvaluationTelemetryResult(result, this.telemetryPolicy, context)
   }
 
   private canEvaluateCurrentContext(): boolean {

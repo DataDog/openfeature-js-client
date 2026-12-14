@@ -482,7 +482,11 @@ describe('experimentation opt-out tracking identity', () => {
     await update
     expect(OpenFeature.getClient(domain).getBooleanValue('boolean', false)).toBe(true)
     await provider.onClose()
-    expect(events('flagevaluation')).toEqual([])
+    expect(events('flagevaluation')).toHaveLength(2)
+    for (const event of events('flagevaluation')) {
+      expect(event).not.toHaveProperty('targeting_key')
+      expect(event.context).not.toHaveProperty('evaluation')
+    }
   })
 
   it('preserves active assignment attribution in disabled mode', async () => {
