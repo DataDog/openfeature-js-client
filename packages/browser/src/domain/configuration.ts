@@ -1,5 +1,5 @@
 import type { Configuration, EndpointBuilder, InitConfiguration } from '@datadog/browser-core'
-import { buildEndpointHost, validateAndBuildConfiguration } from '@datadog/browser-core'
+import { buildEndpointHost, display, validateAndBuildConfiguration } from '@datadog/browser-core'
 import type { FlagSelection, FlagsConfiguration } from '@datadog/flagging-core'
 import type { EvaluationContext } from '@openfeature/web-sdk'
 import {
@@ -13,7 +13,11 @@ import {
 import type { ExperimentationOptOutConfiguration } from '../openfeature/experimentation-opt-out'
 import type { DDRum } from '../openfeature/rumIntegration'
 import { createFlagsConfigurationFetcher } from '../transport/fetchConfiguration'
-import { type ResponseSigningController } from '../transport/responseSigning/controller'
+import type { ResponseSigningConfiguration, ResponseSigningController } from '../transport/responseSigning/controller'
+import {
+  createResponseSigningController,
+  type SigningControllerOptions,
+} from '../transport/responseSigning/signingController'
 
 export interface EvaluationTelemetryOptOutConfiguration {
   /**
@@ -147,6 +151,49 @@ export interface FlaggingInitConfiguration
    * configuration is loaded. See the README for the limits.
    */
   flagSelection?: FlagSelection
+
+  /**
+   * Experimental. Response signing is in preview. The API can change or be removed in a minor release, based on
+   * customer feedback.
+   *
+   * Opt-in verification of the signed assignment responses. Default: off. The verifier loads as a separate chunk only
+   * in `observe` and `required`; CDN users serve the `chunks/` directory next to `datadog-openfeature-browser.js`.
+   * @experimental
+   */
+  experimentalResponseSigning?: ResponseSigningConfiguration
+
+  /**
+   * Age in milliseconds at which served flags become stale (default: no limit). The age counts from when the request
+   * for the flags was sent, also for flags from the persisted cache. Past this age, evaluations still return the flag
+   * values, with reason STALE, and the provider changes to STALE until a new response arrives.
+   * A negative value or NaN is treated as 0. Infinity, or a value that is not a number, means no limit.
+   */
+  staleAfter?: number
+
+  /**
+   * Age in milliseconds at which served flags expire (default: no limit). The age counts from when the request for the
+   * flags was sent, also for flags from the persisted cache. Past this age, evaluations return default values and the
+   * provider changes to ERROR until a new response arrives. The provider fetches only at initialization and on context
+   * changes, so change the context more often than this limit.
+   * A negative value or NaN is treated as 0. Infinity, or a value that is not a number, means no limit.
+   */
+  expireAfter?: number
+
+  /**
+   * Age in milliseconds at which stored flags are fetched again (default: 0, always fetch). The provider checks the age
+   * only on initialization and on context changes; it does not refetch on a timer. At those points, the provider checks
+   * the flags it would fall back to: flags in memory for the same context (including `initialFlagsConfiguration`),
+   * otherwise the persisted cache. If they are younger than this age, it uses them and sends no request. Otherwise it
+   * fetches as usual. The age counts from when the request for the flags was sent. Flags with no fetch time, or a fetch
+   * time in the future, are always fetched again. Flags past `staleAfter` or `expireAfter` are also fetched again, so
+   * set this option lower than both, or to Infinity. Infinity reuses stored flags of any age until they reach
+   * `staleAfter` or `expireAfter`; without either limit, they are never fetched again. The provider waits at most 100 ms
+   * for the persisted cache before it sends the request. Requests that carry a usable assignment token always fetch.
+   * Flags the provider downloads with an assignment token are not reused this way. Flags kept after an authorization
+   * rejection are not reused while the provider keeps them in memory; a later read of the same flags from the persisted
+   * cache can reuse them. A negative value, NaN, or a value that is not a number is treated as 0.
+   */
+  refetchAfter?: number
 }
 
 export interface FlaggingTrackingConfiguration extends Configuration {
@@ -162,6 +209,12 @@ export interface FlaggingTrackingConfiguration extends Configuration {
 
 export interface FlaggingConfiguration extends FlaggingTrackingConfiguration {
   responseSigning?: ResponseSigningController
+  /** Milliseconds, at least 0. undefined: no limit. */
+  staleAfter?: number
+  /** Milliseconds, at least 0. undefined: no limit. */
+  expireAfter?: number
+  /** Milliseconds, at least 0. 0: always fetch. Infinity: reuse until staleAfter or expireAfter. */
+  refetchAfter?: number
   fetchFlagsConfiguration: (
     context: EvaluationContext,
     options?: { signal?: AbortSignal; assignmentToken?: unknown }
@@ -189,7 +242,9 @@ export function resolveTrackExposures(
 
 export function validateAndBuildFlaggingTrackingConfiguration(
   initConfiguration: FlaggingTrackingInitConfiguration,
-  debug = createDebugLogger(initConfiguration.debugMode, 'tracking')
+  debug = createDebugLogger(initConfiguration.debugMode, 'tracking'),
+  /** Effective provider-only options, already read, for the init.effective_configuration diagnostic. */
+  providerEffectiveConfiguration?: Record<string, unknown>
 ): FlaggingTrackingConfiguration | undefined {
   debug.event('init.configuration', () => ({ options: debugOptions(initConfiguration) }))
   let baseConfiguration: Configuration | undefined
@@ -249,6 +304,7 @@ export function validateAndBuildFlaggingTrackingConfiguration(
       service: configuration.service,
       applicationId: configuration.applicationId,
       evaluationIntervalMs: configuration.flagEvaluationTrackingInterval,
+      ...providerEffectiveConfiguration,
       defaults: { site: defaultUsed('site'), evaluationInterval: defaultUsed('flagEvaluationTrackingInterval') },
       trackingRoutes: { exposure: route('/api/v2/exposures'), evaluation: route('/api/v2/flagevaluation') },
       openFeatureVersion: 'not_exposed_by_runtime_api',
@@ -258,15 +314,61 @@ export function validateAndBuildFlaggingTrackingConfiguration(
   return configuration
 }
 
+/** Fail closed on NaN and -Infinity (`Math.max(0, NaN) || 0` is 0); only Infinity or a non-number means no limit. */
+function normalizeAgeLimit(value: unknown): number | undefined {
+  return typeof value === 'number' && value !== Number.POSITIVE_INFINITY ? Math.max(0, value) || 0 : undefined
+}
+
+/** Only a positive number enables the fresh-cache path; anything else keeps the default of always fetching. */
+function normalizeRefetchAfter(value: unknown): number {
+  return typeof value === 'number' && value > 0 ? value : 0
+}
+
+/**
+ * INTERNAL: the integration tests build a signing controller with test roots through this field. It is not part of
+ * the package types; customers use `experimentalResponseSigning`.
+ */
+export interface InternalResponseSigningInit {
+  internalResponseSigning?: SigningControllerOptions
+}
+
 export function validateAndBuildFlaggingConfiguration(
   initConfiguration: FlaggingInitConfiguration,
   debug = createDebugLogger(initConfiguration.debugMode)
 ): FlaggingConfiguration | undefined {
-  const trackingConfiguration = validateAndBuildFlaggingTrackingConfiguration(initConfiguration, debug)
+  const staleAfter = normalizeAgeLimit(initConfiguration.staleAfter)
+  const expireAfter = normalizeAgeLimit(initConfiguration.expireAfter)
+  const refetchAfter = normalizeRefetchAfter(initConfiguration.refetchAfter)
+  const trackingConfiguration = validateAndBuildFlaggingTrackingConfiguration(initConfiguration, debug, {
+    staleAfterMs: staleAfter,
+    expireAfterMs: expireAfter,
+    refetchAfterMs: refetchAfter,
+  })
   if (!trackingConfiguration) return
-  // Response signing has no public option yet, so the provider never builds a signing controller.
+  if (staleAfter !== undefined && expireAfter !== undefined && staleAfter >= expireAfter)
+    display.warn('`staleAfter` is not less than `expireAfter`, so flags expire before they become stale.')
+  const ageLimit = Math.min(staleAfter ?? Number.POSITIVE_INFINITY, expireAfter ?? Number.POSITIVE_INFINITY)
+  if (refetchAfter === Number.POSITIVE_INFINITY && ageLimit === Number.POSITIVE_INFINITY)
+    display.warn(
+      '`refetchAfter` is Infinity and neither `staleAfter` nor `expireAfter` sets a limit, so stored flags are never fetched again.'
+    )
+  else if (refetchAfter > 0 && refetchAfter !== Number.POSITIVE_INFINITY && refetchAfter >= ageLimit)
+    display.warn(
+      '`refetchAfter` is not less than `staleAfter` or `expireAfter`, so stored flags past those limits are refetched.'
+    )
+  // The public option, or the internal field of the integration tests (it also accepts test roots).
+  const signingOptions =
+    (initConfiguration as FlaggingInitConfiguration & InternalResponseSigningInit).internalResponseSigning ??
+    (initConfiguration.experimentalResponseSigning && { mode: initConfiguration.experimentalResponseSigning.mode })
+  const responseSigning = signingOptions
+    ? createResponseSigningController(signingOptions, { ...initConfiguration }, debug)
+    : undefined
   return {
-    fetchFlagsConfiguration: createFlagsConfigurationFetcher(initConfiguration, undefined, debug),
+    staleAfter,
+    expireAfter,
+    refetchAfter,
+    responseSigning,
+    fetchFlagsConfiguration: createFlagsConfigurationFetcher(initConfiguration, responseSigning, debug),
     ...trackingConfiguration,
   }
 }

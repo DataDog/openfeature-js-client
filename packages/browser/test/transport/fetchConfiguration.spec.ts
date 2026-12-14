@@ -10,9 +10,9 @@ import {
   fetchPrecomputedConfiguration,
 } from '../../src/transport/fetchConfiguration'
 import { fetchRulesConfiguration } from '../../src/transport/fetchRulesConfiguration'
-import { createResponseSigningController } from '../../src/transport/responseSigning/controller'
-import { ResponseVerificationError } from '../../src/transport/responseSigning/verification'
+import { ResponseVerificationError } from '../../src/transport/responseSigning/controller'
 import rulesWire from '../data/rules-v1-wire.json'
+import { fakeSigningController } from './responseSigning/fakeController'
 
 jest.mock('@datadog/js-core/time', () => ({
   timeStampNow: jest.fn(() => 1234567890),
@@ -1193,14 +1193,8 @@ describe('createFlagsConfigurationFetcher', () => {
       const validProof = () => ({ verifiedAt: nowSeconds(), expiresAt: nowSeconds() + 300 })
       const expiredProof = () => ({ verifiedAt: nowSeconds() - 600, expiresAt: nowSeconds() - 300 })
 
-      // jsdom lacks WebCrypto, so prepare and most reads are stubbed; admit, the gate under test, runs for real.
-      const requiredSigning = () => {
-        const signing = createResponseSigningController({ mode: 'required', trustedRootCertificates: ['test-root'] })!
-        jest
-          .spyOn(signing, 'prepare')
-          .mockReturnValue({ url: '', method: 'POST', headers: new Headers(), body: new Uint8Array() })
-        return signing
-      }
+      // The fake controller does no cryptography: each test gives `read` the proof, and admit gates the result.
+      const requiredSigning = () => fakeSigningController('required')
 
       it('reports once when an opted-out subject receives an acknowledged, signed configuration', async () => {
         const signing = requiredSigning()

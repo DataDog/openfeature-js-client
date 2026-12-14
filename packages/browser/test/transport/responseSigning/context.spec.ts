@@ -32,3 +32,28 @@ test('preserves invalid dates in detached snapshots without confusing them with 
   expect(Number.isNaN((copy.date as Date).getTime())).toBe(true)
   expect(signingContextKey(copy)).not.toBe(signingContextKey({ date: null }))
 })
+
+test('distinguishes null and non-finite numbers in context keys', () => {
+  const keys = [null, NaN, Infinity, -Infinity].map((value) => signingContextKey({ nested: { value } }))
+  expect(new Set(keys).size).toBe(keys.length)
+})
+
+describe('Date-valued signing contexts', () => {
+  test.each([
+    ['top-level', { d: new Date(0) }, { d: new Date(1) }],
+    ['nested', { n: { d: new Date(0) } }, { n: { d: new Date(1) } }],
+    ['array', { dates: [new Date(0)] }, { dates: [new Date(1)] }],
+    ['Date versus string', { d: new Date(0) }, { d: new Date(0).toISOString() }],
+    ['Date versus object', { d: new Date(0) }, { d: {} }],
+    ['Date versus tag-shaped array', { d: new Date(0) }, { d: ['date', 0] }],
+    ['invalid Date versus null', { d: new Date(Number.NaN) }, { d: null }],
+  ])('context identity distinguishes %s values', (_name, first, second) => {
+    expect(signingContextKey(first)).not.toBe(signingContextKey(second))
+  })
+
+  test('context identity is stable for equal Date values and reordered keys', () => {
+    expect(signingContextKey({ d: new Date(0), n: { b: 2, a: new Date(1) } })).toBe(
+      signingContextKey({ n: { a: new Date(1), b: 2 }, d: new Date(0) })
+    )
+  })
+})

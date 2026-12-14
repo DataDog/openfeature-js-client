@@ -1725,6 +1725,7 @@ export declare class DatadogNodeServerProvider implements Provider {
 	 */
 	initialize(): Promise<void>;
 	private initializeConfiguration;
+	private initializeWithDiagnostics;
 	/** Called by the integration once before a sequential configuration poll, including its retries. */
 	reportConfigurationFetchStart(): void;
 	/** Called after the poll succeeds or exhausts retries; cancellations are not fetch failures. */

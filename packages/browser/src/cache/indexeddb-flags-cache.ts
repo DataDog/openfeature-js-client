@@ -8,17 +8,37 @@ import {
 import type { EvaluationContext } from '@openfeature/web-sdk'
 import { configurationDebugFields, type DebugLogger, NO_DEBUG } from '../debug'
 import { signingContextKey } from '../transport/responseSigning/controller'
-import { hex, sha256, utf8 } from '../transport/responseSigning/verification'
 import { openDB, STORE_NAME } from './indexeddb-store'
 
 type CacheVersion = 'v2' | 'v3' | 'v4'
 
+function configKeyPrefix(clientToken: string): string {
+  return `flags-config-${buildStorageKeySuffix(clientToken)}-`
+}
+
 function buildConfigKey(clientToken: string, context: EvaluationContext): string {
-  const tokenSuffix = buildStorageKeySuffix(clientToken)
   // Sort keys so {a:1, b:2} and {b:2, a:1} produce the same hash
   const sortedContext = JSON.stringify(context, Object.keys(context).sort())
   const contextHash = getMD5Hash(sortedContext)
-  return `flags-config-${tokenSuffix}-${contextHash}`
+  return `${configKeyPrefix(clientToken)}${contextHash}`
+}
+
+/**
+ * Selects the stored configurations of one client token, for all contexts, versions, opt-out policies and flag
+ * selections, and the signed-context entries of one signing namespace.
+ */
+export function flagsCacheKeyMatcher(clientToken: string, signingNamespace?: string): (key: string) => boolean {
+  const prefix = configKeyPrefix(clientToken)
+  return (key) =>
+    key.startsWith(prefix) ||
+    key.includes(`-${prefix}`) ||
+    (!!signingNamespace && key.startsWith(`${signingNamespace}-`))
+}
+
+/** The SHA-256 of a signing context key, as hex. A missing WebCrypto rejects, and the caller skips the cache. */
+async function sha256Hex(value: string): Promise<string> {
+  const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)))
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
 export class IndexedDBFlagsCache {
@@ -169,7 +189,7 @@ export class IndexedDBFlagsCache {
     optedOut: ExperimentationOptOutPolicy,
     version: CacheVersion
   ): Promise<string> {
-    return `${namespace}-${policyPrefix(optedOut, version)}-${hex(await sha256(utf8(signingContextKey(context))))}${this.selectionSuffix}`
+    return `${namespace}-${policyPrefix(optedOut, version)}-${await sha256Hex(signingContextKey(context))}${this.selectionSuffix}`
   }
 
   private persist(
