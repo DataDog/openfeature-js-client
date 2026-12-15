@@ -821,6 +821,73 @@ describe('createFlagsConfigurationFetcher', () => {
         expect(displayError).not.toHaveBeenCalled()
         expect(addTelemetryDebug).not.toHaveBeenCalled()
       })
+
+      describe('initial flags ignored by the server', () => {
+        const progressive = {
+          keyPatterns: ['beta-*'],
+          readyWhen: 'allFlagsLoaded' as const,
+          initialFetchTimeoutMs: 1000,
+          streamIdleTimeoutMs: 10000,
+        }
+        const plainResponse = (reason: string) => ({
+          ok: true,
+          headers: new Headers({ 'DD-Flag-Selection-Ignored': reason }),
+          text: jest.fn().mockResolvedValue(JSON.stringify(validPrecomputedResponse)),
+        })
+
+        it('reports initialFlags once when the request carried the initial list', async () => {
+          mockFetch.mockResolvedValue(plainResponse('invalid_initial_flags'))
+          const fetcher = createFlagsConfigurationFetcher(baseConfig, undefined, undefined, progressive)
+
+          const result = await fetcher(mockContext)
+
+          expect(result.precomputed?.response).toEqual(validPrecomputedResponse)
+          expect(displayError).toHaveBeenCalledTimes(1)
+          expect(displayError.mock.calls[0][0]).toContain('initialFlags')
+          expect(displayError.mock.calls[0][0]).toContain('invalid_initial_flags')
+          expect(displayError.mock.calls[0][0]).not.toContain('flagSelection')
+          expect(addTelemetryDebug).toHaveBeenCalledTimes(1)
+          expect(addTelemetryDebug).toHaveBeenCalledWith('Initial flags ignored', { reason: 'invalid_initial_flags' })
+          expectNoTelemetryValues('beta-')
+        })
+
+        it('reports an unlisted reason as unknown', async () => {
+          mockFetch.mockResolvedValue(plainResponse('something_new'))
+
+          await createFlagsConfigurationFetcher(baseConfig, undefined, undefined, progressive)(mockContext)
+
+          expect(addTelemetryDebug).toHaveBeenCalledWith('Initial flags ignored', { reason: 'unknown' })
+        })
+
+        it('does not read the header when the request carried no initial list', async () => {
+          const response = plainResponse('invalid_initial_flags')
+          const getHeader = jest.spyOn(response.headers, 'get')
+          mockFetch.mockResolvedValue(response)
+
+          await createFlagsConfigurationFetcher(baseConfig)(mockContext)
+
+          expect(getHeader).not.toHaveBeenCalledWith('DD-Flag-Selection-Ignored')
+          expect(displayError).not.toHaveBeenCalled()
+          expect(addTelemetryDebug).not.toHaveBeenCalled()
+        })
+
+        it('reports one flagSelection message, not two, when the request carried both lists', async () => {
+          mockFetch.mockResolvedValue(plainResponse('invalid_tag'))
+          const fetcher = createFlagsConfigurationFetcher(
+            { ...baseConfig, flagSelection: { tags: ['beta'] } },
+            undefined,
+            undefined,
+            progressive
+          )
+
+          await fetcher(mockContext)
+
+          expect(displayError).toHaveBeenCalledTimes(1)
+          expect(displayError.mock.calls[0][0]).toContain('flagSelection')
+          expect(addTelemetryDebug).toHaveBeenCalledTimes(1)
+          expect(addTelemetryDebug).toHaveBeenCalledWith('Flag selection ignored', { reason: 'invalid_tag' })
+        })
+      })
     })
 
     describe('standalone precompute POST', () => {

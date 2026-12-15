@@ -367,12 +367,17 @@ async function requestPrecomputedConfiguration(
     }
     return configuration
   }
-  if (streaming && isNdjsonResponse(response)) {
+  const stream = streaming && (await loadProgressiveStream())
+  if (streaming && stream && isNdjsonResponse(response)) {
     try {
       // A runtime without a streaming body (for example a fetch polyfill) is read whole and parsed the same way.
       const source = response.body ?? (await response.text())
-      const { readProgressivePrecomputed } = await loadProgressiveStream()
-      return await readProgressivePrecomputed(source, options.signal, buildConfiguration, streaming.streamIdleTimeoutMs)
+      return await stream.readProgressivePrecomputed(
+        source,
+        options.signal,
+        buildConfiguration,
+        streaming.streamIdleTimeoutMs
+      )
     } catch (error) {
       debug.event('configuration.decode_failed', () => ({
         stage: 'stream_read_or_decode',
@@ -403,7 +408,9 @@ async function requestPrecomputedConfiguration(
     if (assignmentToken === undefined) throw error
     throw redactAssignmentError(error, new ParseError('Assignment response is not valid JSON'))
   }
-  return buildConfiguration(responseBody)
+  const configuration = buildConfiguration(responseBody)
+  if (!flagSelection && stream) stream.initialIgnored(response)
+  return configuration
 }
 
 function isNdjsonResponse(response: Response): boolean {

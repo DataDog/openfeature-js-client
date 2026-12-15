@@ -1,2 +1,2 @@
 export { bodyChunks, ProgressiveProtocolError, readPrecomputedNdjson } from '@datadog/flagging-core'
-export { createIdleTimeout, readProgressivePrecomputed } from './progressivePrecomputed'
+export { createIdleTimeout, initialIgnored, readProgressivePrecomputed } from './progressivePrecomputed'

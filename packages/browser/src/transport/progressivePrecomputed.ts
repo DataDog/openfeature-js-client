@@ -1,4 +1,4 @@
-import { display } from '@datadog/browser-core'
+import { addTelemetryDebug, display } from '@datadog/browser-core'
 import {
   bodyChunks,
   type FlagsConfiguration,
@@ -19,6 +19,27 @@ function warnProtocolViolation(error: unknown): void {
   if (!(error instanceof ProgressiveProtocolError) || warnedProtocolViolation) return
   warnedProtocolViolation = true
   display.warn(`The flag configuration stream broke the protocol (${error.message}). Flags already loaded stay in use.`)
+}
+
+const INITIAL_FLAGS_IGNORED_REASONS: ReadonlySet<string> = new Set([
+  'invalid_initial_flags',
+  'malformed_selection',
+  'too_many_values',
+  'invalid_key_pattern',
+  'invalid_tag',
+  'tag_load_failed',
+])
+
+// The server sends the flag selection header when it ignores the initial list, and then answers with one plain response.
+// A proxy can set or reflect this header, so only a known reason is reported as received.
+export function initialIgnored(response: Response): void {
+  const value = response.headers?.get('DD-Flag-Selection-Ignored')
+  if (!value) return
+  const reason = value.length <= 32 && INITIAL_FLAGS_IGNORED_REASONS.has(value) ? value : 'unknown'
+  display.error(
+    `initialFlags was ignored by the server (${reason}). Loaded the full flag configuration in one response.`
+  )
+  addTelemetryDebug('Initial flags ignored', { reason })
 }
 
 async function* textChunks(text: string): AsyncGenerator<Uint8Array> {
