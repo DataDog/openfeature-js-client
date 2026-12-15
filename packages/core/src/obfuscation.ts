@@ -1,7 +1,7 @@
 import SparkMD5 from 'spark-md5'
 import { md5OfBytes } from './md5'
 
-// SparkMD5 hashes a string at about 11 MB/s; a configuration wire string is hundreds of KB.
+// SparkMD5 is slow on long strings, and a configuration wire string is hundreds of KB.
 const FAST_PATH_MIN_LENGTH = 4096
 
 export function getMD5Hash(input: string, salt = ''): string {
