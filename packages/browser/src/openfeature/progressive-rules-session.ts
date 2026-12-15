@@ -16,7 +16,8 @@ export interface ProgressiveSessionHooks {
   /** Installs the full configuration after an `initialFlagsLoaded` ready. Emits the one `ConfigurationChanged`. */
   installFull(configuration: FlagsConfiguration): void
   stale(): void
-  error(error: Error): void
+  /** The init timeout fired before the provider was ready. Reading continues. */
+  initTimedOut(error: Error): void
   settle(outcome: AllFlagsLoadedOutcome): void
 }
 
@@ -32,7 +33,7 @@ export async function runProgressiveSession(
   hooks: ProgressiveSessionHooks
 ): Promise<void> {
   const timer = setTimeout(() => {
-    if (hooks.current()) hooks.error(new Error(`The flag configuration was not ready after ${initTimeoutMs} ms`))
+    if (hooks.current()) hooks.initTimedOut(new Error(`The flag configuration was not ready after ${initTimeoutMs} ms`))
   }, initTimeoutMs)
 
   let load: ProgressiveRulesFetch

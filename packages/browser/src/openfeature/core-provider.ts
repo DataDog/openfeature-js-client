@@ -114,6 +114,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
   private allFlagsLoadedTracker: AllFlagsLoadedTracker | undefined
   private cancelProgressiveLoad: (() => void) | undefined
   private progressiveReady: Promise<void> | undefined
+  private progressiveDeadline: Promise<never> | undefined
   private awaitingProgressiveReady = false
 
   constructor(options: DatadogCoreProviderConfiguration = {}) {
@@ -207,6 +208,12 @@ export class DatadogCoreProvider extends DatadogProviderBase {
         (load) => load.cancel(),
         () => undefined
       )
+    let rejectDeadline!: (error: Error) => void
+    const deadline = new Promise<never>((_, reject) => {
+      rejectDeadline = reject
+    })
+    deadline.catch(() => undefined)
+    this.progressiveDeadline = deadline
     const current = () => this.allFlagsLoadedTracker === tracker && tracker.outcome === undefined
 
     const ready = runProgressiveSession(pending, INIT_TIMEOUT_MS, {
@@ -214,7 +221,12 @@ export class DatadogCoreProvider extends DatadogProviderBase {
       installReady: (configuration, readyWhen, cut) => this.installProgressiveReady(configuration, readyWhen, cut),
       installFull: (configuration) => this.setConfiguration(configuration),
       stale: () => this.events.emit(ProviderEvents.Stale),
-      error: (error) => this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error)),
+      initTimedOut: (error) => {
+        rejectDeadline(error)
+        if (!this.awaitingProgressiveReady && this.context !== undefined) {
+          this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
+        }
+      },
       settle: (outcome) => void tracker.settle(outcome),
     }).catch((error) => {
       // A replaced load that was still waiting for its flags is not an error of the newer one.
@@ -227,7 +239,10 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     })
     this.progressiveReady = ready
     const forget = () => {
-      if (this.progressiveReady === ready) this.progressiveReady = undefined
+      if (this.progressiveReady === ready) {
+        this.progressiveReady = undefined
+        this.progressiveDeadline = undefined
+      }
     }
     ready.then(forget, forget)
     return ready
@@ -282,7 +297,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     if (this.progressiveReady) {
       this.awaitingProgressiveReady = true
       try {
-        await this.progressiveReady
+        await Promise.race([this.progressiveReady, this.progressiveDeadline])
       } catch (loadError) {
         this.debug.event('init.failed', () => ({ error: loadError, context }))
         throw loadError instanceof OpenFeatureError

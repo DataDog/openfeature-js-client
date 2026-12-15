@@ -674,36 +674,88 @@ describe('provider behaviour pinned for the design discussion', () => {
       expect(seen).toEqual([ProviderEvents.Error])
     })
 
-    it('init timeout: Error after 5 s, reading continues, initialize resolves when the flags arrive', async () => {
+    const withFakeTimers = (body: () => Promise<void>) => async () => {
       jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] })
       try {
+        await body()
+      } finally {
+        jest.useRealTimers()
+      }
+    }
+
+    it(
+      'init timeout: initialize rejects at 5000 ms, reading continues, Ready when the initial flags arrive later',
+      withFakeTimers(async () => {
         const c = controlled()
         const { provider, seen } = start('initialFlagsLoaded', c)
-        let initialized = false
-        provider.initialize(context).then(
+        let outcome = 'pending'
+        const initialized = provider.initialize(context).then(
           () => {
-            initialized = true
+            outcome = 'resolved'
           },
-          () => undefined
+          () => {
+            outcome = 'rejected'
+          }
         )
+        let allFlags = 'pending'
+        provider.allFlagsLoaded().then((o) => {
+          allFlags = o
+        })
         await jest.advanceTimersByTimeAsync(4999)
-        expect(seen).toEqual([])
+        expect(outcome).toBe('pending')
         await jest.advanceTimersByTimeAsync(1)
-        expect(seen).toEqual([ProviderEvents.Error])
-        expect(initialized).toBe(false)
+        await initialized
+        expect(outcome).toBe('rejected')
+        expect(seen).toEqual([])
 
         await jest.advanceTimersByTimeAsync(60_000)
         c.push(initialFrame(true))
         await jest.advanceTimersByTimeAsync(0)
-        expect(initialized).toBe(true)
-        expect(reasonOf(provider)).toMatchObject({ reason: 'SPLIT' })
+        expect(seen).toEqual([ProviderEvents.Ready])
+        expect(allFlags).toBe('pending')
         c.push(fullFrame())
         c.end()
-        await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
-      } finally {
-        jest.useRealTimers()
-      }
-    })
+        await jest.advanceTimersByTimeAsync(0)
+        expect(allFlags).toBe('complete')
+        expect(seen).toEqual([ProviderEvents.Ready, ProviderEvents.ConfigurationChanged])
+      })
+    )
+
+    it(
+      'init timeout: a cut after the timeout rejected initialize emits one Error',
+      withFakeTimers(async () => {
+        const c = controlled()
+        const { provider, seen } = start('allFlagsLoaded', c)
+        const initialized = provider.initialize(context).catch(() => 'rejected')
+        await jest.advanceTimersByTimeAsync(5000)
+        await expect(initialized).resolves.toBe('rejected')
+        expect(seen).toEqual([])
+
+        c.push(initialFrame(false))
+        c.end()
+        await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+        await jest.advanceTimersByTimeAsync(0)
+        expect(seen).toEqual([ProviderEvents.Error])
+      })
+    )
+
+    it(
+      'init timeout: with no initialize waiting, Error is emitted at 5000 ms',
+      withFakeTimers(async () => {
+        const c = controlled()
+        const provider = new DatadogCoreProvider()
+        provider.setConfiguration(configurationFromRulesBinary(config('earlier', true)))
+        await provider.initialize(context)
+        const seen = named(provider)
+        provider
+          .loadProgressively({ ...ioptions('initialFlagsLoaded', 20), fetch: respond(STREAM, c.stream) })
+          .catch(() => undefined)
+        await jest.advanceTimersByTimeAsync(4999)
+        expect(seen).toEqual([])
+        await jest.advanceTimersByTimeAsync(1)
+        expect(seen).toEqual([ProviderEvents.Error])
+      })
+    )
 
     it('idle timeout after the initial flags emits Stale and reports partial', async () => {
       const c = controlled()
