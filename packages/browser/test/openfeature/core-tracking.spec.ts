@@ -298,6 +298,29 @@ describe('DatadogCoreProvider tracking', () => {
     }
   )
 
+  it('hashes the configuration on first use of an assignment, not on setConfiguration', async () => {
+    const provider = new DatadogCoreProvider()
+    const hash = jest.spyOn(provider as never, 'computeConfigurationId')
+    provider.setConfiguration(rulesConfiguration)
+    provider.setConfiguration(rulesConfiguration)
+    expect(hash).not.toHaveBeenCalled()
+
+    await OpenFeature.setProviderAndWait(DOMAIN, provider, { targetingKey: 'rules-user', country: 'US' })
+    const client = OpenFeature.getClient(DOMAIN)
+    client.getBooleanDetails('missing-flag', false)
+    expect(hash).not.toHaveBeenCalled()
+
+    const first = client.getBooleanDetails('test-flag', false)
+    const second = client.getBooleanDetails('test-flag', false)
+    expect(hash).toHaveBeenCalledTimes(1)
+    expect(first.flagMetadata.__dd_core_configuration_id).toEqual(expect.any(String))
+    expect(second.flagMetadata.__dd_core_configuration_id).toBe(first.flagMetadata.__dd_core_configuration_id)
+
+    provider.setConfiguration({ rules: { ...rulesConfiguration.rules!, etag: 'other' } })
+    client.getBooleanDetails('test-flag', false)
+    expect(hash).toHaveBeenCalledTimes(2)
+  })
+
   it('deduplicates rebuilt rules while still detecting content changes', async () => {
     const { trackingHooks } = createExposureOnlyTracking()
     await trackingHooks.initialize()

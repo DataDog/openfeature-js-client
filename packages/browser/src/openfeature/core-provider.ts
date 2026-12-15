@@ -124,10 +124,10 @@ export class DatadogCoreProvider extends DatadogProviderBase {
   setConfiguration(configuration: FlagsConfiguration): void {
     const hadEvaluatableConfiguration = this.canEvaluateCurrentContext()
     this.flagsConfiguration = configuration
-    this.flagsConfigurationId = this.computeConfigurationId(configuration)
+    this.flagsConfigurationId = undefined
     this.debug.event('configuration.installed', () => ({
       ...configurationDebugFields(configuration),
-      configurationId: this.flagsConfigurationId,
+      configurationId: this.getConfigurationId(),
       source: 'application',
       context: this.context,
     }))
@@ -151,7 +151,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
   protected debugEvaluationFields(): Record<string, unknown> {
     return {
       ...configurationSummaryFields(this.flagsConfiguration),
-      configurationId: this.flagsConfigurationId,
+      configurationId: this.getConfigurationId(),
       context: this.context,
       source: 'application_managed',
     }
@@ -225,7 +225,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
           diagnostics
         )
       ),
-      this.flagsConfigurationId
+      () => this.getConfigurationId()
     )
     // Stamp after the configuration id so the cache entry includes it; before
     // the SDK freezes the metadata for hooks.
@@ -240,6 +240,14 @@ export class DatadogCoreProvider extends DatadogProviderBase {
       this.context !== undefined &&
       !getFlagsConfigurationError(this.flagsConfiguration, this.context, this.experimentationOptOutMode)
     )
+  }
+
+  // Hashing re-encodes the whole configuration, so it waits for the first evaluation instead of delaying READY.
+  private getConfigurationId(): string | undefined {
+    if (this.flagsConfigurationId === undefined && this.flagsConfiguration) {
+      this.flagsConfigurationId = this.computeConfigurationId(this.flagsConfiguration)
+    }
+    return this.flagsConfigurationId
   }
 
   private computeConfigurationId(configuration: FlagsConfiguration): string {
