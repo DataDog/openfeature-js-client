@@ -428,6 +428,42 @@ describe('DatadogProvider progressive precomputed loading', () => {
     expect(evaluate(provider, 'early-a').errorCode).toBe('PROVIDER_NOT_READY')
   })
 
+  describe('events an app sees through the OpenFeature API', () => {
+    const sequence = async (mode: ReturnType<typeof startup>) => {
+      const stream = streamedResponse()
+      flagConfigurationFetch.mockResolvedValue(stream.response)
+      const seen: string[] = []
+      const events = [
+        [ProviderEvents.Ready, 'READY'],
+        [ProviderEvents.ConfigurationChanged, 'CONFIGURATION_CHANGED'],
+        [ProviderEvents.Error, 'ERROR'],
+        [ProviderEvents.Stale, 'STALE'],
+      ] as const
+      await OpenFeature.setContext(context)
+      await tick()
+      for (const [event, name] of events) OpenFeature.addHandler(event, () => seen.push(name))
+      seen.length = 0
+      const provider = create(mode)
+      stream.write(header + flag('early-a', 'red') + marker)
+      const settled = OpenFeature.setProviderAndWait(provider)
+      await tick()
+      stream.write(flag('early-a', 'red') + flag('later-b', 'blue') + end)
+      stream.close()
+      await settled
+      await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
+      await tick(50)
+      return seen
+    }
+
+    it('allFlagsLoaded complete: CONFIGURATION_CHANGED at install, then READY', async () => {
+      expect(await sequence(startup())).toEqual(['CONFIGURATION_CHANGED', 'READY'])
+    })
+
+    it('initialFlagsLoaded complete: READY at the initial flags, then one CONFIGURATION_CHANGED', async () => {
+      expect(await sequence(initialFlagsLoaded)).toEqual(['READY', 'CONFIGURATION_CHANGED'])
+    })
+  })
+
   describe('READY events', () => {
     const setUp = async (provider: DatadogProvider, expectFailure = false) => {
       const ready = jest.fn()
