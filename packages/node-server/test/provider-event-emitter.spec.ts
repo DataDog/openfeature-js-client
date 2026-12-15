@@ -172,8 +172,10 @@ describe('NodeProviderEventEmitter', () => {
       emitter.addHandler(ServerProviderEvents.Stale, staleHandler)
 
       emitter.removeHandler(ServerProviderEvents.Ready, readyHandler)
+      emitter.emit(ServerProviderEvents.Ready)
       emitter.emit(ServerProviderEvents.Stale)
 
+      expect(readyHandler).not.toHaveBeenCalled()
       expect(staleHandler).toHaveBeenCalledTimes(1)
     })
 
