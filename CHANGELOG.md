@@ -12,13 +12,15 @@
 
 - Add `clearCachedData()` to `DatadogProvider`. It deletes the flags that the provider stores in IndexedDB for every evaluation context of its client token, and its exposure deduplication cache. It also removes the flags from memory, and evaluations return defaults with `PROVIDER_NOT_READY` until the next context update. Add the static `DatadogProvider.clearAllCachedData()`, which deletes the stored data of all client tokens without a provider instance. Use them on logout or account deletion ([#525](https://github.com/DataDog/openfeature-js-client/pull/525)) [BROWSER]
 
-**Performance:**
-
-- `DatadogNodeServerProvider` and `DatadogCoreProvider` no longer allocate a Node.js `EventEmitter` or handler map until the first event handler subscribes ([#537](https://github.com/DataDog/openfeature-js-client/pull/537)) [NODE-SERVER]
-
 **Usage Notes:**
 
 - `DatadogProvider` and `DatadogCoreProvider` now fetch precomputed assignments from `compute.ff-cdn.<site>` instead of `preview.ff-cdn.<site>`. If your Content Security Policy `connect-src` directive or your network allowlist names `preview.ff-cdn.<site>`, add `compute.ff-cdn.<site>` before you upgrade. A `flaggingProxy` endpoint does not change. `experimentalResponseSigning` trusts both hosts ([#517](https://github.com/DataDog/openfeature-js-client/pull/517)) [BROWSER]
+
+## @datadog/openfeature-node-server@2.10.1
+
+**Performance:**
+
+- `DatadogNodeServerProvider` and `DatadogCoreProvider` no longer allocate a Node.js `EventEmitter` or handler map until the first event handler subscribes ([#537](https://github.com/DataDog/openfeature-js-client/pull/537)) [NODE-SERVER]
 
 ## @datadog/openfeature-node-server@2.10.0, @datadog/flagging-core@3.7.1
 
