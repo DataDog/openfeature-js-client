@@ -40,7 +40,10 @@ export function createAllFlagsLoadedTracker(): AllFlagsLoadedTracker {
  * The outcome of a stream that was read to its end: `complete` with the end record, `partial` without it after the
  * initial flags. Before the initial flags there is no outcome: the caller falls back to the cache or fails.
  */
-export function streamEndOutcome(seen: { initialFlags: boolean; endRecord: boolean }): AllFlagsLoadedOutcome | undefined {
+export function streamEndOutcome(seen: {
+  initialFlags: boolean
+  endRecord: boolean
+}): AllFlagsLoadedOutcome | undefined {
   if (seen.endRecord) return 'complete'
   return seen.initialFlags ? 'partial' : undefined
 }

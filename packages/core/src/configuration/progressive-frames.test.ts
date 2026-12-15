@@ -13,8 +13,13 @@ const varint = (value: number): number[] => {
   out.push(rest)
   return out
 }
-const config = (environmentName: string) => toBinary(FlagsConfigurationSchema, create(FlagsConfigurationSchema, { environmentName }))
-const field = (number: number, payload: Uint8Array) => [...varint((number << 3) | 2), ...varint(payload.length), ...payload]
+const config = (environmentName: string) =>
+  toBinary(FlagsConfigurationSchema, create(FlagsConfigurationSchema, { environmentName }))
+const field = (number: number, payload: Uint8Array) => [
+  ...varint((number << 3) | 2),
+  ...varint(payload.length),
+  ...payload,
+]
 const frame = (body: number[]) => Uint8Array.from([...varint(body.length), ...body])
 const initial = (name: string) => frame(field(1, config(name)))
 const full = (name: string) => frame(field(2, config(name)))
@@ -42,7 +47,7 @@ describe('readRulesFrames', () => {
     ])
   })
 
-  it('gives the same events however the body is chunked, including a split length prefix', async () => {
+  it('gives the same events however the body is chunked', async () => {
     const body = concat(initial('first'), full('second'))
     for (const size of [1, 2, 5, 13]) {
       expect(summary(await read(body, size))).toEqual(summary(await read(body)))
@@ -51,7 +56,20 @@ describe('readRulesFrames', () => {
 
   it('reads a frame longer than 127 bytes, which needs a two-byte length', async () => {
     const name = 'e'.repeat(300)
-    expect(summary(await read(concat(initial(name), full('b')), 7))).toEqual([`flags:${name}`, 'initial_flags_complete', 'flags:b', 'all_flags_complete'])
+    for (const size of [1, 2, 7]) {
+      expect(summary(await read(concat(initial(name), full('b')), size))).toEqual([
+        `flags:${name}`,
+        'initial_flags_complete',
+        'flags:b',
+        'all_flags_complete',
+      ])
+    }
+    expect(summary(await read(concat(initial(name), full('b')), 7))).toEqual([
+      `flags:${name}`,
+      'initial_flags_complete',
+      'flags:b',
+      'all_flags_complete',
+    ])
   })
 
   it('stops at the second frame and ignores what follows, even a broken tail', async () => {
@@ -81,7 +99,9 @@ describe('readRulesFrames', () => {
 
     it('throws when it ends inside a frame', async () => {
       const second = full('second')
-      await expect(read(concat(initial('a'), second.subarray(0, second.length - 2)))).rejects.toThrow('ended inside a frame')
+      await expect(read(concat(initial('a'), second.subarray(0, second.length - 2)))).rejects.toThrow(
+        'ended inside a frame'
+      )
     })
 
     it('throws when it ends inside a length prefix', async () => {
@@ -108,7 +128,7 @@ describe('readRulesFrames', () => {
     })
 
     it('throws on a payload that is not a configuration', async () => {
-      await expect(read(frame(field(1, Uint8Array.of(0x0a, 0x7f))))).rejects.toThrow()
+      await expect(read(frame(field(1, Uint8Array.of(0x0a, 0x7f))))).rejects.toThrow(/premature EOF|truncated|invalid/i)
     })
   })
 })
@@ -125,7 +145,8 @@ describe('bodyChunks', () => {
 
   it('yields every non-empty chunk', async () => {
     const seen: number[] = []
-    for await (const chunk of bodyChunks(streamOf([Uint8Array.of(1, 2), new Uint8Array(0), Uint8Array.of(3)]))) seen.push(chunk.length)
+    for await (const chunk of bodyChunks(streamOf([Uint8Array.of(1, 2), new Uint8Array(0), Uint8Array.of(3)])))
+      seen.push(chunk.length)
     expect(seen).toEqual([2, 1])
   })
 

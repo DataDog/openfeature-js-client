@@ -3,30 +3,23 @@ import type { ProgressiveEvent } from './progressive-stream'
 
 type FlagMap = Record<string, unknown>
 
-export type PrecomputedFlagsChunk = { flags: FlagMap; flagEvaluationErrors: FlagMap }
-export type PrecomputedNdjsonEvent = ProgressiveEvent<Record<string, unknown>, PrecomputedFlagsChunk>
+export type PrecomputedFlagsBatch = { flags: FlagMap; flagEvaluationErrors: FlagMap }
+export type PrecomputedNdjsonEvent = ProgressiveEvent<Record<string, unknown>, PrecomputedFlagsBatch>
 
 /** A single record longer than this is treated as a broken stream rather than buffered further. */
 export const MAX_NDJSON_LINE_CHARS = 16 * 1024 * 1024
 
-const isObject = (value: unknown): value is Record<string, unknown> =>
+const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /**
- * Reads a progressive precomputed response: a `header` record, `flag` lines, `initial_flags_complete`, every flag
- * again, then `all_flags_complete`.
- *
- * Each phase is delivered as one `flags` event, only once the phase is complete, so a stream cut inside a phase
- * delivers nothing from it. `flag` and `flag_evaluation_error` values are passed on as parsed, to be checked by the
- * ordinary-response validator under the same (possibly obfuscated) key; a later record for a key replaces an earlier
- * one for that key. Numbers are parsed like an ordinary response, so an integer beyond 2^53 stays detectable.
- *
- * `all_flags_complete` is honoured only after `initial_flags_complete` and ends the read. Unknown record types are
- * skipped. Throws when the first record is not a header (an empty body included), when a line is not valid JSON or
- * is longer than {@link MAX_NDJSON_LINE_CHARS}, or when the stream ends inside a record. A stream that ends between
- * lines without `all_flags_complete` simply stops yielding.
+ * Each phase arrives as one `flags` event once it is complete; a stream cut inside a phase delivers nothing from it.
+ * Throws on a missing header (an empty body included), invalid JSON, a record over {@link MAX_NDJSON_LINE_CHARS}, or
+ * a stream that ends inside a record. A stream that ends between lines without `all_flags_complete` just stops.
  */
-export async function* readPrecomputedNdjson(chunks: AsyncIterable<Uint8Array>): AsyncGenerator<PrecomputedNdjsonEvent> {
+export async function* readPrecomputedNdjson(
+  chunks: AsyncIterable<Uint8Array>
+): AsyncGenerator<PrecomputedNdjsonEvent> {
   const decoder = new TextDecoder()
   let pending: string[] = []
   let pendingLength = 0
@@ -37,13 +30,13 @@ export async function* readPrecomputedNdjson(chunks: AsyncIterable<Uint8Array>):
   const handle = (line: string): PrecomputedNdjsonEvent[] => {
     const record = parsePrecomputedRecordJson(line)
     if (!sawHeader) {
-      if (!isObject(record) || record.type !== 'header' || !isObject(record.attributes)) {
+      if (!isRecord(record) || record.type !== 'header' || !isRecord(record.attributes)) {
         throw new Error('Progressive precomputed response must start with a header record')
       }
       sawHeader = true
       return [{ type: 'header', header: record.attributes }]
     }
-    if (!isObject(record)) return []
+    if (!isRecord(record)) return []
 
     switch (record.type) {
       case 'flag':
@@ -120,6 +113,6 @@ export async function* readPrecomputedNdjson(chunks: AsyncIterable<Uint8Array>):
 }
 
 // Null-prototype maps keep a flag key such as "__proto__" an ordinary entry.
-function newPhase(): PrecomputedFlagsChunk {
+function newPhase(): PrecomputedFlagsBatch {
   return { flags: Object.create(null), flagEvaluationErrors: Object.create(null) }
 }

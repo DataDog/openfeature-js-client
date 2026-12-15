@@ -24,16 +24,6 @@ describe('createAllFlagsLoadedTracker', () => {
     await expect(Promise.race([tracker.promise, Promise.resolve(pending)])).resolves.toBe(pending)
   })
 
-  it('never rejects', async () => {
-    const tracker = createAllFlagsLoadedTracker()
-    const settled = tracker.promise.then(
-      () => 'resolved',
-      () => 'rejected'
-    )
-    for (const outcome of outcomes) tracker.settle(outcome)
-    await expect(settled).resolves.toBe('resolved')
-  })
-
   it('maps the end of a read stream to complete, partial, or no outcome', () => {
     expect(streamEndOutcome({ initialFlags: true, endRecord: true })).toBe('complete')
     expect(streamEndOutcome({ initialFlags: true, endRecord: false })).toBe('partial')

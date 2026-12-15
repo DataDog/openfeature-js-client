@@ -4,7 +4,19 @@ import { parsePrecomputedConfigurationResponse } from './wire-validation'
 const encoder = new TextEncoder()
 const line = (record: unknown) => `${JSON.stringify(record)}\n`
 const header = line({ type: 'header', attributes: { createdAt: '2026-01-01T00:00:00.000Z', obfuscated: false } })
-const flag = (key: string) => line({ type: 'flag', key, flag: { allocationKey: 'a', variationKey: 'v', variationType: 'STRING', variationValue: key, reason: 'STATIC', doLog: true } })
+const flag = (key: string) =>
+  line({
+    type: 'flag',
+    key,
+    flag: {
+      allocationKey: 'a',
+      variationKey: 'v',
+      variationType: 'STRING',
+      variationValue: key,
+      reason: 'STATIC',
+      doLog: true,
+    },
+  })
 const marker = line({ type: 'initial_flags_complete' })
 const end = line({ type: 'all_flags_complete' })
 
@@ -36,6 +48,25 @@ describe('readPrecomputedNdjson', () => {
     for (const size of [1, 3, 17, 64]) expect(await read(body, size)).toEqual(whole)
   })
 
+  it('emits events before the rest of the body arrives', async () => {
+    const release: Array<() => void> = []
+    const gate = () => new Promise<void>((resolve) => release.push(resolve))
+    const body = async function* () {
+      yield encoder.encode(header + flag('a') + marker)
+      await gate()
+      yield encoder.encode(flag('a') + end)
+    }
+    const seen: string[] = []
+    const reading = (async () => {
+      for await (const event of readPrecomputedNdjson(body())) seen.push(event.type)
+    })()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(seen).toEqual(['header', 'flags', 'initial_flags_complete'])
+    release[0]()
+    await reading
+    expect(seen[seen.length - 1]).toBe('all_flags_complete')
+  })
+
   it('delivers each phase as one event, only once the phase is complete', async () => {
     const events = await read(header + flag('a') + flag('b') + marker + flag('a') + flag('b') + flag('c'), 7)
     expect(flagKeys(events)).toEqual([['a', 'b']])
@@ -51,6 +82,11 @@ describe('readPrecomputedNdjson', () => {
     await expect(read(flag('a') + marker + end)).rejects.toThrow('must start with a header record')
     await expect(read(line({ type: 'header' }) + flag('a'))).rejects.toThrow('must start with a header record')
     await expect(read(line(['not', 'an', 'object']))).rejects.toThrow('must start with a header record')
+  })
+
+  it('ignores blank lines and a null record', async () => {
+    const events = await read(`${header}\n  \n${flag('a')}null\n${marker}${end}`)
+    expect(types(events)).toEqual(['header', 'flags', 'initial_flags_complete', 'flags', 'all_flags_complete'])
   })
 
   it('skips unknown record types and a repeated header', async () => {
@@ -93,7 +129,9 @@ describe('readPrecomputedNdjson', () => {
     const events = await read(header + big + marker + end)
     const flags = events.flatMap((event) => (event.type === 'flags' ? [event.flags.flags] : []))[0]
     const parsed = parsePrecomputedConfigurationResponse({
-      data: { attributes: { createdAt: '2026-01-01T00:00:00.000Z', obfuscated: false, flags, flagEvaluationErrors: {} } },
+      data: {
+        attributes: { createdAt: '2026-01-01T00:00:00.000Z', obfuscated: false, flags, flagEvaluationErrors: {} },
+      },
     })
     expect('error' in parsed).toBe(false)
     if ('error' in parsed) return
@@ -101,7 +139,9 @@ describe('readPrecomputedNdjson', () => {
   })
 
   it('keeps a flag keyed "__proto__" as an ordinary entry', async () => {
-    const events = await read(header + line({ type: 'flag', key: '__proto__', flag: { variationValue: 'x' } }) + marker + end)
+    const events = await read(
+      header + line({ type: 'flag', key: '__proto__', flag: { variationValue: 'x' } }) + marker + end
+    )
     const flags = events.flatMap((event) => (event.type === 'flags' ? [event.flags.flags] : []))[0]
     expect(Object.keys(flags)).toEqual(['__proto__'])
     expect(Object.getPrototypeOf(flags)).toBeNull()
@@ -200,7 +240,11 @@ describe('readPrecomputedNdjson', () => {
 
     it('skips an error record without a string key or an error value', async () => {
       const events = await read(
-        header + line({ type: 'flag_evaluation_error', key: 'x' }) + line({ type: 'flag_evaluation_error', error }) + marker + end
+        header +
+          line({ type: 'flag_evaluation_error', key: 'x' }) +
+          line({ type: 'flag_evaluation_error', error }) +
+          marker +
+          end
       )
       expect(flagKeys(events)).toEqual([[], []])
       for (const event of events) {
@@ -209,7 +253,9 @@ describe('readPrecomputedNdjson', () => {
     })
 
     it('passes a non-object error on for the validator to turn into a flag error', async () => {
-      const events = await read(header + line({ type: 'flag_evaluation_error', key: 'y', error: 'oops' }) + marker + end)
+      const events = await read(
+        header + line({ type: 'flag_evaluation_error', key: 'y', error: 'oops' }) + marker + end
+      )
       const chunk = events.flatMap((event) => (event.type === 'flags' ? [event.flags] : []))[0]
       const parsed = parsePrecomputedConfigurationResponse({
         data: { attributes: { createdAt: '2026-01-01T00:00:00.000Z', obfuscated: false, ...chunk } },

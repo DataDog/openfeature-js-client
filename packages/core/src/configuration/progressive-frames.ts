@@ -62,7 +62,10 @@ function readConfigStreamMessage(frame: Uint8Array): { field: number; payload: U
   let found: { field: number; payload: Uint8Array } | undefined
   while (reader.pos < reader.len) {
     const [field, wireType] = reader.tag()
-    if ((field === INITIAL_FLAGS_FIELD || field === FULL_CONFIGURATION_FIELD) && wireType === WireType.LengthDelimited) {
+    if (
+      (field === INITIAL_FLAGS_FIELD || field === FULL_CONFIGURATION_FIELD) &&
+      wireType === WireType.LengthDelimited
+    ) {
       found = { field, payload: reader.bytes() }
     } else {
       reader.skip(wireType)
