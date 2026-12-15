@@ -35,6 +35,7 @@ describe('provider event allocation', () => {
     }
     emitter.removeAllHandlers()
     expect(EventEmitter).not.toHaveBeenCalled()
+    expect((emitter as unknown as { handlers?: unknown }).handlers).toBeUndefined()
 
     emitter.addHandler(ServerProviderEvents.Ready, handler)
     expect(EventEmitter).toHaveBeenCalledTimes(1)
