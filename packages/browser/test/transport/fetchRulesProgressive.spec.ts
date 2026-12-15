@@ -5,7 +5,7 @@ import { addTelemetryDebug, display } from '@datadog/browser-core'
 import type { FlagsConfiguration } from '@datadog/flagging-core'
 import { configurationFromRulesBinary } from '@datadog/flagging-core/rules-based'
 import type { Logger } from '@openfeature/core'
-import { ProviderEvents } from '@openfeature/web-sdk'
+import { OpenFeature, ProviderEvents } from '@openfeature/web-sdk'
 import { FlagsConfigurationSchema } from '../../../core/src/configuration/generated/ufc_pb'
 import { DatadogCoreProvider } from '../../src/openfeature/core-provider'
 import { fetchRulesConfigurationProgressively } from '../../src/transport/fetchRulesConfiguration'
@@ -774,6 +774,43 @@ describe('provider behaviour pinned for the design discussion', () => {
       c.end()
       await expect(initialized).rejects.toThrow()
       await expect(provider.allFlagsLoaded()).resolves.toBe('failed')
+    })
+  })
+
+  describe('events the app sees through OpenFeature.setProviderAndWait', () => {
+    afterEach(async () => {
+      await OpenFeature.clearProviders()
+    })
+
+    const run = async (mode: 'initialFlagsLoaded' | 'allFlagsLoaded') => {
+      const seen: string[] = []
+      const events = [
+        ProviderEvents.Ready,
+        ProviderEvents.ConfigurationChanged,
+        ProviderEvents.Error,
+        ProviderEvents.Stale,
+      ]
+      const handlers = events.map((event) => [event, () => seen.push(event)] as const)
+      for (const [event, handler] of handlers) OpenFeature.addHandler(event, handler)
+      const provider = new DatadogCoreProvider()
+      const loading = provider.loadProgressively({
+        ...ioptions(mode),
+        fetch: respond(STREAM, streamOf([initialFrame(false), fullFrame()])),
+      })
+      await OpenFeature.setProviderAndWait(provider, context)
+      await loading
+      await provider.allFlagsLoaded()
+      await settle()
+      for (const [event, handler] of handlers) OpenFeature.removeHandler(event, handler)
+      return seen
+    }
+
+    it('allFlagsLoaded complete', async () => {
+      expect(await run('allFlagsLoaded')).toEqual([ProviderEvents.ConfigurationChanged, ProviderEvents.Ready])
+    })
+
+    it('initialFlagsLoaded complete', async () => {
+      expect(await run('initialFlagsLoaded')).toEqual([ProviderEvents.Ready, ProviderEvents.ConfigurationChanged])
     })
   })
 
