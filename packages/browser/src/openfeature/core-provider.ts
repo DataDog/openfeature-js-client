@@ -99,6 +99,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
   private readonly experimentationOptOutMode: ExperimentationOptOutMode
   private readonly exposureCache: AssignmentCache | undefined
   private allFlagsLoadedTracker: AllFlagsLoadedTracker | undefined
+  private progressiveLoad: ProgressiveRulesFetch | undefined
 
   constructor(options: DatadogCoreProviderConfiguration = {}) {
     super(options)
@@ -168,11 +169,16 @@ export class DatadogCoreProvider extends DatadogProviderBase {
   /**
    * Installs the configuration of a progressive load when `load.ready` resolves, then the full configuration when it
    * arrives, which emits one `ConfigurationChanged` and no second `Ready`. Rejects when no flags arrived.
+   * A load that a newer call or `onClose` replaces is cancelled, which aborts its request.
+   * The configuration id is computed per installed configuration: at ready it covers the initial flags only, and
+   * after the full load it covers the full configuration, as for a plain fetch.
    */
   async setProgressiveConfiguration(load: ProgressiveRulesFetch): Promise<void> {
     this.allFlagsLoadedTracker?.settle('superseded')
+    this.progressiveLoad?.cancel()
     const tracker = createAllFlagsLoadedTracker()
     this.allFlagsLoadedTracker = tracker
+    this.progressiveLoad = load
     const current = () => this.allFlagsLoadedTracker === tracker && tracker.outcome === undefined
 
     let ready: FlagsConfiguration
@@ -180,6 +186,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
       ready = await load.ready
     } catch (error) {
       tracker.settle('failed')
+      if (tracker.outcome === 'superseded') return
       throw error
     }
     if (!current()) return
@@ -203,6 +210,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
 
   async onClose(): Promise<void> {
     this.allFlagsLoadedTracker?.settle('superseded')
+    this.progressiveLoad?.cancel()
     this.debug.event('shutdown.completed', () => ({
       owner: 'application',
       configurationRetained: true,

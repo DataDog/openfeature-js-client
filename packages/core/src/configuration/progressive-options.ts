@@ -13,4 +13,6 @@ export interface StartupOptions {
   initialFlags?: InitialFlags
   /** Default `allFlagsLoaded`. */
   providerReadyWhen?: ProviderReadyWhen
+  /** A stream is treated as cut after this long without data. Default 10000. */
+  streamIdleTimeoutMs?: number
 }

@@ -38,10 +38,7 @@ export interface ProgressiveRulesConfigurationFetchOptions extends RulesConfigur
    * `startupOptions.providerReadyWhen` defaults to `allFlagsLoaded`; `initialFlagsLoaded` makes `ready` resolve with
    * the initial flags.
    */
-  startupOptions?: StartupOptions & {
-    /** The stream is treated as cut after this long without data. Default 10000. */
-    streamIdleTimeoutMs?: number
-  }
+  startupOptions?: StartupOptions
 }
 
 export async function fetchRulesConfiguration(options: RulesConfigurationFetchOptions): Promise<FlagsConfiguration> {
@@ -82,18 +79,29 @@ export async function fetchRulesConfigurationProgressively(
   const { selection: initial, error } = canonicalizeFlagSelection(initialFlags)
   if (error) reportDroppedFlagSelection(error)
 
-  const request = await requestRules(fetchOptions, initial)
+  const controller = new AbortController()
+  const callerSignal = options.signal
+  const abortWithCaller = () => controller.abort(callerSignal?.reason)
+  if (callerSignal?.aborted) abortWithCaller()
+  else callerSignal?.addEventListener('abort', abortWithCaller, { once: true })
+  const signal = controller.signal
+
+  const request = await requestRules({ ...fetchOptions, signal }, initial)
   const { response, debug, fetchedAt, selected } = request
   const contentType = response.headers?.get('content-type')?.split(';')[0].trim().toLowerCase()
   if (request.initialSent && contentType === RULES_STREAM_CONTENT_TYPE && response.body) {
     if (selected) reportIgnoredFlagSelection(response)
-    return readProgressiveRules(response.body, {
+    const load = readProgressiveRules(response.body, {
       providerReadyWhen,
       fetchedAt,
       streamIdleTimeoutMs: streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS,
-      signal: options.signal,
+      signal,
       debug,
     })
+    return {
+      ...load,
+      cancel: () => controller.abort(new DOMException('Flag configuration load superseded', 'AbortError')),
+    }
   }
   if (contentType === RULES_STREAM_CONTENT_TYPE) {
     throw new Error('Flag configuration response is a stream, but the request did not ask for one')

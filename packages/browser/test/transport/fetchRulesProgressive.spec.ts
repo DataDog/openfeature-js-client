@@ -1,7 +1,11 @@
+import '../../../core/src/configuration/protobuf-text-encoding'
 import { ReadableStream } from 'node:stream/web'
+import { clone, fromBinary, toBinary } from '@bufbuild/protobuf'
 import { addTelemetryDebug, display } from '@datadog/browser-core'
 import type { FlagsConfiguration } from '@datadog/flagging-core'
+import { configurationFromRulesBinary } from '@datadog/flagging-core/rules-based'
 import type { Logger } from '@openfeature/core'
+import { FlagsConfigurationSchema } from '../../../core/src/configuration/generated/ufc_pb'
 import { DatadogCoreProvider } from '../../src/openfeature/core-provider'
 import { fetchRulesConfigurationProgressively } from '../../src/transport/fetchRulesConfiguration'
 import rulesWire from '../data/rules-v1-wire.json'
@@ -348,6 +352,68 @@ describe('DatadogCoreProvider.setProgressiveConfiguration', () => {
     expect(provider.getConfiguration()?.rules?.response.environmentName).toBe('full')
   })
 
+  it('aborts the request of a load that a newer load replaces', async () => {
+    const provider = new DatadogCoreProvider()
+    const first = respond(STREAM, streamOf([initialFrame(false)], true))
+    await provider.setProgressiveConfiguration(
+      await fetchRulesConfigurationProgressively({
+        ...baseOptions,
+        fetch: first,
+        startupOptions: { providerReadyWhen: 'initialFlagsLoaded', initialFlags: { keyPatterns: ['a*'] } },
+      })
+    )
+    const firstSignal: AbortSignal = first.mock.calls[0][1].signal
+    expect(firstSignal.aborted).toBe(false)
+
+    await provider.setProgressiveConfiguration(await load([initialFrame(false), fullFrame()]))
+
+    expect(firstSignal.aborted).toBe(true)
+  })
+
+  it('aborts the request on close', async () => {
+    const provider = new DatadogCoreProvider()
+    const fetch = respond(STREAM, streamOf([initialFrame(false)], true))
+    await provider.setProgressiveConfiguration(
+      await fetchRulesConfigurationProgressively({
+        ...baseOptions,
+        fetch,
+        startupOptions: { providerReadyWhen: 'initialFlagsLoaded', initialFlags: { keyPatterns: ['a*'] } },
+      })
+    )
+    await provider.onClose()
+    expect(fetch.mock.calls[0][1].signal.aborted).toBe(true)
+  })
+
+  it('still honors a signal passed by the caller', async () => {
+    const caller = new AbortController()
+    const fetch = respond(STREAM, streamOf([initialFrame(false)], true))
+    const loaded = await fetchRulesConfigurationProgressively({
+      ...baseOptions,
+      fetch,
+      signal: caller.signal,
+      startupOptions: { providerReadyWhen: 'initialFlagsLoaded', initialFlags: { keyPatterns: ['a*'] } },
+    })
+    await loaded.ready
+    caller.abort()
+
+    expect(fetch.mock.calls[0][1].signal.aborted).toBe(true)
+    await expect(loaded.outcome).resolves.toBe('partial')
+  })
+
+  it('does not reject a replaced load that was still waiting for its initial flags', async () => {
+    const provider = new DatadogCoreProvider()
+    const pending = fetchRulesConfigurationProgressively({
+      ...baseOptions,
+      fetch: respond(STREAM, streamOf([], true)),
+      startupOptions: { providerReadyWhen: 'initialFlagsLoaded', initialFlags: { keyPatterns: ['a*'] } },
+    }).then((loaded) => provider.setProgressiveConfiguration(loaded))
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await provider.setProgressiveConfiguration(await load([initialFrame(false), fullFrame()]))
+
+    await expect(pending).resolves.toBeUndefined()
+    await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
+  })
+
   it('reports superseded after close and installs nothing more', async () => {
     const provider = new DatadogCoreProvider()
     await provider.setProgressiveConfiguration(await load([initialFrame(false)], true))
@@ -358,5 +424,69 @@ describe('DatadogCoreProvider.setProgressiveConfiguration', () => {
 
   it('resolves complete when no progressive load was started', async () => {
     await expect(new DatadogCoreProvider().allFlagsLoaded()).resolves.toBe('complete')
+  })
+})
+
+describe('configuration id of a progressive load', () => {
+  const idContext = { targetingKey: 'user-1', country: 'CA' }
+  const base = () =>
+    fromBinary(FlagsConfigurationSchema, Uint8Array.from(Buffer.from(rulesWire.rules.response, 'base64')))
+  // The extra flag is outside the initial frame; `variation` lets two full configurations differ only in it.
+  const full = (variation: 'v1' | 'v2') => {
+    const message = base()
+    const extra = clone(FlagsConfigurationSchema, message).flags['test-flag']
+    extra.variations[0].keyStringIndex = variation === 'v1' ? 0 : 1
+    message.flags['extra-flag'] = extra
+    return message
+  }
+  const initial = () => {
+    const message = base()
+    delete message.flags['extra-flag']
+    return message
+  }
+  const frameOf = (field: number, message: ReturnType<typeof base>) =>
+    frame(field, toBinary(FlagsConfigurationSchema, message))
+
+  const idAfter = async (chunks: Uint8Array[]) => {
+    const provider = new DatadogCoreProvider()
+    await provider.setProgressiveConfiguration(
+      await fetchRulesConfigurationProgressively({
+        ...baseOptions,
+        fetch: respond(STREAM, streamOf(chunks)),
+        startupOptions: { initialFlags: { keyPatterns: ['a*'] }, providerReadyWhen: 'initialFlagsLoaded' },
+      })
+    )
+    return { provider, atReady: configurationId(provider) }
+  }
+  const configurationId = (provider: DatadogCoreProvider) =>
+    provider.resolveBooleanEvaluation('test-flag', false, idContext, logger).flagMetadata?.__dd_core_configuration_id
+
+  it('is, after the full load, the id the plain path gives the same configuration', async () => {
+    const { provider } = await idAfter([frameOf(1, initial()), frameOf(2, full('v1'))])
+    await provider.allFlagsLoaded()
+
+    const plain = new DatadogCoreProvider()
+    plain.setConfiguration(configurationFromRulesBinary(toBinary(FlagsConfigurationSchema, full('v1'))))
+    expect(configurationId(provider)).toBeDefined()
+    expect(configurationId(provider)).toBe(configurationId(plain))
+  })
+
+  it('differs between two full configurations that differ only in a flag outside the initial frame', async () => {
+    const first = await idAfter([frameOf(1, initial()), frameOf(2, full('v1'))])
+    const second = await idAfter([frameOf(1, initial()), frameOf(2, full('v2'))])
+    await Promise.all([first.provider.allFlagsLoaded(), second.provider.allFlagsLoaded()])
+
+    expect(first.atReady).toBe(second.atReady)
+    expect(configurationId(first.provider)).not.toBe(configurationId(second.provider))
+  })
+
+  it('is, at ready, the id of the initial configuration and changes when the full one lands', async () => {
+    const { provider, atReady } = await idAfter([frameOf(1, initial()), frameOf(2, full('v1'))])
+    await provider.allFlagsLoaded()
+
+    const initialOnly = new DatadogCoreProvider()
+    initialOnly.setConfiguration(configurationFromRulesBinary(toBinary(FlagsConfigurationSchema, initial())))
+    expect(atReady).toBe(configurationId(initialOnly))
+    expect(configurationId(provider)).not.toBe(atReady)
   })
 })

@@ -24,6 +24,8 @@ export interface ProgressiveRulesFetch {
   full: Promise<FlagsConfiguration | undefined>
   /** How the load ended; `cached` and `superseded` are decided by the provider. Never rejects. */
   outcome: Promise<AllFlagsLoadedOutcome>
+  /** Aborts the request and the body read. The provider calls it when a newer load replaces this one. */
+  cancel(): void
 }
 
 interface ReadOptions {
@@ -39,6 +41,7 @@ export function plainRulesFetch(configuration: FlagsConfiguration): ProgressiveR
     ready: Promise.resolve(configuration),
     full: Promise.resolve(configuration),
     outcome: Promise.resolve('complete'),
+    cancel: () => undefined,
   }
 }
 
@@ -55,7 +58,7 @@ export function readProgressiveRules(body: ReadableStream<Uint8Array>, options: 
   })
   // The caller may await only `full`; a rejection of `ready` is then still reported through `outcome`.
   ready.catch(() => undefined)
-  return { ready, full, outcome: tracker.promise }
+  return { ready, full, outcome: tracker.promise, cancel: () => undefined }
 }
 
 async function run(
