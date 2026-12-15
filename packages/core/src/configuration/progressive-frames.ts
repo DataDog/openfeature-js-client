@@ -1,3 +1,4 @@
+import './protobuf-text-encoding'
 import { fromBinary } from '@bufbuild/protobuf'
 import { BinaryReader, WireType } from '@bufbuild/protobuf/wire'
 import { type FlagsConfiguration, FlagsConfigurationSchema } from './generated/ufc_pb'
@@ -7,7 +8,9 @@ export type RulesFramesEvent = Exclude<ProgressiveEvent<never, FlagsConfiguratio
 
 const INITIAL_FLAGS_FIELD = 1
 const FULL_CONFIGURATION_FIELD = 2
-const MAX_VARINT_BYTES = 8
+const MAX_VARINT_BYTES = 5
+/** A frame longer than this is treated as a broken stream rather than buffered further. */
+export const MAX_FRAME_BYTES = 64 * 1024 * 1024
 
 /** Buffers chunks and hands out whole frames without re-copying the bytes that are already buffered. */
 class FrameBuffer {
@@ -71,7 +74,7 @@ function readConfigStreamMessage(frame: Uint8Array): { field: number; payload: U
 /**
  * Reads a progressive `/client` response: varint-length-delimited `ConfigStreamMessage` frames, `initial_flags`
  * first and `full_configuration` second. There is no header or end record, so the second frame is the end of the
- * stream: it yields `flags` then `complete` and the read stops. A first frame yields `flags` then
+ * stream: it yields `flags` then `all_flags_complete` and the read stops. A first frame yields `flags` then
  * `initial_flags_complete`.
  *
  * A frame that sets neither field is skipped. Throws when `full_configuration` comes first, when `initial_flags`
@@ -86,6 +89,7 @@ export async function* readRulesFrames(chunks: AsyncIterable<Uint8Array>): Async
     buffer.push(chunk)
     for (;;) {
       const prefix = buffer.peekLength()
+      if (prefix && prefix.value > MAX_FRAME_BYTES) throw new Error('Frame in configuration stream is too long')
       if (!prefix || buffer.size < prefix.bytes + prefix.value) break
       buffer.take(prefix.bytes)
       const message = readConfigStreamMessage(buffer.take(prefix.value))
@@ -99,7 +103,7 @@ export async function* readRulesFrames(chunks: AsyncIterable<Uint8Array>): Async
       } else {
         if (!sawInitial) throw new Error('Configuration stream sent full_configuration before initial_flags')
         yield { type: 'flags', flags: fromBinary(FlagsConfigurationSchema, message.payload) }
-        yield { type: 'complete' }
+        yield { type: 'all_flags_complete' }
         return
       }
     }

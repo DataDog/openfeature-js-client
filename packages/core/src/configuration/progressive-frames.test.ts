@@ -1,6 +1,6 @@
 import { create, toBinary } from '@bufbuild/protobuf'
 import { FlagsConfigurationSchema } from './generated/ufc_pb'
-import { type RulesFramesEvent, readRulesFrames } from './progressive-frames'
+import { MAX_FRAME_BYTES, type RulesFramesEvent, readRulesFrames } from './progressive-frames'
 import { bodyChunks } from './progressive-stream'
 
 const varint = (value: number): number[] => {
@@ -38,7 +38,7 @@ describe('readRulesFrames', () => {
       'flags:first',
       'initial_flags_complete',
       'flags:second',
-      'complete',
+      'all_flags_complete',
     ])
   })
 
@@ -51,12 +51,12 @@ describe('readRulesFrames', () => {
 
   it('reads a frame longer than 127 bytes, which needs a two-byte length', async () => {
     const name = 'e'.repeat(300)
-    expect(summary(await read(concat(initial(name), full('b')), 7))).toEqual([`flags:${name}`, 'initial_flags_complete', 'flags:b', 'complete'])
+    expect(summary(await read(concat(initial(name), full('b')), 7))).toEqual([`flags:${name}`, 'initial_flags_complete', 'flags:b', 'all_flags_complete'])
   })
 
   it('stops at the second frame and ignores what follows, even a broken tail', async () => {
     const events = await read(concat(initial('a'), full('b'), Uint8Array.of(0xff, 0xff)))
-    expect(last(summary(events))).toBe('complete')
+    expect(last(summary(events))).toBe('all_flags_complete')
   })
 
   it('skips a frame that sets neither field and an unknown field inside a frame', async () => {
@@ -66,7 +66,7 @@ describe('readRulesFrames', () => {
       'flags:first',
       'initial_flags_complete',
       'flags:second',
-      'complete',
+      'all_flags_complete',
     ])
   })
 
@@ -102,6 +102,11 @@ describe('readRulesFrames', () => {
       await expect(read(Uint8Array.from(new Array(10).fill(0x80)))).rejects.toThrow('Malformed length')
     })
 
+    it('throws as soon as a length prefix announces an oversized frame', async () => {
+      const huge = Uint8Array.of(...varint(MAX_FRAME_BYTES + 1))
+      await expect(read(huge)).rejects.toThrow('too long')
+    })
+
     it('throws on a payload that is not a configuration', async () => {
       await expect(read(frame(field(1, Uint8Array.of(0x0a, 0x7f))))).rejects.toThrow()
     })
@@ -122,6 +127,20 @@ describe('bodyChunks', () => {
     const seen: number[] = []
     for await (const chunk of bodyChunks(streamOf([Uint8Array.of(1, 2), new Uint8Array(0), Uint8Array.of(3)]))) seen.push(chunk.length)
     expect(seen).toEqual([2, 1])
+  })
+
+  it('cancels a stalled stream when the signal aborts, ending the pending read', async () => {
+    const cancelled = jest.fn()
+    const stream = new ReadableStream<Uint8Array>({ pull: () => new Promise(() => undefined), cancel: cancelled })
+    const controller = new AbortController()
+    const read = (async () => {
+      for await (const _ of bodyChunks(stream, controller.signal)) {
+        // nothing arrives
+      }
+    })()
+    controller.abort()
+    await read
+    expect(cancelled).toHaveBeenCalled()
   })
 
   it('cancels the stream when the reader stops early', async () => {

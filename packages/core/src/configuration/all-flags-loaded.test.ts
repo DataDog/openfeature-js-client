@@ -34,8 +34,9 @@ describe('createAllFlagsLoadedTracker', () => {
     await expect(settled).resolves.toBe('resolved')
   })
 
-  it('maps the end of a read stream to complete or partial', () => {
-    expect(streamEndOutcome(true)).toBe('complete')
-    expect(streamEndOutcome(false)).toBe('partial')
+  it('maps the end of a read stream to complete, partial, or no outcome', () => {
+    expect(streamEndOutcome({ initialFlags: true, endRecord: true })).toBe('complete')
+    expect(streamEndOutcome({ initialFlags: true, endRecord: false })).toBe('partial')
+    expect(streamEndOutcome({ initialFlags: false, endRecord: false })).toBeUndefined()
   })
 })

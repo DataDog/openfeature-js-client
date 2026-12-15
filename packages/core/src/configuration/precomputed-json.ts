@@ -7,6 +7,23 @@ export const INVALID_PRECOMPUTED_NUMBER =
 
 /** @internal Preserve rejected numeric tokens for validation and portable serialization. */
 export function parsePrecomputedConfigurationJson(text: string): unknown {
+  return parseRetainingNumericAssignments(text, (value) => {
+    if (isRecord(value) && isRecord(value.data) && isRecord(value.data.attributes)) {
+      const flags = value.data.attributes.flags
+      if (isRecord(flags)) return Object.values(flags)
+    }
+    return []
+  })
+}
+
+/** @internal Parses one progressive NDJSON record with the same numeric rules as a whole response. */
+export function parsePrecomputedRecordJson(text: string): unknown {
+  return parseRetainingNumericAssignments(text, (value) =>
+    isRecord(value) && value.type === 'flag' ? [value.flag] : []
+  )
+}
+
+function parseRetainingNumericAssignments(text: string, flagsOf: (value: unknown) => unknown[]): unknown {
   let hasUnrepresentableNumber = false
   const value = parse(text, undefined, {
     parseNumber: (source) => {
@@ -19,18 +36,13 @@ export function parsePrecomputedConfigurationJson(text: string): unknown {
   })
   if (!hasUnrepresentableNumber) return value
   const retained = new Set<LosslessNumber>()
-  if (isRecord(value) && isRecord(value.data) && isRecord(value.data.attributes)) {
-    const flags = value.data.attributes.flags
-    if (isRecord(flags)) {
-      for (const flag of Object.values(flags)) {
-        if (
-          isRecord(flag) &&
-          PRECOMPUTED_NUMERIC_TYPES.has(flag.variationType as string) &&
-          isLosslessNumber(flag.variationValue)
-        ) {
-          retained.add(flag.variationValue)
-        }
-      }
+  for (const flag of flagsOf(value)) {
+    if (
+      isRecord(flag) &&
+      PRECOMPUTED_NUMERIC_TYPES.has(flag.variationType as string) &&
+      isLosslessNumber(flag.variationValue)
+    ) {
+      retained.add(flag.variationValue)
     }
   }
 
