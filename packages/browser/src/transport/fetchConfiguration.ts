@@ -30,6 +30,7 @@ import {
   normalizeAssignmentToken,
 } from '../domain/assignment-token'
 import type { FlaggingInitConfiguration } from '../domain/configuration'
+import { type ResolvedProgressiveLoading, resolveProgressiveLoading } from '../domain/progressive-options'
 import {
   type ExperimentationOptOutConfiguration,
   getExperimentationOptOutMode,
@@ -42,6 +43,7 @@ import {
   reportIgnoredFlagSelection,
   reportIgnoredFlagSelectionValue,
 } from './flagSelection'
+import { NDJSON_CONTENT_TYPE, readProgressivePrecomputed } from './progressivePrecomputed'
 import { serializeRequestBody } from './requestDiagnostics'
 import { cloneSigningContext } from './responseSigning/context'
 import { type ResponseSigningController, ResponseVerificationError } from './responseSigning/controller'
@@ -172,8 +174,10 @@ async function requestPrecomputedConfiguration(
   flagSelection?: CanonicalFlagSelection,
   signing?: ResponseSigningController,
   debug: DebugLogger = NO_DEBUG,
-  contextAssignmentToken?: unknown
+  contextAssignmentToken?: unknown,
+  progressive?: ResolvedProgressiveLoading
 ): Promise<FlagsConfiguration> {
+  const streaming = progressive && !signing ? progressive : undefined
   // Also sanitize the standalone fetch API; it can be used without a provider.
   const extracted = extractAssignmentToken(options.context)
   const assignmentToken = normalizeAssignmentToken(
@@ -196,6 +200,7 @@ async function requestPrecomputedConfiguration(
     options,
     {
       'Content-Type': 'application/vnd.api+json',
+      ...(streaming && { Accept: NDJSON_CONTENT_TYPE }),
       // Customer proxies can opt in through customHeaders after allowing it in CORS.
       ...(!requestOptions.flaggingProxy && { 'X-DD-FEATURE-FLAGS-CAPABILITIES': capabilitiesHeader }),
     },
@@ -239,6 +244,7 @@ async function requestPrecomputedConfiguration(
           ...(flagSelection && {
             flag_selection: { tags: flagSelection.tags, key_patterns: flagSelection.keyPatterns },
           }),
+          ...(streaming && { initial_flags: { key_patterns: streaming.keyPatterns } }),
         },
       },
     },
@@ -294,6 +300,79 @@ async function requestPrecomputedConfiguration(
     throw new Error(`Failed to fetch flag configuration: ${errorMessage}`)
   }
   let signedResponse: Awaited<ReturnType<ResponseSigningController['read']>> | undefined
+  const buildConfiguration = (responseBody: unknown): FlagsConfiguration => {
+    const parsed = parsePrecomputedConfigurationResponse(
+      responseBody,
+      debug.enabled
+        ? (key, issue) => {
+            debug.event('configuration.flag_rejected', () => ({
+              flagKey: key,
+              ...issue,
+              actualType: typeof issue.actual,
+              rejectionScope: 'individual_flag',
+            }))
+          }
+        : undefined
+    )
+    debug.event('configuration.decoded', () => {
+      const raw = responseBody as { data?: { attributes?: { flags?: unknown } } } | null
+      const receivedFlags = raw?.data?.attributes?.flags
+      const receivedKeys = receivedFlags && typeof receivedFlags === 'object' ? Object.keys(receivedFlags) : []
+      const rejectedKeys =
+        'error' in parsed
+          ? receivedKeys
+          : [...new Set([...Object.keys(parsed.flagErrors ?? {}), ...Object.keys(parsed.invalidNumericSources ?? {})])]
+      const rejected = new Set(rejectedKeys)
+      const acceptedKeys =
+        'error' in parsed ? [] : Object.keys(parsed.response.data.attributes.flags).filter((key) => !rejected.has(key))
+      return {
+        response: 'error' in parsed ? undefined : diagnosticResponse(parsed.response),
+        parseError: 'error' in parsed ? parsed.error : undefined,
+        outcome: 'error' in parsed ? 'rejected' : 'decoded',
+        receivedCount: receivedKeys.length,
+        acceptedCount: acceptedKeys.length,
+        rejectedCount: rejectedKeys.length,
+        acceptedKeys,
+        rejectedKeys,
+        flagErrors: 'error' in parsed ? undefined : parsed.flagErrors,
+        invalidNumericSources: 'error' in parsed ? undefined : parsed.invalidNumericSources,
+        rejectionScope: 'error' in parsed ? 'response' : 'individual_flags',
+      }
+    })
+    if ('error' in parsed) return { precomputedError: parsed.error }
+    if (!acknowledgesExperimentationOptOut({ precomputed: parsed }, optedOut)) {
+      debug.event('configuration.rejected', () => ({
+        reason: 'experimentation_policy_mismatch',
+        optedOut,
+        response: diagnosticResponse(parsed.response),
+      }))
+      throw new ParseError('The assignment response did not acknowledge experimentation opt-out')
+    }
+
+    const configuration: FlagsConfiguration = {
+      precomputed: {
+        ...parsed,
+        context: options.context,
+        fetchedAt,
+      },
+    }
+    signing?.admit(configuration, options.context, signedResponse?.proof, options.signal, debug)
+    if (flagSelection) {
+      // A verified proof reports only its verified value: the raw header can differ from what the edge signed.
+      const proof = signedResponse?.proof as { verifiedResponseHeaders?: Record<string, string> } | undefined
+      if (proof?.verifiedResponseHeaders)
+        reportIgnoredFlagSelectionValue(proof.verifiedResponseHeaders['dd-flag-selection-ignored'])
+      else reportIgnoredFlagSelection(response)
+    }
+    return configuration
+  }
+  if (
+    streaming &&
+    response.body &&
+    response.headers.get('content-type')?.toLowerCase().startsWith(NDJSON_CONTENT_TYPE)
+  ) {
+    return readProgressivePrecomputed(response.body, options.signal, buildConfiguration)
+  }
   let responseBody: unknown
   try {
     signedResponse = signing ? await signing.read(response, signingRequest, debug) : undefined
@@ -313,70 +392,7 @@ async function requestPrecomputedConfiguration(
     if (assignmentToken === undefined) throw error
     throw redactAssignmentError(error, new ParseError('Assignment response is not valid JSON'))
   }
-  const parsed = parsePrecomputedConfigurationResponse(
-    responseBody,
-    debug.enabled
-      ? (key, issue) => {
-          debug.event('configuration.flag_rejected', () => ({
-            flagKey: key,
-            ...issue,
-            actualType: typeof issue.actual,
-            rejectionScope: 'individual_flag',
-          }))
-        }
-      : undefined
-  )
-  debug.event('configuration.decoded', () => {
-    const raw = responseBody as { data?: { attributes?: { flags?: unknown } } } | null
-    const receivedFlags = raw?.data?.attributes?.flags
-    const receivedKeys = receivedFlags && typeof receivedFlags === 'object' ? Object.keys(receivedFlags) : []
-    const rejectedKeys =
-      'error' in parsed
-        ? receivedKeys
-        : [...new Set([...Object.keys(parsed.flagErrors ?? {}), ...Object.keys(parsed.invalidNumericSources ?? {})])]
-    const rejected = new Set(rejectedKeys)
-    const acceptedKeys =
-      'error' in parsed ? [] : Object.keys(parsed.response.data.attributes.flags).filter((key) => !rejected.has(key))
-    return {
-      response: 'error' in parsed ? undefined : diagnosticResponse(parsed.response),
-      parseError: 'error' in parsed ? parsed.error : undefined,
-      outcome: 'error' in parsed ? 'rejected' : 'decoded',
-      receivedCount: receivedKeys.length,
-      acceptedCount: acceptedKeys.length,
-      rejectedCount: rejectedKeys.length,
-      acceptedKeys,
-      rejectedKeys,
-      flagErrors: 'error' in parsed ? undefined : parsed.flagErrors,
-      invalidNumericSources: 'error' in parsed ? undefined : parsed.invalidNumericSources,
-      rejectionScope: 'error' in parsed ? 'response' : 'individual_flags',
-    }
-  })
-  if ('error' in parsed) return { precomputedError: parsed.error }
-  if (!acknowledgesExperimentationOptOut({ precomputed: parsed }, optedOut)) {
-    debug.event('configuration.rejected', () => ({
-      reason: 'experimentation_policy_mismatch',
-      optedOut,
-      response: diagnosticResponse(parsed.response),
-    }))
-    throw new ParseError('The assignment response did not acknowledge experimentation opt-out')
-  }
-
-  const configuration: FlagsConfiguration = {
-    precomputed: {
-      ...parsed,
-      context: options.context,
-      fetchedAt,
-    },
-  }
-  signing?.admit(configuration, options.context, signedResponse?.proof, options.signal, debug)
-  if (flagSelection) {
-    // A verified proof reports only its verified value: the raw header can differ from what the edge signed.
-    const proof = signedResponse?.proof as { verifiedResponseHeaders?: Record<string, string> } | undefined
-    if (proof?.verifiedResponseHeaders)
-      reportIgnoredFlagSelectionValue(proof.verifiedResponseHeaders['dd-flag-selection-ignored'])
-    else reportIgnoredFlagSelection(response)
-  }
-  return configuration
+  return buildConfiguration(responseBody)
 }
 
 function redactAssignmentError(error: unknown, fallback: Error): Error {
@@ -435,6 +451,7 @@ export function createFlagsConfigurationFetcher(
     effective: flagSelection,
     error: flagSelectionError,
   }))
+  const progressive = resolveProgressiveLoading(initConfiguration)
   return async (
     context: EvaluationContext,
     { signal, assignmentToken }: { signal?: AbortSignal; assignmentToken?: unknown } = {}
@@ -450,7 +467,8 @@ export function createFlagsConfigurationFetcher(
       flagSelection,
       signing,
       signal ? debugForSignal(signal) : debug,
-      assignmentToken
+      assignmentToken,
+      progressive
     )
     // Use the provider's existing context-matched cache fallback. Do not replace
     // a valid snapshot with a malformed response or unsupported encoding.
