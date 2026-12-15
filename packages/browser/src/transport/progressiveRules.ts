@@ -22,6 +22,8 @@ export interface ProgressiveRulesFetch {
    * A stream cut after the initial flags still resolves, with the initial flags. Rejects when no flags arrived.
    */
   ready: Promise<FlagsConfiguration>
+  /** The `providerReadyWhen` the load was made with. */
+  providerReadyWhen: ProviderReadyWhen
   /** The full configuration, or undefined when the stream did not complete. Never rejects. */
   full: Promise<FlagsConfiguration | undefined>
   /** How the load ended; `cached` and `superseded` are decided by the provider. Never rejects. */
@@ -40,6 +42,7 @@ interface ReadOptions {
 
 export function plainRulesFetch(configuration: FlagsConfiguration): ProgressiveRulesFetch {
   return {
+    providerReadyWhen: 'allFlagsLoaded',
     ready: Promise.resolve(configuration),
     full: Promise.resolve(configuration),
     outcome: Promise.resolve('complete'),
@@ -60,7 +63,13 @@ export function readProgressiveRules(body: ReadableStream<Uint8Array>, options: 
   })
   // The caller may await only `full`; a rejection of `ready` is then still reported through `outcome`.
   ready.catch(() => undefined)
-  return { ready, full, outcome: tracker.promise, cancel: () => undefined }
+  return {
+    ready,
+    providerReadyWhen: options.providerReadyWhen,
+    full,
+    outcome: tracker.promise,
+    cancel: () => undefined,
+  }
 }
 
 async function run(
@@ -80,11 +89,13 @@ async function run(
   let full: FlagsConfiguration | undefined
   let streamError: unknown
   try {
-    for await (const event of readRulesFrames(withIdleTimeout(bodyChunks(body, idle.signal), options, idle))) {
+    const idleGuard = createIdleGuard(options.streamIdleTimeoutMs, idle)
+    for await (const event of readRulesFrames(idleGuard.watch(bodyChunks(body, idle.signal)))) {
       if (event.type === 'flags') {
         frame = event.flags
       } else if (event.type === 'initial_flags_complete' && frame) {
         initial = stamped(configurationFromRulesFrame(frame, 'pending'), options.fetchedAt)
+        idleGuard.arm()
         if (options.providerReadyWhen === 'initialFlagsLoaded') resolveReady(initial)
       } else if (event.type === 'all_flags_complete' && frame) {
         full = stamped(configurationFromRulesFrame(frame), options.fetchedAt)
@@ -131,24 +142,31 @@ function stamped(configuration: FlagsConfiguration, fetchedAt: TimeStamp): Flags
   return configuration
 }
 
-/** Aborting the body read ends the stream early, which the reader reports as a cut stream. */
-async function* withIdleTimeout(
-  chunks: AsyncGenerator<Uint8Array>,
-  options: ReadOptions,
-  controller: AbortController
-): AsyncGenerator<Uint8Array> {
+/**
+ * The idle timeout applies only after the initial flags. Before them a stall is the provider's init timeout to handle,
+ * and reading continues. Aborting the body read ends the stream early, which the reader reports as a cut stream.
+ */
+function createIdleGuard(timeoutMs: number, controller: AbortController) {
   let timer: ReturnType<typeof setTimeout> | undefined
-  const arm = () => {
+  let armed = false
+  const restart = () => {
     clearTimeout(timer)
-    timer = setTimeout(() => controller.abort(new Error('Configuration stream was idle')), options.streamIdleTimeoutMs)
+    timer = setTimeout(() => controller.abort(new Error('Configuration stream was idle')), timeoutMs)
   }
-  arm()
-  try {
-    for await (const chunk of chunks) {
-      arm()
-      yield chunk
-    }
-  } finally {
-    clearTimeout(timer)
+  return {
+    arm() {
+      armed = true
+      restart()
+    },
+    async *watch(chunks: AsyncGenerator<Uint8Array>): AsyncGenerator<Uint8Array> {
+      try {
+        for await (const chunk of chunks) {
+          if (armed) restart()
+          yield chunk
+        }
+      } finally {
+        clearTimeout(timer)
+      }
+    },
   }
 }

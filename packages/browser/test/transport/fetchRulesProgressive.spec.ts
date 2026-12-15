@@ -579,19 +579,148 @@ describe('provider behaviour pinned for the design discussion', () => {
     )
   })
 
-  it('rejects ready and reports failed on an idle stall before the initial frame', async () => {
-    const c = controlled()
-    const loaded = await fetchRulesConfigurationProgressively({
-      ...ioptions('initialFlagsLoaded', 20),
-      fetch: respond(STREAM, c.stream),
-    })
-    const provider = new DatadogCoreProvider()
+  describe('RFC provider status and events', () => {
+    const named = (provider: DatadogCoreProvider) => {
+      const seen: string[] = []
+      for (const event of [
+        ProviderEvents.Ready,
+        ProviderEvents.ConfigurationChanged,
+        ProviderEvents.Stale,
+        ProviderEvents.Error,
+      ]) {
+        provider.events.addHandler(event, () => seen.push(event))
+      }
+      return seen
+    }
+    const start = (mode: 'initialFlagsLoaded' | 'allFlagsLoaded', c: ReturnType<typeof controlled>, extra = {}) => {
+      const provider = new DatadogCoreProvider()
+      const seen = named(provider)
+      const done = provider.loadProgressively({
+        ...ioptions(mode, 20),
+        startupOptions: { ...ioptions(mode, 20).startupOptions, ...extra },
+        fetch: respond(STREAM, c.stream),
+      })
+      return { provider, seen, done }
+    }
 
-    await expect(provider.setProgressiveConfiguration(loaded)).rejects.toThrow()
-    await expect(loaded.ready).rejects.toThrow()
-    await expect(loaded.outcome).resolves.toBe('failed')
-    await expect(provider.allFlagsLoaded()).resolves.toBe('failed')
-    expect(provider.getConfiguration()).toBeUndefined()
+    it('initialFlagsLoaded: initialize resolves at the initial flags, then one ConfigurationChanged at the full set', async () => {
+      const c = controlled()
+      const { provider, seen, done } = start('initialFlagsLoaded', c)
+      const initialized = provider.initialize(context)
+      c.push(initialFrame(false))
+      await initialized
+      expect(seen).toEqual([])
+      expect(reasonOf(provider)).toMatchObject({ reason: 'PENDING' })
+
+      c.push(fullFrame())
+      c.end()
+      await done
+      await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
+      expect(seen).toEqual([ProviderEvents.ConfigurationChanged])
+      expect(reasonOf(provider)).toMatchObject({ reason: 'SPLIT' })
+    })
+
+    it('allFlagsLoaded: initialize waits for the full set and no event follows', async () => {
+      const c = controlled()
+      const { provider, seen } = start('allFlagsLoaded', c)
+      let resolved = false
+      const initialized = provider.initialize(context).then(() => {
+        resolved = true
+      })
+      c.push(initialFrame(false))
+      await settle()
+      expect(resolved).toBe(false)
+
+      c.push(fullFrame())
+      c.end()
+      await initialized
+      await provider.allFlagsLoaded()
+      expect(seen).toEqual([])
+      await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
+    })
+
+    it('initialFlagsLoaded: a cut after the initial flags emits Stale and keeps the provider usable', async () => {
+      const c = controlled()
+      const { provider, seen } = start('initialFlagsLoaded', c)
+      const initialized = provider.initialize(context)
+      c.push(initialFrame(true))
+      await initialized
+      c.end()
+      await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+      await settle()
+      expect(seen).toEqual([ProviderEvents.Stale])
+    })
+
+    it('allFlagsLoaded: a cut after the initial flags rejects initialize and evaluates as an error', async () => {
+      const c = controlled()
+      const { provider } = start('allFlagsLoaded', c)
+      const initialized = provider.initialize(context)
+      c.push(initialFrame(false))
+      c.end()
+      await expect(initialized).rejects.toThrow()
+      await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+      expect(reasonOf(provider)).toMatchObject({ reason: 'ERROR', errorCode: 'GENERAL' })
+    })
+
+    it('allFlagsLoaded: a cut after the initial flags emits Error when initialize is not waiting', async () => {
+      const c = controlled()
+      const provider = new DatadogCoreProvider()
+      provider.setConfiguration(configurationFromRulesBinary(config('earlier', true)))
+      await provider.initialize(context)
+      const seen = named(provider)
+      const done = provider.loadProgressively({ ...ioptions('allFlagsLoaded', 20), fetch: respond(STREAM, c.stream) })
+      c.push(initialFrame(false))
+      c.end()
+      await expect(done).rejects.toThrow()
+      expect(seen).toEqual([ProviderEvents.Error])
+    })
+
+    it('init timeout: Error at initTimeoutMs, reading continues, initialize resolves when the flags arrive', async () => {
+      const c = controlled()
+      const { provider, seen } = start('initialFlagsLoaded', c, { initTimeoutMs: 20 })
+      provider.initialize(context).catch(() => undefined)
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      expect(seen).toEqual([ProviderEvents.Error])
+
+      c.push(initialFrame(true))
+      await settle()
+      await settle()
+      expect(reasonOf(provider)).toMatchObject({ reason: 'SPLIT' })
+      c.push(fullFrame())
+      c.end()
+      await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
+    })
+
+    it('init timeout: initialize resolves later and the load is not aborted by the idle timeout before the initial flags', async () => {
+      const c = controlled()
+      const { provider } = start('initialFlagsLoaded', c, { initTimeoutMs: 0 })
+      const initialized = provider.initialize(context)
+      await new Promise((resolve) => setTimeout(resolve, 80))
+      c.push(initialFrame(true))
+      await expect(initialized).resolves.toBeUndefined()
+      c.end()
+      await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+    })
+
+    it('idle timeout after the initial flags emits Stale and reports partial', async () => {
+      const c = controlled()
+      const { provider, seen } = start('initialFlagsLoaded', c)
+      const initialized = provider.initialize(context)
+      c.push(initialFrame(true))
+      await initialized
+      await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+      await settle()
+      expect(seen).toEqual([ProviderEvents.Stale])
+    })
+
+    it('a stream that fails before any flags rejects initialize and reports failed', async () => {
+      const c = controlled()
+      const { provider } = start('initialFlagsLoaded', c)
+      const initialized = provider.initialize(context)
+      c.end()
+      await expect(initialized).rejects.toThrow()
+      await expect(provider.allFlagsLoaded()).resolves.toBe('failed')
+    })
   })
 
   describe('provider events across setProgressiveConfiguration', () => {
@@ -601,49 +730,45 @@ describe('provider behaviour pinned for the design discussion', () => {
         fetch: respond(STREAM, streamOf([initialFrame(false), fullFrame()])),
       })
 
-    it('with the context set and no earlier configuration: Ready then ConfigurationChanged at the initial flags, ConfigurationChanged at the full set', async () => {
+    it('context set, no earlier configuration, initialFlagsLoaded: Ready at the initial flags, ConfigurationChanged at the full set', async () => {
       const provider = new DatadogCoreProvider()
       await provider.initialize(context).catch(() => undefined)
       const seen = eventsOf(provider)
 
-      await provider.setProgressiveConfiguration(await load('initialFlagsLoaded'))
-      await provider.allFlagsLoaded()
-
-      expect(seen).toEqual([
-        ProviderEvents.Ready,
-        ProviderEvents.ConfigurationChanged,
-        ProviderEvents.ConfigurationChanged,
-      ])
-    })
-
-    it('with the context set and no earlier configuration, in allFlagsLoaded mode: one Ready and one ConfigurationChanged', async () => {
-      const provider = new DatadogCoreProvider()
-      await provider.initialize(context).catch(() => undefined)
-      const seen = eventsOf(provider)
-
-      await provider.setProgressiveConfiguration(await load('allFlagsLoaded'))
+      await provider.setProgressiveConfiguration(load('initialFlagsLoaded'))
       await provider.allFlagsLoaded()
 
       expect(seen).toEqual([ProviderEvents.Ready, ProviderEvents.ConfigurationChanged])
     })
 
-    it('with the context set and an earlier configuration: ConfigurationChanged only, no Ready', async () => {
+    it('context set, no earlier configuration, allFlagsLoaded: one Ready at the full set', async () => {
+      const provider = new DatadogCoreProvider()
+      await provider.initialize(context).catch(() => undefined)
+      const seen = eventsOf(provider)
+
+      await provider.setProgressiveConfiguration(load('allFlagsLoaded'))
+      await provider.allFlagsLoaded()
+
+      expect(seen).toEqual([ProviderEvents.Ready])
+    })
+
+    it('context set and an earlier configuration: one ConfigurationChanged at the full set, no Ready', async () => {
       const provider = new DatadogCoreProvider()
       provider.setConfiguration(configurationFromRulesBinary(config('earlier', true)))
       await provider.initialize(context)
       const seen = eventsOf(provider)
 
-      await provider.setProgressiveConfiguration(await load('initialFlagsLoaded'))
+      await provider.setProgressiveConfiguration(load('initialFlagsLoaded'))
       await provider.allFlagsLoaded()
 
-      expect(seen).toEqual([ProviderEvents.ConfigurationChanged, ProviderEvents.ConfigurationChanged])
+      expect(seen).toEqual([ProviderEvents.ConfigurationChanged])
     })
 
     it('before the context is set: no event at either install, and initialize then succeeds', async () => {
       const provider = new DatadogCoreProvider()
       const seen = eventsOf(provider)
 
-      await provider.setProgressiveConfiguration(await load('initialFlagsLoaded'))
+      await provider.setProgressiveConfiguration(load('initialFlagsLoaded'))
       await provider.allFlagsLoaded()
 
       expect(seen).toEqual([])
