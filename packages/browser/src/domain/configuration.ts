@@ -221,7 +221,7 @@ export interface FlaggingConfiguration extends FlaggingTrackingConfiguration {
   expireAfter?: number
   /** Milliseconds, at least 0. 0: always fetch. Infinity: reuse until staleAfter or expireAfter. */
   refetchAfter?: number
-  /** Set when `initialFlags` asks for progressive loading and response signing is off. */
+  /** Set when `startupOptions.initialFlags` asks for progressive loading and response signing is off. */
   progressive?: ResolvedProgressiveLoading
   fetchFlagsConfiguration: (
     context: EvaluationContext,
@@ -371,13 +371,14 @@ export function validateAndBuildFlaggingConfiguration(
   const responseSigning = signingOptions
     ? createResponseSigningController(signingOptions, { ...initConfiguration }, debug)
     : undefined
+  const progressive = resolveProgressiveLoading(initConfiguration, !!responseSigning)
   return {
     staleAfter,
     expireAfter,
     refetchAfter,
     responseSigning,
-    progressive: responseSigning ? undefined : resolveProgressiveLoading(initConfiguration),
-    fetchFlagsConfiguration: createFlagsConfigurationFetcher(initConfiguration, responseSigning, debug),
+    progressive,
+    fetchFlagsConfiguration: createFlagsConfigurationFetcher(initConfiguration, responseSigning, debug, progressive),
     ...trackingConfiguration,
   }
 }

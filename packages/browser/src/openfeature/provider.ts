@@ -2,6 +2,7 @@ import { display } from '@datadog/browser-core'
 import type { EvaluationDiagnostics } from '@datadog/flagging-core'
 import {
   type AllFlagsLoadedOutcome,
+  type AllFlagsLoadedTracker,
   type AssignmentCache,
   acknowledgesExperimentationOptOut,
   canonicalizeFlagSelection,
@@ -98,7 +99,7 @@ function waitWithAbort<T>(signal: AbortSignal, promise: PromiseLike<T> | T): Pro
 /** How long the `refetchAfter` check waits for the persisted cache before it sends the request. */
 const FRESH_CACHE_READ_BUDGET_MS = 100
 const FRESH_CACHE_READ_TIMEOUT = Symbol('fresh cache read timeout')
-const FIRST_FETCH_TIMEOUT = Symbol('first fetch timeout')
+const INITIAL_FETCH_TIMEOUT = Symbol('initial fetch timeout')
 
 /**
  * Stored flags, marked with whether they were downloaded with an assignment token. `refetchAfter` does not reuse flags
@@ -107,6 +108,7 @@ const FIRST_FETCH_TIMEOUT = Symbol('first fetch timeout')
 type StoredFlagsConfiguration = FlagsConfiguration & { assignmentAuthorized?: boolean }
 
 const EXPIRED_MESSAGE = 'The flags are older than expireAfter'
+const INCOMPLETE_MESSAGE = 'The flag configuration stream ended before all flags were loaded'
 const STALE_AFTER_MESSAGE =
   'Flags reached `staleAfter`. The client serves them with reason STALE until a new response arrives.'
 
@@ -150,6 +152,10 @@ export class DatadogProvider extends DatadogProviderBase {
   private readonly authorizedFlags = new WeakSet<FlagsConfiguration>()
   #allFlagsLoaded = createAllFlagsLoadedTracker()
   #allFlagsLoadedInUse = false
+  /** The flags in use are cached ones, served as READY while the first fetch is still running. */
+  #servingCache = false
+  /** Set when a progressive provider left READY for STALE or ERROR: the next usable configuration emits READY. */
+  #needsReady = false
 
   // TODO: Migrate this manual context plumbing to a provider `before` hook once
   // @openfeature/web-sdk supports returned EvaluationContext values for web hooks.
@@ -302,6 +308,7 @@ export class DatadogProvider extends DatadogProviderBase {
 
   async onClose(): Promise<void> {
     this.closed = true
+    this.#servingCache = false
     this.#allFlagsLoaded.settle('superseded')
     clearTimeout(this.ageTimer)
     this.ageTimer = undefined
@@ -349,6 +356,8 @@ export class DatadogProvider extends DatadogProviderBase {
    */
   async clearCachedData(): Promise<void> {
     this.debug.event('cache.clear_started', () => ({ state: this.status, contextRevision: this.contextRevision }))
+    this.#allFlagsLoaded.settle('superseded')
+    this.#servingCache = false
     // Aborted updates must not delegate to their own pending promise, and must not persist their response.
     this.latestContextUpdate = Promise.resolve()
     this.contextUpdateAbortController.abort(new DOMException('Cached flag data was cleared', 'AbortError'))
@@ -497,7 +506,7 @@ export class DatadogProvider extends DatadogProviderBase {
       (resolve, reject) => {
         startFetch = () => {
           if (signal.aborted) reject(signal.reason)
-          else resolve(this.retrieveFlagsConfiguration(evaluationContext, { signal, assignmentToken }))
+          else resolve(this.retrieveFlagsConfiguration(evaluationContext, { signal, assignmentToken, trigger }))
         }
       }
     )
@@ -545,7 +554,9 @@ export class DatadogProvider extends DatadogProviderBase {
               state: ProviderStatus.ERROR,
               reason: 'expired_proof',
             }))
+            tracker.settle('failed')
             this.status = ProviderStatus.ERROR
+            this.markDegraded()
             const error = new ResponseVerificationError('expired-proof')
             this.verificationError = error
             this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
@@ -563,10 +574,12 @@ export class DatadogProvider extends DatadogProviderBase {
               reason: 'expire_after',
             }))
             const signaled = this.expired
+            tracker.settle('failed')
             this.expired = true
             this.status = ProviderStatus.ERROR
+            this.markDegraded()
             // The fetch failure that fell back to these flags is still a provider error.
-            if (fromCache) this.lifecycleTelemetry?.providerError()
+            if (fromCache && !late) this.lifecycleTelemetry?.providerError()
             // A typed authorization rejection is reported as itself, not as the age of its same-subject fallback.
             if (rejection) {
               this.assignmentSubjectIsolationRequired = true
@@ -597,7 +610,14 @@ export class DatadogProvider extends DatadogProviderBase {
           // context for evaluation and telemetry; do not relabel or re-cache it.
           this.evaluationContext = fromCache ? (config.precomputed?.context ?? evaluationContext) : evaluationContext
           const previousState = this.status
-          this.status = fromCache || stale ? ProviderStatus.STALE : ProviderStatus.READY
+          const cut = streamOutcome === 'partial'
+          this.status = cut
+            ? ProviderStatus.ERROR
+            : (fromCache && !late) || stale
+              ? ProviderStatus.STALE
+              : ProviderStatus.READY
+          this.#servingCache = !!late && this.status === ProviderStatus.READY
+          if (this.status !== ProviderStatus.READY) this.markDegraded()
           debug.event('configuration.installed', () => ({
             ...configurationDebugFields(config),
             source,
@@ -611,10 +631,14 @@ export class DatadogProvider extends DatadogProviderBase {
             configurationRevision: this.configurationRevision,
           }))
           // Report fallback errors only after the update survives cache reconciliation.
-          if (fromCache) this.lifecycleTelemetry?.providerError()
+          if (fromCache && !late) this.lifecycleTelemetry?.providerError()
           this.lifecycleTelemetry?.settle(config.precomputed ? (fromCache ? 'cached_fallback' : 'ready') : 'failed')
-          this.events.emit(ProviderEvents.ConfigurationChanged)
-          if (recoveredFromExpiry && this.status === ProviderStatus.READY) this.events.emit(ProviderEvents.Ready)
+          // The initial flags of a progressive load are not a change: the rest of the flags emit the one event.
+          if (!config.progressiveLoad) this.events.emit(ProviderEvents.ConfigurationChanged)
+          if ((recoveredFromExpiry || this.#needsReady) && this.status === ProviderStatus.READY) {
+            this.#needsReady = false
+            this.events.emit(ProviderEvents.Ready)
+          }
           this.trackProgressiveLoad(config, { fromCache, streamOutcome, late }, tracker, {
             context: evaluationContext,
             signal,
@@ -622,15 +646,16 @@ export class DatadogProvider extends DatadogProviderBase {
             revision,
           })
 
-          if (this.status === ProviderStatus.STALE) {
+          if (this.status === ProviderStatus.STALE || cut) {
             // HACK: returning from onContextChange causes the OF SDK
             // to overwrite its knowledge of provider status to READY
             // (even if we emit Stale event or set our own status to
             // STALE). Schedule a macrotask to notify the OF SDK of
-            // the stale status when it's ready.
+            // the stale status when it's ready. A cut stream does the same with ERROR.
             setTimeout(() => {
-              if (this.status === ProviderStatus.STALE) {
-                this.events.emit(ProviderEvents.Stale)
+              if (this.status === ProviderStatus.STALE) this.events.emit(ProviderEvents.Stale)
+              else if (cut && this.status === ProviderStatus.ERROR) {
+                this.events.emit(ProviderEvents.Error, toProviderErrorEvent(new GeneralError(INCOMPLETE_MESSAGE)))
               }
             }, 0)
           }
@@ -660,6 +685,7 @@ export class DatadogProvider extends DatadogProviderBase {
               error,
             }))
             this.status = ProviderStatus.ERROR
+            this.markDegraded()
             tracker.settle('failed')
             this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
             throw error
@@ -690,7 +716,7 @@ export class DatadogProvider extends DatadogProviderBase {
    */
   private async retrieveFlagsConfiguration(
     context: EvaluationContext,
-    { signal, assignmentToken }: { signal: AbortSignal; assignmentToken?: unknown }
+    { signal, assignmentToken, trigger }: { signal: AbortSignal; assignmentToken?: unknown; trigger: FetchTrigger }
   ): Promise<{
     config: FlagsConfiguration
     fromCache: boolean
@@ -754,6 +780,8 @@ export class DatadogProvider extends DatadogProviderBase {
       const freshMiss = () => {
         if (read === FRESH_CACHE_READ_TIMEOUT) return 'cache_read_timeout'
         if (!config || !canUse(config)) return 'no_eligible_configuration'
+        // Flags that are still loading, or that lost the rest of their stream, are never a full configuration.
+        if (config.precomputed?.progressive) return 'progressive_not_complete'
         const authorized = (config as StoredFlagsConfiguration).assignmentAuthorized
         // Persisted entries from earlier versions have no marker and may hold flags downloaded with a token.
         if (
@@ -800,25 +828,36 @@ export class DatadogProvider extends DatadogProviderBase {
       const fetching = this.configuration.fetchFlagsConfiguration(context, { signal, assignmentToken })
       const progressive = this.configuration.progressive
       let config: FlagsConfiguration
-      if (progressive && progressive.initialFetchTimeoutMs > 0) {
+      if (trigger === 'initialization' && progressive && progressive.initialFetchTimeoutMs > 0) {
         let timer: ReturnType<typeof setTimeout> | undefined
         const first = await waitWithAbort(
           signal,
           Promise.race([
             fetching,
-            new Promise<typeof FIRST_FETCH_TIMEOUT>((resolve) => {
-              timer = setTimeout(() => resolve(FIRST_FETCH_TIMEOUT), progressive.initialFetchTimeoutMs)
+            new Promise<typeof INITIAL_FETCH_TIMEOUT>((resolve) => {
+              timer = setTimeout(() => resolve(INITIAL_FETCH_TIMEOUT), progressive.initialFetchTimeoutMs)
             }),
           ])
         ).finally(() => clearTimeout(timer))
-        if (first === FIRST_FETCH_TIMEOUT) {
+        if (first === INITIAL_FETCH_TIMEOUT) {
           const fallback = await waitWithAbort(
             signal,
             canUse(retainedConfig) ? retainedConfig : this.flagsCache ? cachedConfigPromise : undefined
           )
-          if (fallback && canUse(fallback)) {
+          if (
+            fallback &&
+            canUse(fallback) &&
+            !fallback.precomputed?.progressive &&
+            this.expireLeft(fallback) > 0 &&
+            !this.expired
+          ) {
+            if (
+              sourceOf(fallback) === 'indexeddb' &&
+              (fallback as StoredFlagsConfiguration).assignmentAuthorized !== false
+            )
+              this.authorizedFlags.add(fallback)
             debug.event('cache.fallback', () => ({
-              error: 'first_fetch_timeout',
+              error: 'initial_fetch_timeout',
               requestedContext: context,
               ...configurationDebugFields(fallback),
               source: sourceOf(fallback),
@@ -942,6 +981,10 @@ export class DatadogProvider extends DatadogProviderBase {
     return incomplete
   }
 
+  private markDegraded(): void {
+    if (this.configuration?.progressive) this.#needsReady = true
+  }
+
   /**
    * Settles the `allFlagsLoaded` outcome of an update, and installs the rest of a stream when it arrives. Flags
    * from a slow first fetch (`late`) replace the cached flags that were served meanwhile.
@@ -953,61 +996,118 @@ export class DatadogProvider extends DatadogProviderBase {
       streamOutcome?: 'complete' | 'partial'
       late?: Promise<FlagsConfiguration | undefined>
     },
-    tracker: ReturnType<typeof createAllFlagsLoadedTracker>,
+    tracker: AllFlagsLoadedTracker,
     update: { context: EvaluationContext; signal: AbortSignal; assignmentToken: unknown; revision: number }
   ): void {
     const { context, signal, assignmentToken, revision } = update
     const current = () => !signal.aborted && this.contextRevision === revision
     const debug = debugForSignal(signal)
-    const adopt = (next: FlagsConfiguration) => {
-      this.flagsConfiguration = next
+    const degrade = () => {
+      this.#servingCache = false
+      this.markDegraded()
+      if (this.status !== ProviderStatus.READY) return
+      this.status = ProviderStatus.STALE
+      this.events.emit(ProviderEvents.Stale)
+    }
+    const adopt = async (next: FlagsConfiguration): Promise<boolean> => {
+      try {
+        await this.maybeClearExposureCache(next, { signal })
+      } catch (error) {
+        debug.event('cache.reset_failed', () => ({ cache: 'exposures', error, action: 'use_configuration' }))
+      }
+      if (!current() || !(this.expireLeft(next) > 0)) return false
+      const previousState = this.status
+      this.proofExpirySignaled = false
+      this.expired = false
+      this.staleReached = false
+      this.#servingCache = false
       this.configurationRevision++
       this.configurationSource = 'network'
+      this.flagsConfiguration = next
+      this.evaluationContext = context
+      const stale = !(this.staleLeft(next) > 0)
+      if (stale) this.markStale()
       this.scheduleAgeLimits()
+      this.status = stale ? ProviderStatus.STALE : ProviderStatus.READY
+      debug.event('configuration.installed', () => ({
+        ...configurationDebugFields(next),
+        source: 'network',
+        configurationRevision: this.configurationRevision,
+        fromCache: false,
+      }))
       this.events.emit(ProviderEvents.ConfigurationChanged)
-    }
-    const finish = async (initial: FlagsConfiguration, outcomeIfFull: AllFlagsLoadedOutcome) => {
-      const loaded = await initial.progressiveLoad?.done
-      if (!current() || !loaded) return
-      if (loaded.outcome === 'complete') {
-        if (this.flagsConfiguration !== initial && !result.late) return
-        const requestedAt = this.requestedAt.get(initial)
-        if (requestedAt !== undefined) this.requestedAt.set(loaded.config, requestedAt)
-        if (this.authorizedFlags.has(initial)) this.authorizedFlags.add(loaded.config)
-        this.persistFlagsConfiguration(loaded.config, context, signal, assignmentToken, debug)
-        adopt(loaded.config)
-        tracker.settle(outcomeIfFull)
-      } else if (this.flagsConfiguration === initial) {
-        this.flagsConfiguration = this.markIncomplete(initial)
-        tracker.settle('partial')
+      if (stale && previousState === ProviderStatus.READY) this.events.emit(ProviderEvents.Stale)
+      else if (this.status === ProviderStatus.READY && previousState !== ProviderStatus.READY) {
+        this.#needsReady = false
+        this.events.emit(ProviderEvents.Ready)
       }
+      return true
+    }
+    const cut = (initial: FlagsConfiguration, late: boolean) => {
+      if (late) {
+        degrade()
+        return
+      }
+      if (this.flagsConfiguration !== initial) {
+        tracker.settle('superseded')
+        return
+      }
+      this.flagsConfiguration = this.markIncomplete(initial)
+      this.configurationRevision++
+      this.scheduleAgeLimits()
+      degrade()
+      this.events.emit(ProviderEvents.ConfigurationChanged)
+      tracker.settle('partial')
+    }
+    const loadRest = async (initial: FlagsConfiguration, late: boolean): Promise<void> => {
+      const loaded = await initial.progressiveLoad?.done
+      if (!loaded) return
+      if (!current()) {
+        // The update was replaced while flags were still pending: do not leave them pending.
+        if (!late && this.flagsConfiguration === initial) {
+          this.flagsConfiguration = this.markIncomplete(initial)
+          this.configurationRevision++
+          this.scheduleAgeLimits()
+        }
+        return
+      }
+      if (loaded.outcome === 'partial') {
+        cut(initial, late)
+        return
+      }
+      if (!late && this.flagsConfiguration !== initial) {
+        tracker.settle('superseded')
+        return
+      }
+      const requestedAt = this.requestedAt.get(initial)
+      if (requestedAt !== undefined) this.requestedAt.set(loaded.config, requestedAt)
+      if (this.authorizedFlags.has(initial)) this.authorizedFlags.add(loaded.config)
+      this.persistFlagsConfiguration(loaded.config, context, signal, assignmentToken, debug)
+      if (await adopt(loaded.config)) tracker.settle('complete')
     }
 
     if (result.late) {
       tracker.settle('cached')
       void result.late.then(async (lateConfig) => {
-        if (!current() || !lateConfig?.precomputed) return
-        if (lateConfig.progressiveLoad) await finish(lateConfig, 'complete')
+        if (!current()) return
+        if (!lateConfig?.precomputed) {
+          this.lifecycleTelemetry?.providerError()
+          degrade()
+        } else if (lateConfig.progressiveLoad) await loadRest(lateConfig, true)
         else {
           this.persistFlagsConfiguration(lateConfig, context, signal, assignmentToken, debug)
-          adopt(lateConfig)
-        }
-        if (
-          current() &&
-          this.status === ProviderStatus.STALE &&
-          this.flagsConfiguration?.precomputed?.progressive?.state !== 'pending'
-        ) {
-          this.status = ProviderStatus.READY
-          this.events.emit(ProviderEvents.Ready)
+          await adopt(lateConfig)
         }
       })
       return
     }
     if (installed.progressiveLoad) {
-      void finish(installed, 'complete')
+      void loadRest(installed, false)
       return
     }
-    tracker.settle(result.streamOutcome ?? (result.fromCache ? 'cached' : 'complete'))
+    if (result.streamOutcome) tracker.settle(result.streamOutcome)
+    else if (result.fromCache) tracker.settle('cached')
+    else tracker.settle(installed.precomputed?.progressive?.state === 'incomplete' ? 'partial' : 'complete')
   }
 
   private canUseConfiguration(
@@ -1293,10 +1393,18 @@ export class DatadogProvider extends DatadogProviderBase {
       : result
     // Past staleAfter, a served value keeps its value and variant, and reason STALE replaces the server reason.
     const stale = this.configuration?.staleAfter !== undefined && this.signalStale()
-    const boundResult =
-      stale && !awaitingResult.errorCode && awaitingResult.reason !== StandardResolutionReasons.ERROR
+    // A flag still loading keeps reason PENDING: it was never served from the flags in use.
+    const served =
+      !awaitingResult.errorCode &&
+      awaitingResult.reason !== StandardResolutionReasons.ERROR &&
+      awaitingResult.reason !== 'PENDING'
+    const boundResult = !served
+      ? awaitingResult
+      : stale
         ? { ...awaitingResult, reason: StandardResolutionReasons.STALE }
-        : awaitingResult
+        : this.#servingCache
+          ? { ...awaitingResult, reason: StandardResolutionReasons.CACHED }
+          : awaitingResult
     // Prepare the exposure decision before the SDK freezes the metadata for
     // hooks: the one verdict shared by the Datadog path and the customer hook.
     stampExposureCacheVerdict({ ...boundResult, flagKey }, this.effectiveTrackingContext(), this.exposureCache)

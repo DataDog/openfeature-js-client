@@ -1,3 +1,4 @@
+export type { AllFlagsLoadedOutcome, InitialFlags, ProviderReadyWhen, StartupOptions } from '@datadog/flagging-core'
 export type {
   EvaluationTelemetryOptOutConfiguration,
   FlaggingInitConfiguration,

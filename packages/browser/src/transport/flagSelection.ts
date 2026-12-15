@@ -28,8 +28,12 @@ const LIMIT_DESCRIPTIONS: Record<FlagSelectionError, string> = {
   invalid_tag: `each tag is at most ${MAX_FLAG_SELECTION_TAG_BYTES} UTF-8 bytes`,
 }
 
-export function reportDroppedFlagSelection(reason: FlagSelectionError, limit = LIMIT_DESCRIPTIONS[reason]) {
-  display.error(`flagSelection was not sent (${reason}: ${limit}). Loading the full flag configuration.`)
+export function reportDroppedFlagSelection(
+  reason: FlagSelectionError,
+  limit = LIMIT_DESCRIPTIONS[reason],
+  option = 'flagSelection'
+) {
+  display.error(`${option} was not sent (${reason}: ${limit}). Loading the full flag configuration.`)
   addTelemetryDebug('Flag selection dropped', { reason })
 }
 

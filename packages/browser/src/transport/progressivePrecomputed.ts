@@ -1,38 +1,100 @@
+import { display } from '@datadog/browser-core'
 import {
   bodyChunks,
   type FlagsConfiguration,
   type PrecomputedFlagsBatch,
   type ProgressiveLoadResult,
+  ProgressiveProtocolError,
   readPrecomputedNdjson,
 } from '@datadog/flagging-core'
 
 export const NDJSON_CONTENT_TYPE = 'application/x-ndjson'
 
+let warnedProtocolViolation = false
+
+/** @internal Resets the once-per-page warning, for tests. */
+export function resetProgressiveStreamWarnings(): void {
+  warnedProtocolViolation = false
+}
+
+function warnProtocolViolation(error: unknown): void {
+  if (!(error instanceof ProgressiveProtocolError) || warnedProtocolViolation) return
+  warnedProtocolViolation = true
+  display.warn(`The flag configuration stream broke the protocol (${error.message}). Flags already loaded stay in use.`)
+}
+
+async function* textChunks(text: string): AsyncGenerator<Uint8Array> {
+  yield new TextEncoder().encode(text)
+}
+
 /**
  * Reads a progressive precomputed response up to its initial flags and returns them. The rest of the stream keeps
  * being read; `progressiveLoad.done` settles with the full configuration, or `partial` if the stream ends without
- * its end record. Throws when the stream ends before the initial flags, so the caller can fall back to its cache.
+ * its end record, breaks the protocol or stays silent for `idleTimeoutMs` after the initial flags. Throws when the
+ * stream ends or breaks before the initial flags, so the caller can fall back to its cache.
  */
 export async function readProgressivePrecomputed(
-  body: ReadableStream<Uint8Array>,
+  source: ReadableStream<Uint8Array> | string,
   signal: AbortSignal | undefined,
-  build: (envelope: unknown) => FlagsConfiguration
+  build: (envelope: unknown, reportSelection?: boolean) => FlagsConfiguration,
+  idleTimeoutMs: number
 ): Promise<FlagsConfiguration> {
-  const events = readPrecomputedNdjson(bodyChunks(body, signal))
+  const stop = new AbortController()
+  const abortOnCaller = () => stop.abort(signal?.reason)
+  if (signal?.aborted) abortOnCaller()
+  else signal?.addEventListener('abort', abortOnCaller, { once: true })
+
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let watching = false
+  const disarm = () => {
+    clearTimeout(timer)
+    timer = undefined
+  }
+  const arm = () => {
+    disarm()
+    timer = setTimeout(() => stop.abort(new Error('Configuration stream was idle')), idleTimeoutMs)
+  }
+  const cleanup = () => {
+    disarm()
+    signal?.removeEventListener('abort', abortOnCaller)
+  }
+  stop.signal.addEventListener('abort', disarm, { once: true })
+
+  const chunks = typeof source === 'string' ? textChunks(source) : bodyChunks(source, stop.signal)
+  const events = readPrecomputedNdjson(
+    (async function* () {
+      for await (const chunk of chunks) {
+        if (watching) arm()
+        yield chunk
+      }
+    })()
+  )
+
   let header: Record<string, unknown> = {}
   let initial: PrecomputedFlagsBatch | undefined
-  for (;;) {
-    const next = await events.next()
-    if (next.done) throw new Error('Flag configuration stream ended before the initial flags')
-    const event = next.value
-    if (event.type === 'header') header = event.header
-    else if (event.type === 'flags') initial = event.flags
-    else if (event.type === 'initial_flags_complete') break
-  }
+  let config: FlagsConfiguration
   const envelope = (batch: PrecomputedFlagsBatch) => ({ data: { attributes: { ...header, ...batch } } })
-  const config = build(envelope(initial ?? { flags: {}, flagEvaluationErrors: {} }))
+  try {
+    for (;;) {
+      const next = await events.next()
+      if (next.done) throw new Error('Flag configuration stream ended before the initial flags')
+      const event = next.value
+      if (event.type === 'header') header = event.header
+      else if (event.type === 'flags') initial = event.flags
+      else if (event.type === 'initial_flags_complete') break
+    }
+    watching = true
+    arm()
+    config = build(envelope(initial ?? { flags: {}, flagEvaluationErrors: {} }))
+  } catch (error) {
+    cleanup()
+    warnProtocolViolation(error)
+    await events.return(undefined).catch(() => undefined)
+    throw error
+  }
   if (!config.precomputed) {
-    await events.return(undefined)
+    cleanup()
+    await events.return(undefined).catch(() => undefined)
     return config
   }
 
@@ -44,12 +106,16 @@ export async function readProgressivePrecomputed(
         if (next.done) return { outcome: 'partial' }
         if (next.value.type === 'flags') full = next.value.flags
         else if (next.value.type === 'all_flags_complete') {
-          const complete = build(envelope(full ?? { flags: {}, flagEvaluationErrors: {} }))
+          const complete = build(envelope(full ?? { flags: {}, flagEvaluationErrors: {} }), false)
           return complete.precomputed ? { outcome: 'complete', config: complete } : { outcome: 'partial' }
         }
       }
-    } catch {
+    } catch (error) {
+      warnProtocolViolation(error)
       return { outcome: 'partial' }
+    } finally {
+      cleanup()
+      await events.return(undefined).catch(() => undefined)
     }
   })()
   return {

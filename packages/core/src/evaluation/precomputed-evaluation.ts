@@ -254,7 +254,7 @@ function evaluatePrecomputedFlag<T extends FlagValueType>(
         value: defaultValue,
         reason: 'ERROR',
         errorCode: 'GENERAL' as ErrorCode,
-        errorMessage: 'The flag configuration is incomplete',
+        errorMessage: 'configuration incomplete',
       }
     }
     return {

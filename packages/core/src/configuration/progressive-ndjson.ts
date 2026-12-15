@@ -3,6 +3,7 @@ import { type ProgressiveEvent, ProgressiveProtocolError } from './progressive-s
 
 type FlagMap = Record<string, unknown>
 
+/** @internal */
 export type PrecomputedFlagsBatch = { flags: FlagMap; flagEvaluationErrors: FlagMap }
 export type PrecomputedNdjsonEvent = ProgressiveEvent<Record<string, unknown>, PrecomputedFlagsBatch>
 
@@ -17,6 +18,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
  * Throws on a missing header (an empty body included), a repeated header or marker, `all_flags_complete` before the
  * marker (these three are {@link ProgressiveProtocolError}), invalid JSON, a record over {@link MAX_NDJSON_LINE_CHARS},
  * or a stream that ends inside a record. A stream that ends between lines without `all_flags_complete` just stops.
+ * @internal
  */
 export async function* readPrecomputedNdjson(
   chunks: AsyncIterable<Uint8Array>

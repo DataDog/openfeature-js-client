@@ -2,12 +2,13 @@
  * How the full configuration ended up, as reported by the provider's `allFlagsLoaded()`:
  * - `complete`: the stream's end record arrived.
  * - `partial`: the stream ended without its end record, after the initial flags.
- * - `cached`: a cached configuration was served because the network attempt definitively failed.
+ * - `cached`: the cached configuration was served because the fetch failed or timed out.
  * - `superseded`: the context changed or the provider closed first.
- * - `failed`: cold start with no configuration.
+ * - `failed`: no configuration was available after a failed update.
  */
 export type AllFlagsLoadedOutcome = 'complete' | 'partial' | 'cached' | 'superseded' | 'failed'
 
+/** @internal */
 export type AllFlagsLoadedTracker = {
   /** Resolves once with the first outcome settled. Never rejects. */
   readonly promise: Promise<AllFlagsLoadedOutcome>
@@ -16,6 +17,7 @@ export type AllFlagsLoadedTracker = {
   settle(outcome: AllFlagsLoadedOutcome): boolean
 }
 
+/** @internal */
 export function createAllFlagsLoadedTracker(): AllFlagsLoadedTracker {
   let outcome: AllFlagsLoadedOutcome | undefined
   let resolve!: (value: AllFlagsLoadedOutcome) => void

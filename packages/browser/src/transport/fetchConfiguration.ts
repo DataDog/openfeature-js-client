@@ -30,7 +30,7 @@ import {
   normalizeAssignmentToken,
 } from '../domain/assignment-token'
 import type { FlaggingInitConfiguration } from '../domain/configuration'
-import { type ResolvedProgressiveLoading, resolveProgressiveLoading } from '../domain/progressive-options'
+import type { ResolvedProgressiveLoading } from '../domain/progressive-options'
 import {
   type ExperimentationOptOutConfiguration,
   getExperimentationOptOutMode,
@@ -300,7 +300,7 @@ async function requestPrecomputedConfiguration(
     throw new Error(`Failed to fetch flag configuration: ${errorMessage}`)
   }
   let signedResponse: Awaited<ReturnType<ResponseSigningController['read']>> | undefined
-  const buildConfiguration = (responseBody: unknown): FlagsConfiguration => {
+  const buildConfiguration = (responseBody: unknown, reportSelection = true): FlagsConfiguration => {
     const parsed = parsePrecomputedConfigurationResponse(
       responseBody,
       debug.enabled
@@ -357,7 +357,7 @@ async function requestPrecomputedConfiguration(
       },
     }
     signing?.admit(configuration, options.context, signedResponse?.proof, options.signal, debug)
-    if (flagSelection) {
+    if (flagSelection && reportSelection) {
       // A verified proof reports only its verified value: the raw header can differ from what the edge signed.
       const proof = signedResponse?.proof as { verifiedResponseHeaders?: Record<string, string> } | undefined
       if (proof?.verifiedResponseHeaders)
@@ -366,12 +366,21 @@ async function requestPrecomputedConfiguration(
     }
     return configuration
   }
-  if (
-    streaming &&
-    response.body &&
-    response.headers.get('content-type')?.toLowerCase().startsWith(NDJSON_CONTENT_TYPE)
-  ) {
-    return readProgressivePrecomputed(response.body, options.signal, buildConfiguration)
+  if (streaming && isNdjsonResponse(response)) {
+    try {
+      // A runtime without a streaming body (for example a fetch polyfill) is read whole and parsed the same way.
+      const source = response.body ?? (await response.text())
+      return await readProgressivePrecomputed(source, options.signal, buildConfiguration, streaming.streamIdleTimeoutMs)
+    } catch (error) {
+      debug.event('configuration.decode_failed', () => ({
+        stage: 'stream_read_or_decode',
+        httpStatus: response.status,
+        error: assignmentToken === undefined ? error : 'Assignment response is not valid JSON',
+        action: 'reject_response',
+      }))
+      if (assignmentToken === undefined) throw error
+      throw redactAssignmentError(error, new ParseError('Assignment response is not valid JSON'))
+    }
   }
   let responseBody: unknown
   try {
@@ -393,6 +402,11 @@ async function requestPrecomputedConfiguration(
     throw redactAssignmentError(error, new ParseError('Assignment response is not valid JSON'))
   }
   return buildConfiguration(responseBody)
+}
+
+function isNdjsonResponse(response: Response): boolean {
+  const mediaType = response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
+  return mediaType === NDJSON_CONTENT_TYPE
 }
 
 function redactAssignmentError(error: unknown, fallback: Error): Error {
@@ -432,7 +446,8 @@ export function createFlagsConfigurationFetcher(
   initConfiguration: FlaggingInitConfiguration,
   // The controller of the `experimentalResponseSigning` option; undefined when signing is off.
   signing?: ResponseSigningController,
-  debug: DebugLogger = NO_DEBUG
+  debug: DebugLogger = NO_DEBUG,
+  progressive?: ResolvedProgressiveLoading
 ) {
   if (signing) initConfiguration = { ...initConfiguration, customHeaders: { ...initConfiguration.customHeaders } }
   // Validate the endpoint while building the provider, preserving the existing constructor behavior.
@@ -451,7 +466,6 @@ export function createFlagsConfigurationFetcher(
     effective: flagSelection,
     error: flagSelectionError,
   }))
-  const progressive = resolveProgressiveLoading(initConfiguration)
   return async (
     context: EvaluationContext,
     { signal, assignmentToken }: { signal?: AbortSignal; assignmentToken?: unknown } = {}

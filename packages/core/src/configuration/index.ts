@@ -21,6 +21,7 @@ export {
 } from './precomputed-wire'
 export { prepareUniversalFlagConfiguration } from './prepared-activation'
 export { type PrecomputedFlagsBatch, readPrecomputedNdjson } from './progressive-ndjson'
-export { bodyChunks } from './progressive-stream'
+export type { InitialFlags, ProviderReadyWhen, StartupOptions } from './progressive-options'
+export { bodyChunks, ProgressiveProtocolError } from './progressive-stream'
 export type { FlagsConfigurationWire } from './wire-types'
 export { parsePrecomputedConfigurationResponse } from './wire-validation'
