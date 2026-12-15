@@ -43,7 +43,8 @@ import {
   reportIgnoredFlagSelection,
   reportIgnoredFlagSelectionValue,
 } from './flagSelection'
-import { NDJSON_CONTENT_TYPE, readProgressivePrecomputed } from './progressivePrecomputed'
+import { NDJSON_CONTENT_TYPE } from './progressiveContentType'
+import { loadProgressiveStream } from './progressiveStreamLoader'
 import { serializeRequestBody } from './requestDiagnostics'
 import { cloneSigningContext } from './responseSigning/context'
 import { type ResponseSigningController, ResponseVerificationError } from './responseSigning/controller'
@@ -370,6 +371,7 @@ async function requestPrecomputedConfiguration(
     try {
       // A runtime without a streaming body (for example a fetch polyfill) is read whole and parsed the same way.
       const source = response.body ?? (await response.text())
+      const { readProgressivePrecomputed } = await loadProgressiveStream()
       return await readProgressivePrecomputed(source, options.signal, buildConfiguration, streaming.streamIdleTimeoutMs)
     } catch (error) {
       debug.event('configuration.decode_failed', () => ({

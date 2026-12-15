@@ -8,8 +8,6 @@ import {
   readPrecomputedNdjson,
 } from '@datadog/flagging-core'
 
-export const NDJSON_CONTENT_TYPE = 'application/x-ndjson'
-
 let warnedProtocolViolation = false
 
 /** @internal Resets the once-per-page warning, for tests. */
@@ -28,21 +26,14 @@ async function* textChunks(text: string): AsyncGenerator<Uint8Array> {
 }
 
 /**
- * Reads a progressive precomputed response up to its initial flags and returns them. The rest of the stream keeps
- * being read; `progressiveLoad.done` settles with the full configuration, or `partial` if the stream ends without
- * its end record, breaks the protocol or stays silent for `idleTimeoutMs` after the initial flags. Throws when the
- * stream ends or breaks before the initial flags, so the caller can fall back to its cache.
+ * Aborts `signal` of the returned handle when the caller aborts, or when no chunk passes through `watch` for
+ * `idleTimeoutMs` after `start()`. `cleanup()` ends the watch.
  */
-export async function readProgressivePrecomputed(
-  source: ReadableStream<Uint8Array> | string,
-  signal: AbortSignal | undefined,
-  build: (envelope: unknown, reportSelection?: boolean) => FlagsConfiguration,
-  idleTimeoutMs: number
-): Promise<FlagsConfiguration> {
+export function createIdleTimeout(callerSignal: AbortSignal | undefined, idleTimeoutMs: number) {
   const stop = new AbortController()
-  const abortOnCaller = () => stop.abort(signal?.reason)
-  if (signal?.aborted) abortOnCaller()
-  else signal?.addEventListener('abort', abortOnCaller, { once: true })
+  const abortOnCaller = () => stop.abort(callerSignal?.reason)
+  if (callerSignal?.aborted) abortOnCaller()
+  else callerSignal?.addEventListener('abort', abortOnCaller, { once: true })
 
   let timer: ReturnType<typeof setTimeout> | undefined
   let watching = false
@@ -54,21 +45,42 @@ export async function readProgressivePrecomputed(
     disarm()
     timer = setTimeout(() => stop.abort(new Error('Configuration stream was idle')), idleTimeoutMs)
   }
-  const cleanup = () => {
-    disarm()
-    signal?.removeEventListener('abort', abortOnCaller)
-  }
   stop.signal.addEventListener('abort', disarm, { once: true })
-
-  const chunks = typeof source === 'string' ? textChunks(source) : bodyChunks(source, stop.signal)
-  const events = readPrecomputedNdjson(
-    (async function* () {
+  return {
+    signal: stop.signal,
+    start() {
+      watching = true
+      arm()
+    },
+    cleanup() {
+      disarm()
+      callerSignal?.removeEventListener('abort', abortOnCaller)
+    },
+    async *watch(chunks: AsyncIterable<Uint8Array>): AsyncGenerator<Uint8Array> {
       for await (const chunk of chunks) {
         if (watching) arm()
         yield chunk
       }
-    })()
-  )
+    },
+  }
+}
+
+/**
+ * Reads a progressive precomputed response up to its initial flags and returns them. The rest of the stream keeps
+ * being read; `progressiveLoad.done` settles with the full configuration, or `partial` if the stream ends without
+ * its end record, breaks the protocol or stays silent for `idleTimeoutMs` after the initial flags. Throws when the
+ * stream ends or breaks before the initial flags, so the caller can fall back to its cache.
+ */
+export async function readProgressivePrecomputed(
+  source: ReadableStream<Uint8Array> | string,
+  signal: AbortSignal | undefined,
+  build: (envelope: unknown, reportSelection?: boolean) => FlagsConfiguration,
+  idleTimeoutMs: number
+): Promise<FlagsConfiguration> {
+  const idle = createIdleTimeout(signal, idleTimeoutMs)
+  const { cleanup } = idle
+  const chunks = typeof source === 'string' ? textChunks(source) : bodyChunks(source, idle.signal)
+  const events = readPrecomputedNdjson(idle.watch(chunks))
 
   let header: Record<string, unknown> = {}
   let initial: PrecomputedFlagsBatch | undefined
@@ -83,8 +95,7 @@ export async function readProgressivePrecomputed(
       else if (event.type === 'flags') initial = event.flags
       else if (event.type === 'initial_flags_complete') break
     }
-    watching = true
-    arm()
+    idle.start()
     config = build(envelope(initial ?? { flags: {}, flagEvaluationErrors: {} }))
   } catch (error) {
     cleanup()
