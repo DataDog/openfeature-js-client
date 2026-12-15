@@ -352,7 +352,7 @@ describe('DatadogProvider progressive precomputed loading', () => {
       expect(provider.status).toBe(ProviderStatus.READY)
       expect(evaluate(provider, 'later-b').value).toBe('blue')
       await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
-      expect(seen.changed).toBe(0)
+      expect(seen.changed).toBe(1)
     })
 
     it('rejects initialize and serves the initial flags when the stream is cut', async () => {

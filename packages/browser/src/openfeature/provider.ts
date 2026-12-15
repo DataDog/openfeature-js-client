@@ -634,7 +634,6 @@ export class DatadogProvider extends DatadogProviderBase {
           if (fromCache && !late) this.lifecycleTelemetry?.providerError()
           this.lifecycleTelemetry?.settle(config.precomputed ? (fromCache ? 'cached_fallback' : 'ready') : 'failed')
           // The initial flags of a progressive load are not a change: the rest of the flags emit the one event.
-          // A streamed first load that ends here is the provider becoming ready, which READY reports.
           if (!config.progressiveLoad && !initialStream) this.events.emit(ProviderEvents.ConfigurationChanged)
           if ((recoveredFromExpiry || this.needsReady) && this.status === ProviderStatus.READY) {
             this.needsReady = false
@@ -658,7 +657,7 @@ export class DatadogProvider extends DatadogProviderBase {
           }
 
           // The flags that arrived stay installed and evaluate as errors; initialize() reports the cut as its failure.
-          if (cutError && initialStream) throw cutError
+          if (initialStream) throw cutError
 
           if (this.status === ProviderStatus.STALE || cut) {
             // HACK: returning from onContextChange causes the OF SDK
@@ -739,7 +738,7 @@ export class DatadogProvider extends DatadogProviderBase {
     rejection?: unknown
     /** Set when the whole stream was read before returning, so the flags are not the initial set. */
     streamOutcome?: 'complete' | 'partial'
-    /** Set when the stream of a first initialization was read to its end. */
+    /** Set when the stream of a first initialization was cut: initialize() fails with `cutError`. */
     initialStream?: boolean
     /** Set when that stream was cut: the flags that arrived stay in use. */
     cutError?: Error

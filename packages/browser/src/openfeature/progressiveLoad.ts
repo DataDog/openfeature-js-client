@@ -409,7 +409,6 @@ export async function finishStream(
       fromCache: false,
       source: 'network',
       streamOutcome: 'complete',
-      initialStream: trigger === 'initialization',
     }
   }
   return {
