@@ -2,7 +2,7 @@ import './protobuf-text-encoding'
 import { fromBinary } from '@bufbuild/protobuf'
 import { BinaryReader, WireType } from '@bufbuild/protobuf/wire'
 import { type FlagsConfiguration, FlagsConfigurationSchema } from './generated/ufc_pb'
-import type { ProgressiveEvent } from './progressive-stream'
+import { type ProgressiveEvent, ProgressiveProtocolError } from './progressive-stream'
 
 export type RulesFramesEvent = Exclude<ProgressiveEvent<never, FlagsConfiguration>, { type: 'header' }>
 
@@ -80,8 +80,8 @@ function readConfigStreamMessage(frame: Uint8Array): { field: number; payload: U
  * stream: it yields `flags` then `all_flags_complete` and the read stops. A first frame yields `flags` then
  * `initial_flags_complete`.
  *
- * A frame that sets neither field is skipped. Throws when `full_configuration` comes first, when `initial_flags`
- * repeats, when a frame does not decode, or when the stream ends inside a frame. A stream that ends between frames
+ * A frame that sets neither field is skipped. Throws a {@link ProgressiveProtocolError} when `full_configuration` comes first or `initial_flags`
+ * repeats, and an ordinary error when a frame does not decode, or when the stream ends inside a frame. A stream that ends between frames
  * simply stops yielding.
  */
 export async function* readRulesFrames(chunks: AsyncIterable<Uint8Array>): AsyncGenerator<RulesFramesEvent> {
@@ -99,12 +99,13 @@ export async function* readRulesFrames(chunks: AsyncIterable<Uint8Array>): Async
       if (!message) continue
 
       if (message.field === INITIAL_FLAGS_FIELD) {
-        if (sawInitial) throw new Error('Configuration stream repeated initial_flags')
+        if (sawInitial) throw new ProgressiveProtocolError('Configuration stream repeated initial_flags')
         sawInitial = true
         yield { type: 'flags', flags: fromBinary(FlagsConfigurationSchema, message.payload) }
         yield { type: 'initial_flags_complete' }
       } else {
-        if (!sawInitial) throw new Error('Configuration stream sent full_configuration before initial_flags')
+        if (!sawInitial)
+          throw new ProgressiveProtocolError('Configuration stream sent full_configuration before initial_flags')
         yield { type: 'flags', flags: fromBinary(FlagsConfigurationSchema, message.payload) }
         yield { type: 'all_flags_complete' }
         return

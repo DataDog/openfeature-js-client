@@ -1,7 +1,7 @@
 import { create, toBinary } from '@bufbuild/protobuf'
 import { FlagsConfigurationSchema } from './generated/ufc_pb'
 import { MAX_FRAME_BYTES, type RulesFramesEvent, readRulesFrames } from './progressive-frames'
-import { bodyChunks } from './progressive-stream'
+import { bodyChunks, ProgressiveProtocolError } from './progressive-stream'
 
 const varint = (value: number): number[] => {
   const out: number[] = []
@@ -111,11 +111,12 @@ describe('readRulesFrames', () => {
 
   describe('protocol breaks', () => {
     it('throws when full_configuration comes first', async () => {
+      await expect(read(concat(full('x'), initial('y')))).rejects.toBeInstanceOf(ProgressiveProtocolError)
       await expect(read(concat(full('x'), initial('y')))).rejects.toThrow('before initial_flags')
     })
 
     it('throws when initial_flags repeats', async () => {
-      await expect(read(concat(initial('a'), initial('b')))).rejects.toThrow('repeated initial_flags')
+      await expect(read(concat(initial('a'), initial('b')))).rejects.toBeInstanceOf(ProgressiveProtocolError)
     })
 
     it('throws on a length prefix that never ends', async () => {

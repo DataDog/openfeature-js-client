@@ -1,4 +1,5 @@
 import { type PrecomputedNdjsonEvent, readPrecomputedNdjson } from './progressive-ndjson'
+import { ProgressiveProtocolError } from './progressive-stream'
 import { parsePrecomputedConfigurationResponse } from './wire-validation'
 
 const encoder = new TextEncoder()
@@ -89,9 +90,9 @@ describe('readPrecomputedNdjson', () => {
     expect(types(events)).toEqual(['header', 'flags', 'initial_flags_complete', 'flags', 'all_flags_complete'])
   })
 
-  it('skips unknown record types and a repeated header', async () => {
+  it('skips unknown record types', async () => {
     const events = await read(
-      header + line({ type: 'future-thing', x: 1 }) + flag('a') + header + line(42) + marker + flag('a') + end
+      header + line({ type: 'future-thing', x: 1 }) + flag('a') + line(42) + marker + flag('a') + end
     )
     expect(types(events)).toEqual(['header', 'flags', 'initial_flags_complete', 'flags', 'all_flags_complete'])
   })
@@ -147,15 +148,39 @@ describe('readPrecomputedNdjson', () => {
     expect(Object.getPrototypeOf(flags)).toBeNull()
   })
 
-  it('ignores all_flags_complete before initial_flags_complete', async () => {
-    const events = await read(header + flag('a') + end + marker + flag('a'))
-    expect(types(events)).toEqual(['header', 'flags', 'initial_flags_complete'])
-  })
+  describe('protocol-order violations', () => {
+    const violation = async (text: string) => {
+      const seen: string[] = []
+      let error: unknown
+      try {
+        for await (const event of readPrecomputedNdjson(split(text, 1 << 20))) seen.push(event.type)
+      } catch (caught) {
+        error = caught
+      }
+      return { seen, error }
+    }
 
-  it('ignores a second initial_flags_complete', async () => {
-    const events = await read(header + flag('a') + marker + flag('a') + marker + flag('b') + end)
-    expect(types(events).filter((type) => type === 'initial_flags_complete')).toHaveLength(1)
-    expect(last(types(events))).toBe('all_flags_complete')
+    it('throws on all_flags_complete before initial_flags_complete, keeping what was yielded', async () => {
+      const { seen, error } = await violation(header + flag('a') + end + marker + flag('a'))
+      expect(error).toBeInstanceOf(ProgressiveProtocolError)
+      expect(seen).toEqual(['header'])
+    })
+
+    it('throws on a second initial_flags_complete, keeping the initial flags', async () => {
+      const { seen, error } = await violation(header + flag('a') + marker + flag('a') + marker + flag('b') + end)
+      expect(error).toBeInstanceOf(ProgressiveProtocolError)
+      expect(seen).toEqual(['header', 'flags', 'initial_flags_complete'])
+    })
+
+    it('throws on a second header', async () => {
+      const { error } = await violation(header + flag('a') + header + marker)
+      expect(error).toBeInstanceOf(ProgressiveProtocolError)
+    })
+
+    it('throws a protocol error for a missing header', async () => {
+      const { error } = await violation(flag('a') + marker + end)
+      expect(error).toBeInstanceOf(ProgressiveProtocolError)
+    })
   })
 
   it('stops at all_flags_complete and ignores what follows, even a broken tail', async () => {

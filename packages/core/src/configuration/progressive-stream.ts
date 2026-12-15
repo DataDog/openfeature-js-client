@@ -9,6 +9,17 @@ export type ProgressiveEvent<Header, Flags> =
   | { type: 'all_flags_complete' }
 
 /**
+ * A stream that broke the wire protocol's order (a repeated header or marker, an end record before the initial
+ * flags, a repeated or out-of-order frame). Flags applied before it stay; the consumer treats it as a cut.
+ */
+export class ProgressiveProtocolError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ProgressiveProtocolError'
+  }
+}
+
+/**
  * Yields the body as chunks. The stream is cancelled when the consumer stops reading and when `signal` aborts, which
  * also ends a read that is waiting on a stalled connection.
  */

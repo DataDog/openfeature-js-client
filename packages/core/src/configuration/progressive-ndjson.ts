@@ -1,5 +1,5 @@
 import { parsePrecomputedRecordJson } from './precomputed-json'
-import type { ProgressiveEvent } from './progressive-stream'
+import { type ProgressiveEvent, ProgressiveProtocolError } from './progressive-stream'
 
 type FlagMap = Record<string, unknown>
 
@@ -14,8 +14,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /**
  * Each phase arrives as one `flags` event once it is complete; a stream cut inside a phase delivers nothing from it.
- * Throws on a missing header (an empty body included), invalid JSON, a record over {@link MAX_NDJSON_LINE_CHARS}, or
- * a stream that ends inside a record. A stream that ends between lines without `all_flags_complete` just stops.
+ * Throws on a missing header (an empty body included), a repeated header or marker, `all_flags_complete` before the
+ * marker (these three are {@link ProgressiveProtocolError}), invalid JSON, a record over {@link MAX_NDJSON_LINE_CHARS},
+ * or a stream that ends inside a record. A stream that ends between lines without `all_flags_complete` just stops.
  */
 export async function* readPrecomputedNdjson(
   chunks: AsyncIterable<Uint8Array>
@@ -31,7 +32,7 @@ export async function* readPrecomputedNdjson(
     const record = parsePrecomputedRecordJson(line)
     if (!sawHeader) {
       if (!isRecord(record) || record.type !== 'header' || !isRecord(record.attributes)) {
-        throw new Error('Progressive precomputed response must start with a header record')
+        throw new ProgressiveProtocolError('Progressive precomputed response must start with a header record')
       }
       sawHeader = true
       return [{ type: 'header', header: record.attributes }]
@@ -51,15 +52,21 @@ export async function* readPrecomputedNdjson(
           phase.flagEvaluationErrors[record.key] = record.error
         }
         return []
+      case 'header':
+        throw new ProgressiveProtocolError('Progressive precomputed response repeated the header record')
       case 'initial_flags_complete': {
-        if (sawInitialComplete) return []
+        if (sawInitialComplete) {
+          throw new ProgressiveProtocolError('Progressive precomputed response repeated initial_flags_complete')
+        }
         sawInitialComplete = true
         const flags = phase
         phase = newPhase()
         return [{ type: 'flags', flags }, { type: 'initial_flags_complete' }]
       }
       case 'all_flags_complete': {
-        if (!sawInitialComplete) return []
+        if (!sawInitialComplete) {
+          throw new ProgressiveProtocolError('Progressive precomputed response sent all_flags_complete early')
+        }
         return [{ type: 'flags', flags: phase }, { type: 'all_flags_complete' }]
       }
       default:
@@ -97,7 +104,7 @@ export async function* readPrecomputedNdjson(
   pending.push(decoder.decode())
   const rest = pending.join('')
   if (!sawHeader && !rest.trim()) {
-    throw new Error('Progressive precomputed response must start with a header record')
+    throw new ProgressiveProtocolError('Progressive precomputed response must start with a header record')
   }
   if (rest.trim()) {
     try {
