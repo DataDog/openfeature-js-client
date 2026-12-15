@@ -24,16 +24,24 @@ describe('getMD5Hash', () => {
   )
 
   it.each([
+    ['é'],
+    ['日本語😀'],
     ['é'.repeat(5000)],
     ['日本語😀'.repeat(2000)],
     [`${ascii(5000, 1)}é${ascii(5000, 2)}`],
-  ])('keeps SparkMD5 output for non-ASCII input', (input) => {
+  ])('matches SparkMD5 for non-ASCII input %#', (input) => {
     expect(getMD5Hash(input)).toBe(spark(input))
+    expect(getMD5Hash(input, 'sàlt')).toBe(spark(input, 'sàlt'))
   })
 
-  it('still throws on a lone surrogate in long input, as SparkMD5 does', () => {
-    const input = `${ascii(5000, 1)}\ud800${ascii(5000, 2)}`
-    expect(() => spark(input)).toThrow()
-    expect(() => getMD5Hash(input)).toThrow()
+  it('throws on a lone surrogate, as SparkMD5 does', () => {
+    for (const [input, salt] of [
+      ['\ud800', ''],
+      [`${ascii(5000, 1)}\ud800${ascii(5000, 2)}`, ''],
+      ['\udc00', '\ud800'],
+    ]) {
+      expect(() => spark(input, salt)).toThrow()
+      expect(() => getMD5Hash(input, salt)).toThrow()
+    }
   })
 })

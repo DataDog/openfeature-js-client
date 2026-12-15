@@ -16,8 +16,11 @@ function largeRulesConfiguration(copies: number): FlagsConfiguration {
 }
 
 describe('configuration wire hashing', () => {
-  it.each([1, 10, 300])('hashes the wire of a rules configuration with %d copies of the fixture like SparkMD5', (copies) => {
-    const wire = configurationToString(largeRulesConfiguration(copies))
-    expect(getMD5Hash(wire)).toBe(new SparkMD5().append(wire).end())
-  })
+  it.each([1, 10, 300])(
+    'hashes the wire of a rules configuration with %d copies of the fixture like SparkMD5',
+    (copies) => {
+      const wire = configurationToString(largeRulesConfiguration(copies))
+      expect(getMD5Hash(wire)).toBe(new SparkMD5().append(wire).end())
+    }
+  )
 })
