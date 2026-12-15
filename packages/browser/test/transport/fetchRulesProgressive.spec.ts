@@ -805,6 +805,39 @@ describe('provider behaviour pinned for the design discussion', () => {
       return seen
     }
 
+    it('allFlagsLoaded recovery after the init timeout rejected setProviderAndWait', async () => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] })
+      try {
+        const seen: string[] = []
+        const handlers = [
+          ProviderEvents.Ready,
+          ProviderEvents.ConfigurationChanged,
+          ProviderEvents.Error,
+          ProviderEvents.Stale,
+        ].map((event) => [event, () => seen.push(event)] as const)
+        for (const [event, handler] of handlers) OpenFeature.addHandler(event, handler)
+        const c = controlled()
+        const provider = new DatadogCoreProvider()
+        provider
+          .loadProgressively({ ...ioptions('allFlagsLoaded'), fetch: respond(STREAM, c.stream) })
+          .catch(() => undefined)
+        const waited = OpenFeature.setProviderAndWait(provider, context).catch(() => 'rejected')
+        await jest.advanceTimersByTimeAsync(5000)
+        await expect(waited).resolves.toBe('rejected')
+        expect(seen).toEqual([ProviderEvents.Error])
+
+        c.push(initialFrame(false))
+        c.push(fullFrame())
+        c.end()
+        await jest.advanceTimersByTimeAsync(0)
+        await provider.allFlagsLoaded()
+        expect(seen).toEqual([ProviderEvents.Error, ProviderEvents.ConfigurationChanged, ProviderEvents.Ready])
+        for (const [event, handler] of handlers) OpenFeature.removeHandler(event, handler)
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
     it('allFlagsLoaded complete', async () => {
       expect(await run('allFlagsLoaded')).toEqual([ProviderEvents.ConfigurationChanged, ProviderEvents.Ready])
     })
@@ -832,7 +865,7 @@ describe('provider behaviour pinned for the design discussion', () => {
       expect(seen).toEqual([ProviderEvents.Ready, ProviderEvents.ConfigurationChanged])
     })
 
-    it('context set, no earlier configuration, allFlagsLoaded: Ready then one ConfigurationChanged at the full set', async () => {
+    it('context set, no earlier configuration, allFlagsLoaded: one ConfigurationChanged then Ready at the full set', async () => {
       const provider = new DatadogCoreProvider()
       await provider.initialize(context).catch(() => undefined)
       const seen = eventsOf(provider)
@@ -840,7 +873,7 @@ describe('provider behaviour pinned for the design discussion', () => {
       await provider.setProgressiveConfiguration(load('allFlagsLoaded'))
       await provider.allFlagsLoaded()
 
-      expect(seen).toEqual([ProviderEvents.Ready, ProviderEvents.ConfigurationChanged])
+      expect(seen).toEqual([ProviderEvents.ConfigurationChanged, ProviderEvents.Ready])
     })
 
     it('context set and an earlier configuration, allFlagsLoaded: one ConfigurationChanged, no Ready', async () => {

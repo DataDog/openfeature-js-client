@@ -270,8 +270,9 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     )
     if (error) this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
     else {
-      if (!hadEvaluatableConfiguration) this.events.emit(ProviderEvents.Ready)
+      // `allFlagsLoaded` reports the change before READY, the order an app sees while `initialize()` waits.
       if (readyWhen === 'allFlagsLoaded') this.events.emit(ProviderEvents.ConfigurationChanged)
+      if (!hadEvaluatableConfiguration) this.events.emit(ProviderEvents.Ready)
     }
   }
 
