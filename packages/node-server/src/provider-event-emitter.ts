@@ -12,12 +12,13 @@ import type {
  * OpenFeature-compatible event emitter that does not require an OpenFeature SDK at runtime.
  */
 export class NodeProviderEventEmitter implements ProviderEventEmitter<ServerProviderEvents> {
-  private readonly eventEmitter = new EventEmitter()
-  private readonly handlers = new Map<AnyProviderEvent, Map<EventHandler, EventHandler[]>>()
+  // Reserve the fields, but defer native event state until a handler subscribes.
+  private eventEmitter: EventEmitter | undefined = undefined
+  private handlers: Map<AnyProviderEvent, Map<EventHandler, EventHandler[]>> | undefined = undefined
   private logger?: Logger
 
   emit(eventType: ServerProviderEvents, context?: EventContext): void {
-    this.eventEmitter.emit(eventType, context)
+    this.eventEmitter?.emit(eventType, context)
   }
 
   addHandler(eventType: AnyProviderEvent, handler: EventHandler): void {
@@ -29,6 +30,8 @@ export class NodeProviderEventEmitter implements ProviderEventEmitter<ServerProv
       }
     }
 
+    this.handlers ??= new Map<AnyProviderEvent, Map<EventHandler, EventHandler[]>>()
+    this.eventEmitter ??= new EventEmitter()
     const handlersForEvent = this.handlers.get(eventType) ?? new Map<EventHandler, EventHandler[]>()
     const registeredHandlers = handlersForEvent.get(handler) ?? []
     registeredHandlers.push(asyncHandler)
@@ -38,34 +41,34 @@ export class NodeProviderEventEmitter implements ProviderEventEmitter<ServerProv
   }
 
   removeHandler(eventType: AnyProviderEvent, handler: EventHandler): void {
-    const handlersForEvent = this.handlers.get(eventType)
+    const handlersForEvent = this.handlers?.get(eventType)
     const registeredHandlers = handlersForEvent?.get(handler)
     const registeredHandler = registeredHandlers?.pop()
 
     if (registeredHandler) {
-      this.eventEmitter.removeListener(eventType, registeredHandler)
+      this.eventEmitter?.removeListener(eventType, registeredHandler)
     }
     if (registeredHandlers?.length === 0) {
       handlersForEvent?.delete(handler)
     }
     if (handlersForEvent?.size === 0) {
-      this.handlers.delete(eventType)
+      this.handlers?.delete(eventType)
     }
   }
 
   removeAllHandlers(eventType?: AnyProviderEvent): void {
     if (eventType) {
-      this.eventEmitter.removeAllListeners(eventType)
-      this.handlers.delete(eventType)
+      this.eventEmitter?.removeAllListeners(eventType)
+      this.handlers?.delete(eventType)
       return
     }
 
-    this.eventEmitter.removeAllListeners()
-    this.handlers.clear()
+    this.eventEmitter?.removeAllListeners()
+    this.handlers?.clear()
   }
 
   getHandlers(eventType: AnyProviderEvent): EventHandler[] {
-    return this.eventEmitter.listeners(eventType) as EventHandler[]
+    return (this.eventEmitter?.listeners(eventType) ?? []) as EventHandler[]
   }
 
   setLogger(logger: Logger): this {
