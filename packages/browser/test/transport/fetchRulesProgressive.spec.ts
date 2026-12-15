@@ -619,7 +619,7 @@ describe('provider behaviour pinned for the design discussion', () => {
       expect(reasonOf(provider)).toMatchObject({ reason: 'SPLIT' })
     })
 
-    it('allFlagsLoaded: initialize waits for the full set, then one ConfigurationChanged follows it', async () => {
+    it('allFlagsLoaded: initialize waits for the full set, and one ConfigurationChanged is emitted at install, before initialize resolves', async () => {
       const c = controlled()
       const { provider, seen } = start('allFlagsLoaded', c)
       let resolved = false
@@ -633,8 +633,6 @@ describe('provider behaviour pinned for the design discussion', () => {
       c.push(fullFrame())
       c.end()
       await initialized
-      expect(seen).toEqual([])
-      await settle()
       expect(seen).toEqual([ProviderEvents.ConfigurationChanged])
       await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
     })

@@ -116,7 +116,6 @@ export class DatadogCoreProvider extends DatadogProviderBase {
   private progressiveReady: Promise<void> | undefined
   private progressiveDeadline: Promise<never> | undefined
   private awaitingProgressiveReady = false
-  private changedAfterInitialize = false
 
   constructor(options: DatadogCoreProviderConfiguration = {}) {
     super(options)
@@ -260,9 +259,9 @@ export class DatadogCoreProvider extends DatadogProviderBase {
       context: this.context,
     }))
     if (this.context === undefined || cut) return
-    // While `initialize()` waits, OpenFeature reports READY itself when it resolves.
+    // While `initialize()` waits, OpenFeature reports READY itself when it resolves, so the change comes first.
     if (this.awaitingProgressiveReady) {
-      this.changedAfterInitialize = readyWhen === 'allFlagsLoaded'
+      if (readyWhen === 'allFlagsLoaded') this.events.emit(ProviderEvents.ConfigurationChanged)
       return
     }
 
@@ -312,11 +311,6 @@ export class DatadogCoreProvider extends DatadogProviderBase {
           : new GeneralError(String((loadError as Error)?.message ?? loadError))
       } finally {
         this.awaitingProgressiveReady = false
-      }
-      if (this.changedAfterInitialize) {
-        this.changedAfterInitialize = false
-        // OpenFeature emits READY when this promise resolves; the change follows it.
-        setTimeout(() => this.events.emit(ProviderEvents.ConfigurationChanged), 0)
       }
     }
 
