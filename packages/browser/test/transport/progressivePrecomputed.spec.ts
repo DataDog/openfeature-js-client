@@ -72,29 +72,36 @@ describe('readProgressivePrecomputed', () => {
       return { stream, cancel, write: (text: string) => controller.enqueue(new TextEncoder().encode(text)) }
     }
 
-    it('rejects and cancels the body when no byte arrives', async () => {
-      const { stream, cancel } = openStream()
+    it('arms no timer before the initial flags, however long no byte arrives', async () => {
+      const { stream, cancel, write } = openStream()
       const loading = readProgressivePrecomputed(stream, undefined, () => config(), 1000)
-      const rejected = expect(loading).rejects.toThrow('idle before the initial flags')
-      await jest.advanceTimersByTimeAsync(999)
-      expect(cancel).not.toHaveBeenCalled()
-
-      await jest.advanceTimersByTimeAsync(2)
-      await rejected
-      expect(cancel).toHaveBeenCalled()
       expect(jest.getTimerCount()).toBe(0)
-    })
-
-    it('restarts the timer on every chunk before the initial flags', async () => {
-      const { stream, write } = openStream()
-      const loading = readProgressivePrecomputed(stream, undefined, () => config(), 1000)
+      await jest.advanceTimersByTimeAsync(60_000)
+      expect(cancel).not.toHaveBeenCalled()
       write(header)
-      await jest.advanceTimersByTimeAsync(800)
-      write(line({ type: 'flag', key: 'a', flag: {} }))
-      await jest.advanceTimersByTimeAsync(800)
+      await jest.advanceTimersByTimeAsync(60_000)
+      expect(cancel).not.toHaveBeenCalled()
+      expect(jest.getTimerCount()).toBe(0)
+
       write(marker)
       const loaded = await loading
       expect(loaded.precomputed).toBeDefined()
+      expect(jest.getTimerCount()).toBe(1)
+      write(end)
+      await loaded.progressiveLoad?.done
+    })
+
+    it('restarts the timer on every chunk after the initial flags', async () => {
+      const { stream, cancel, write } = openStream()
+      const loading = readProgressivePrecomputed(stream, undefined, () => config(), 1000)
+      write(header + marker)
+      const loaded = await loading
+      await jest.advanceTimersByTimeAsync(800)
+      write(line({ type: 'flag', key: 'a', flag: {} }))
+      await jest.advanceTimersByTimeAsync(800)
+      write(line({ type: 'flag', key: 'b', flag: {} }))
+      await jest.advanceTimersByTimeAsync(800)
+      expect(cancel).not.toHaveBeenCalled()
       write(end)
       await expect(loaded.progressiveLoad?.done).resolves.toEqual(expect.objectContaining({ outcome: 'complete' }))
       expect(jest.getTimerCount()).toBe(0)

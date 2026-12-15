@@ -362,11 +362,18 @@ const outcome = await provider.allFlagsLoaded() // 'complete' | 'partial' | 'cac
   logs no exposure. If the stream ends without its end record, those flags return your default with reason `ERROR`,
   error code `GENERAL` and the message `configuration incomplete`. After a complete stream, an unknown key returns
   `FLAG_NOT_FOUND`.
-- A stream is treated as cut after `streamIdleTimeoutMs` (integer from 1 to 2147483647 ms) without data, counted from
-  the start of the response. After the initial flags it keeps the flags that arrived and is not retried.
+- Once the initial flags have arrived, a stream is treated as cut after `streamIdleTimeoutMs` (integer from 1 to
+  2147483647 ms) without data. The timer restarts on every chunk, so with `allFlagsLoaded` it runs from the initial
+  flags until the full configuration completes. The provider keeps the flags that arrived and does not retry.
   `initialFlagsLoaded` changes to `STALE`, `allFlagsLoaded` changes to `ERROR`, and nothing is written to the cache.
-  Before the initial flags arrive, a broken, ended or silent stream is an ordinary fetch error that falls back to the
-  cache, or fails initialization when there is none.
+  Before the initial flags there is no idle timer. A stream that ends or breaks before them is an ordinary fetch
+  error that falls back to the cache, or fails initialization when there is none.
+- If the provider is not ready 5 seconds after the first request of an initialization (fixed, not configurable, for
+  both `providerReadyWhen` values), `initialize()` rejects, the provider changes to `ERROR` and emits
+  `PROVIDER_ERROR`. The stream keeps being read: when the flags that make the provider ready arrive (the initial flags
+  with `initialFlagsLoaded`, the full configuration with `allFlagsLoaded`), it changes to `READY` and emits
+  `PROVIDER_READY`. `allFlagsLoaded()` stays pending meanwhile. A stalled stream stays in `ERROR` until the context
+  changes or the provider closes.
 - When the first request of an initialization takes longer than `initialFetchTimeoutMs` (integer from 0 to
   2147483647 ms) and a stored configuration for the context exists, the provider is ready with it and evaluations
   return reason `CACHED` while the request continues. The flags that arrive replace it with one

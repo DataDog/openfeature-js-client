@@ -697,7 +697,8 @@ export class DatadogProvider extends DatadogProviderBase {
             }))
             this.status = ProviderStatus.ERROR
             this.markDegraded()
-            tracker.settle('failed')
+            // After an init timeout the stream is still being read, so allFlagsLoaded() stays pending.
+            if (!error?.deferred) tracker.settle('failed')
             this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
             throw error
           }
@@ -843,7 +844,6 @@ export class DatadogProvider extends DatadogProviderBase {
           m.awaitFirstFlags(this as unknown as ProgressiveHost, {
             fetching,
             trigger,
-            context,
             signal,
             requestedAt,
             assignmentToken,
@@ -851,8 +851,6 @@ export class DatadogProvider extends DatadogProviderBase {
             cachedConfig: cachedConfigPromise,
             canUse,
             sourceOf,
-            wait: waitWithAbort,
-            debug,
           })
         )
         if ('result' in first) return first.result
@@ -871,16 +869,8 @@ export class DatadogProvider extends DatadogProviderBase {
       this.requestedAt.set(config, requestedAt)
       if (assignmentToken !== undefined) this.authorizedFlags.add(config)
       if (config.progressiveLoad) {
-        const { done } = config.progressiveLoad
         return await loadProgressiveLoad().then((m) =>
-          m.finishStream(this as unknown as ProgressiveHost, config, done, {
-            context,
-            signal,
-            requestedAt,
-            assignmentToken,
-            wait: waitWithAbort,
-            debug,
-          })
+          m.finishStream(this as unknown as ProgressiveHost, config, signal)
         )
       }
       this.persistFlagsConfiguration(config, context, signal, assignmentToken, debug)

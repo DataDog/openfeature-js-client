@@ -3,7 +3,10 @@ import { canonicalizeFlagSelection, type ProviderReadyWhen, type StartupOptions 
 import { reportDroppedFlagSelection } from '../transport/flagSelection'
 
 export interface ProgressiveLoadingOptions {
-  /** Loads the flags matching `initialFlags` first. `streamIdleTimeoutMs`: integer from 1 to 2147483647, default 10000. */
+  /**
+   * Loads the flags matching `initialFlags` first. `streamIdleTimeoutMs`: integer from 1 to 2147483647, default 10000;
+   * the stream is treated as cut after this long without data once the initial flags have arrived.
+   */
   startupOptions?: StartupOptions
   /**
    * Milliseconds to wait for the first flags of an initialization before serving cached ones. Integer from 0 to

@@ -1,7 +1,10 @@
 import type { AllFlagsLoadedTracker, FlagsConfiguration, ProgressiveLoadResult } from '@datadog/flagging-core'
-import { type EvaluationContext, ProviderEvents, ProviderStatus } from '@openfeature/web-sdk'
+import { type EvaluationContext, GeneralError, ProviderEvents, ProviderStatus } from '@openfeature/web-sdk'
 import { configurationDebugFields, type DebugLogger, debugForSignal } from '../debug'
 import type { ResolvedProgressiveLoading } from '../domain/progressive-options'
+import type { ProviderErrorEvent } from './error-event'
+
+const INCOMPLETE_MESSAGE = 'The flag configuration stream ended before all flags were loaded'
 
 /**
  * The provider's own state, which this module reads and writes. The provider passes itself, so the members are
@@ -9,13 +12,15 @@ import type { ResolvedProgressiveLoading } from '../domain/progressive-options'
  */
 export interface ProgressiveHost {
   status: ProviderStatus
-  events: { emit(event: ProviderEvents): void }
+  events: { emit(event: ProviderEvents, details?: ProviderErrorEvent): void }
   configuration?: { progressive?: ResolvedProgressiveLoading }
   contextRevision: number
+  loadTracker: AllFlagsLoadedTracker
   configurationRevision: number
   configurationSource: string
   flagsConfiguration: FlagsConfiguration | undefined
   evaluationContext: EvaluationContext | undefined
+  requestedEvaluationContext: EvaluationContext
   proofExpirySignaled: boolean
   expired: boolean
   staleReached: boolean
@@ -53,16 +58,23 @@ export function markIncomplete(host: ProgressiveHost, config: FlagsConfiguration
 
 /**
  * Installs the rest of a stream when it arrives. Flags from a slow first fetch (`late`) replace the cached flags that
- * were served meanwhile.
+ * were served meanwhile. With `afterInitTimeout` the provider is already in ERROR: the flags that make it ready move it
+ * to READY.
  */
 export function trackProgressiveLoad(
   host: ProgressiveHost,
-  installed: FlagsConfiguration,
+  installed: FlagsConfiguration | undefined,
   late: Promise<FlagsConfiguration | undefined> | undefined,
   tracker: AllFlagsLoadedTracker,
-  update: { context: EvaluationContext; signal: AbortSignal; assignmentToken: unknown; revision: number }
+  update: {
+    context: EvaluationContext
+    signal: AbortSignal
+    assignmentToken: unknown
+    revision: number
+    afterInitTimeout?: boolean
+  }
 ): void {
-  const { context, signal, assignmentToken, revision } = update
+  const { context, signal, assignmentToken, revision, afterInitTimeout } = update
   const current = () => !signal.aborted && host.contextRevision === revision
   const debug = debugForSignal(signal)
   const degrade = () => {
@@ -72,7 +84,7 @@ export function trackProgressiveLoad(
     host.status = ProviderStatus.STALE
     host.events.emit(ProviderEvents.Stale)
   }
-  const adopt = async (next: FlagsConfiguration): Promise<boolean> => {
+  const adopt = async (next: FlagsConfiguration, changed = true): Promise<boolean> => {
     try {
       await host.maybeClearExposureCache(next, { signal })
     } catch (error) {
@@ -98,7 +110,7 @@ export function trackProgressiveLoad(
       configurationRevision: host.configurationRevision,
       fromCache: false,
     }))
-    host.events.emit(ProviderEvents.ConfigurationChanged)
+    if (changed) host.events.emit(ProviderEvents.ConfigurationChanged)
     if (stale && previousState === ProviderStatus.READY) host.events.emit(ProviderEvents.Stale)
     else if (host.status === ProviderStatus.READY && previousState !== ProviderStatus.READY) {
       host.needsReady = false
@@ -107,19 +119,24 @@ export function trackProgressiveLoad(
     return true
   }
   const cut = (initial: FlagsConfiguration, late: boolean) => {
-    if (late) {
+    if (late && host.flagsConfiguration) {
       degrade()
       return
     }
-    if (host.flagsConfiguration !== initial) {
+    if (!late && host.flagsConfiguration !== initial) {
       tracker.settle('superseded')
       return
     }
     host.flagsConfiguration = markIncomplete(host, initial)
+    host.evaluationContext = context
     host.configurationRevision++
     host.scheduleAgeLimits()
     degrade()
     host.events.emit(ProviderEvents.ConfigurationChanged)
+    if (late) {
+      const error = new GeneralError(INCOMPLETE_MESSAGE)
+      host.events.emit(ProviderEvents.Error, { error, message: error.message, errorCode: error.code })
+    }
     tracker.settle('partial')
   }
   const loadRest = async (initial: FlagsConfiguration, late: boolean): Promise<void> => {
@@ -155,18 +172,29 @@ export function trackProgressiveLoad(
       if (!lateConfig?.precomputed) {
         host.lifecycleTelemetry?.providerError()
         degrade()
-      } else if (lateConfig.progressiveLoad) await loadRest(lateConfig, true)
-      else {
+        tracker.settle('failed')
+      } else if (lateConfig.progressiveLoad) {
+        if (afterInitTimeout && host.configuration?.progressive?.readyWhen === 'initialFlagsLoaded') {
+          if (await adopt(lateConfig, false)) await loadRest(lateConfig, false)
+          else tracker.settle('failed')
+        } else await loadRest(lateConfig, true)
+      } else {
         host.persistFlagsConfiguration(lateConfig, context, signal, assignmentToken, debug)
         await adopt(lateConfig)
       }
     })
     return
   }
-  void loadRest(installed, false)
+  if (installed) void loadRest(installed, false)
 }
 
-type Wait = <T>(signal: AbortSignal, promise: PromiseLike<T> | T) => Promise<T>
+function wait<T>(signal: AbortSignal, promise: PromiseLike<T> | T): Promise<T> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted()
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    Promise.resolve(promise).then(resolve, reject)
+  })
+}
 
 export type RetrievedFlags = {
   config: FlagsConfiguration
@@ -177,17 +205,80 @@ export type RetrievedFlags = {
 }
 
 const INITIAL_FETCH_TIMEOUT = Symbol('initial fetch timeout')
+const INIT_TIMEOUT = Symbol('init timeout')
+
+/** Fixed, not an option. Covers both `providerReadyWhen` modes, from the request of the first initialization. */
+export const INIT_TIMEOUT_MS = 5000
+
+type InitTimeout = { expired: Promise<typeof INIT_TIMEOUT>; clear(): void }
+const initTimeouts = new WeakMap<AbortSignal, InitTimeout>()
+
+function startInitTimeout(signal: AbortSignal): InitTimeout {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const clear = () => {
+    clearTimeout(timer)
+    initTimeouts.delete(signal)
+    signal.removeEventListener('abort', clear)
+  }
+  const expired = new Promise<typeof INIT_TIMEOUT>((resolve) => {
+    timer = setTimeout(() => resolve(INIT_TIMEOUT), INIT_TIMEOUT_MS)
+  })
+  signal.addEventListener('abort', clear, { once: true })
+  const init = { expired, clear }
+  initTimeouts.set(signal, init)
+  return init
+}
+
+/** Rejecting initialize() puts the provider in ERROR and bounds the wait; `deferred` keeps allFlagsLoaded() pending. */
+function initTimeoutError(): Error {
+  return Object.assign(new GeneralError(`The flag configuration did not load within ${INIT_TIMEOUT_MS} ms`), {
+    deferred: true,
+  })
+}
+
+type Pending = {
+  context: EvaluationContext
+  signal: AbortSignal
+  requestedAt: number
+  assignmentToken: unknown
+}
+
+/** Keeps reading after the init timeout: the flags that make the provider ready move it from ERROR to READY. */
+function continueAfterInitTimeout(
+  host: ProgressiveHost,
+  a: Pending,
+  flags: Promise<FlagsConfiguration | undefined>,
+  revision: number
+): void {
+  const late = flags.then(
+    (config) => {
+      if (config) {
+        host.requestedAt.set(config, a.requestedAt)
+        if (a.assignmentToken !== undefined) host.authorizedFlags.add(config)
+      }
+      return config
+    },
+    () => undefined
+  )
+  trackProgressiveLoad(host, undefined, late, host.loadTracker, {
+    context: a.context,
+    signal: a.signal,
+    assignmentToken: a.assignmentToken,
+    revision,
+    afterInitTimeout: true,
+  })
+}
 
 /**
  * Waits for the first flags of an initialization. When they take longer than `initialFetchTimeoutMs`, serves usable
- * cached flags and hands the slow fetch back as `late`.
+ * cached flags and hands the slow fetch back as `late`. When READY has not happened after `INIT_TIMEOUT_MS`, throws
+ * and keeps reading in the background.
  */
 export async function awaitFirstFlags(
   host: ProgressiveHost,
   a: {
     fetching: Promise<FlagsConfiguration>
     trigger: string
-    context: EvaluationContext
     signal: AbortSignal
     requestedAt: number
     assignmentToken: unknown
@@ -195,79 +286,118 @@ export async function awaitFirstFlags(
     cachedConfig: Promise<FlagsConfiguration | undefined> | undefined
     canUse: (config: FlagsConfiguration | undefined) => boolean
     sourceOf: (config: FlagsConfiguration) => string
-    wait: Wait
-    debug: DebugLogger
   }
 ): Promise<{ config: FlagsConfiguration } | { result: RetrievedFlags }> {
-  const { fetching, signal, wait, debug } = a
+  const { fetching, signal } = a
+  const debug = debugForSignal(signal)
   const progressive = host.configuration?.progressive
-  if (!(a.trigger === 'initialization' && progressive && progressive.initialFetchTimeoutMs > 0))
-    return { config: await fetching }
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const first = await wait(
-    signal,
-    Promise.race([
-      fetching,
-      new Promise<typeof INITIAL_FETCH_TIMEOUT>((resolve) => {
-        timer = setTimeout(() => resolve(INITIAL_FETCH_TIMEOUT), progressive.initialFetchTimeoutMs)
-      }),
-    ])
-  ).finally(() => clearTimeout(timer))
-  if (first !== INITIAL_FETCH_TIMEOUT) return { config: first }
-  const fallback = await wait(signal, a.canUse(a.retainedConfig) ? a.retainedConfig : a.cachedConfig)
-  if (
-    fallback &&
-    a.canUse(fallback) &&
-    !fallback.precomputed?.progressive &&
-    host.expireLeft(fallback) > 0 &&
-    !host.expired
-  ) {
-    if (
-      a.sourceOf(fallback) === 'indexeddb' &&
-      (fallback as { assignmentAuthorized?: boolean }).assignmentAuthorized !== false
-    )
-      host.authorizedFlags.add(fallback)
-    debug.event('cache.fallback', () => ({
-      error: 'initial_fetch_timeout',
-      requestedContext: a.context,
-      ...configurationDebugFields(fallback),
-      source: a.sourceOf(fallback),
-    }))
-    const late = fetching.then(
-      (lateConfig) => {
-        host.requestedAt.set(lateConfig, a.requestedAt)
-        if (a.assignmentToken !== undefined) host.authorizedFlags.add(lateConfig)
-        return lateConfig
-      },
-      () => undefined
-    )
-    return { result: { config: fallback, fromCache: true, source: a.sourceOf(fallback), late } }
+  if (!(a.trigger === 'initialization' && progressive)) return { config: await fetching }
+  const init = startInitTimeout(signal)
+  const revision = host.contextRevision
+  const untilInit = async <T>(promise: Promise<T>): Promise<T> => {
+    const settled = await wait(signal, Promise.race([promise, init.expired]))
+    if (settled === INIT_TIMEOUT) {
+      continueAfterInitTimeout(host, { ...a, context: host.requestedEvaluationContext }, fetching, revision)
+      throw initTimeoutError()
+    }
+    return settled
   }
-  return { config: await fetching }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const first = await untilInit(
+      Promise.race([
+        fetching,
+        new Promise<typeof INITIAL_FETCH_TIMEOUT>((resolve) => {
+          if (progressive.initialFetchTimeoutMs > 0)
+            timer = setTimeout(() => resolve(INITIAL_FETCH_TIMEOUT), progressive.initialFetchTimeoutMs)
+        }),
+      ])
+    ).finally(() => clearTimeout(timer))
+    if (first !== INITIAL_FETCH_TIMEOUT) {
+      if (!first.progressiveLoad) init.clear()
+      return { config: first }
+    }
+    const fallback = await wait(signal, a.canUse(a.retainedConfig) ? a.retainedConfig : a.cachedConfig)
+    if (
+      fallback &&
+      a.canUse(fallback) &&
+      !fallback.precomputed?.progressive &&
+      host.expireLeft(fallback) > 0 &&
+      !host.expired
+    ) {
+      if (
+        a.sourceOf(fallback) === 'indexeddb' &&
+        (fallback as { assignmentAuthorized?: boolean }).assignmentAuthorized !== false
+      )
+        host.authorizedFlags.add(fallback)
+      debug.event('cache.fallback', () => ({
+        error: 'initial_fetch_timeout',
+        requestedContext: host.requestedEvaluationContext,
+        ...configurationDebugFields(fallback),
+        source: a.sourceOf(fallback),
+      }))
+      const late = fetching.then(
+        (lateConfig) => {
+          host.requestedAt.set(lateConfig, a.requestedAt)
+          if (a.assignmentToken !== undefined) host.authorizedFlags.add(lateConfig)
+          return lateConfig
+        },
+        () => undefined
+      )
+      init.clear()
+      return { result: { config: fallback, fromCache: true, source: a.sourceOf(fallback), late } }
+    }
+    const config = await untilInit(fetching)
+    if (!config.progressiveLoad) init.clear()
+    return { config }
+  } catch (error) {
+    init.clear()
+    throw error
+  }
 }
 
-/** Reads the rest of a stream that has delivered its initial flags, and persists the full configuration. */
+/**
+ * Reads the rest of a stream that has delivered its initial flags, and persists the full configuration. With
+ * `allFlagsLoaded` the provider is ready only then, so the init timeout can still fire here.
+ */
 export async function finishStream(
   host: ProgressiveHost,
   config: FlagsConfiguration,
-  done: Promise<ProgressiveLoadResult>,
-  a: {
-    context: EvaluationContext
-    signal: AbortSignal
-    requestedAt: number
-    assignmentToken: unknown
-    wait: Wait
-    debug: DebugLogger
-  }
+  signal: AbortSignal
 ): Promise<RetrievedFlags> {
+  const init = initTimeouts.get(signal)
   // The initial flags are not persisted: the cache only ever holds a full configuration.
-  if (host.configuration?.progressive?.readyWhen === 'initialFlagsLoaded')
+  if (host.configuration?.progressive?.readyWhen === 'initialFlagsLoaded') {
+    init?.clear()
     return { config, fromCache: false, source: 'network' }
-  const loaded = await a.wait(a.signal, done)
+  }
+  const revision = host.contextRevision
+  const done = config.progressiveLoad?.done as Promise<ProgressiveLoadResult>
+  const requestedAt = host.requestedAt.get(config) as number
+  const assignmentToken = host.authorizedFlags.has(config) ? true : undefined
+  const context = host.requestedEvaluationContext
+  let loaded: ProgressiveLoadResult
+  try {
+    const settled = await wait(signal, init ? Promise.race([done, init.expired]) : done)
+    if (settled === INIT_TIMEOUT) {
+      continueAfterInitTimeout(
+        host,
+        { context, signal, requestedAt, assignmentToken },
+        Promise.resolve(config),
+        revision
+      )
+      throw initTimeoutError()
+    }
+    loaded = settled
+  } catch (error) {
+    init?.clear()
+    throw error
+  }
+  init?.clear()
   if (loaded.outcome === 'complete') {
-    host.requestedAt.set(loaded.config, a.requestedAt)
-    if (a.assignmentToken !== undefined) host.authorizedFlags.add(loaded.config)
-    host.persistFlagsConfiguration(loaded.config, a.context, a.signal, a.assignmentToken, a.debug)
+    host.requestedAt.set(loaded.config, requestedAt)
+    if (assignmentToken !== undefined) host.authorizedFlags.add(loaded.config)
+    host.persistFlagsConfiguration(loaded.config, context, signal, assignmentToken, debugForSignal(signal))
     return { config: loaded.config, fromCache: false, source: 'network', streamOutcome: 'complete' }
   }
   return { config: markIncomplete(host, config), fromCache: false, source: 'network', streamOutcome: 'partial' }
