@@ -1,10 +1,8 @@
-import { getMD5Hash } from '@datadog/flagging-core'
-
 const SHIFTS = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21]
 const CONSTANTS = new Int32Array(64)
 for (let i = 0; i < 64; i++) CONSTANTS[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) | 0
 
-function md5OfBytes(message: Uint8Array): string {
+export function md5OfBytes(message: Uint8Array): string {
   const length = message.length
   const total = (((length + 8) >>> 6) + 1) << 6
   const buffer = new Uint8Array(total)
@@ -63,13 +61,4 @@ function md5OfBytes(message: Uint8Array): string {
     for (let i = 0; i < 4; i++) hex += ((word >>> (i * 8)) & 255).toString(16).padStart(2, '0')
   }
   return hex
-}
-
-/**
- * MD5 of a UTF-8 string, equal to `getMD5Hash`. SparkMD5 takes about 30 ms for the 335 KB wire string of a
- * 1000-flag configuration; hashing the bytes directly takes a few.
- */
-export function hashConfigurationWire(wire: string): string {
-  if (typeof TextEncoder === 'undefined') return getMD5Hash(wire)
-  return md5OfBytes(new TextEncoder().encode(wire))
 }

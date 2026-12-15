@@ -9,6 +9,7 @@ import {
   evaluate,
   type FlagsConfigurationError,
   getFlagsConfigurationError,
+  getMD5Hash,
 } from '@datadog/flagging-core'
 import { configurationToString } from '@datadog/flagging-core/rules-based'
 import type {
@@ -30,7 +31,6 @@ import {
 } from '../debug'
 import { extractAssignmentToken } from '../domain/assignment-token'
 import type { EvaluationTelemetryOptOutConfiguration, ProviderRecordingConfiguration } from '../domain/configuration'
-import { hashConfigurationWire } from './configuration-id'
 import { withCoreConfigurationId } from './core-provider-metadata'
 import { toProviderErrorEvent } from './error-event'
 import {
@@ -254,7 +254,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     try {
       // Retrieval metadata and the UFC build timestamp can change without changing rules.
       // The backend's semantic Fingerprint() also excludes the rules' CreatedAt.
-      return hashConfigurationWire(
+      return getMD5Hash(
         configurationToString({
           ...configuration,
           precomputed: configuration.precomputed && {
