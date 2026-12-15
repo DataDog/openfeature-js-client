@@ -109,7 +109,6 @@ type StoredFlagsConfiguration = FlagsConfiguration & { assignmentAuthorized?: bo
 const loadProgressiveLoad = () => import(/* webpackChunkName: "progressive" */ './progressiveLoad')
 
 const EXPIRED_MESSAGE = 'The flags are older than expireAfter'
-const INCOMPLETE_MESSAGE = 'The flag configuration stream ended before all flags were loaded'
 const STALE_AFTER_MESSAGE =
   'Flags reached `staleAfter`. The client serves them with reason STALE until a new response arrives.'
 
@@ -525,7 +524,7 @@ export class DatadogProvider extends DatadogProviderBase {
         )
       )
       .then(
-        ({ config, fromCache, source, rejection, streamOutcome, late }) => {
+        ({ config, fromCache, source, rejection, streamOutcome, initialStream, cutError, late }) => {
           if (signal.aborted) {
             debug.event('configuration.discarded', () => ({
               reason: this.closed ? 'closed' : 'superseded',
@@ -635,7 +634,8 @@ export class DatadogProvider extends DatadogProviderBase {
           if (fromCache && !late) this.lifecycleTelemetry?.providerError()
           this.lifecycleTelemetry?.settle(config.precomputed ? (fromCache ? 'cached_fallback' : 'ready') : 'failed')
           // The initial flags of a progressive load are not a change: the rest of the flags emit the one event.
-          if (!config.progressiveLoad) this.events.emit(ProviderEvents.ConfigurationChanged)
+          // A streamed first load that ends here is the provider becoming ready, which READY reports.
+          if (!config.progressiveLoad && !initialStream) this.events.emit(ProviderEvents.ConfigurationChanged)
           if ((recoveredFromExpiry || this.needsReady) && this.status === ProviderStatus.READY) {
             this.needsReady = false
             this.events.emit(ProviderEvents.Ready)
@@ -657,6 +657,9 @@ export class DatadogProvider extends DatadogProviderBase {
             )
           }
 
+          // The flags that arrived stay installed and evaluate as errors; initialize() reports the cut as its failure.
+          if (cutError && initialStream) throw cutError
+
           if (this.status === ProviderStatus.STALE || cut) {
             // HACK: returning from onContextChange causes the OF SDK
             // to overwrite its knowledge of provider status to READY
@@ -665,8 +668,8 @@ export class DatadogProvider extends DatadogProviderBase {
             // the stale status when it's ready. A cut stream does the same with ERROR.
             setTimeout(() => {
               if (this.status === ProviderStatus.STALE) this.events.emit(ProviderEvents.Stale)
-              else if (cut && this.status === ProviderStatus.ERROR) {
-                this.events.emit(ProviderEvents.Error, toProviderErrorEvent(new GeneralError(INCOMPLETE_MESSAGE)))
+              else if (cutError && this.status === ProviderStatus.ERROR) {
+                this.events.emit(ProviderEvents.Error, toProviderErrorEvent(cutError))
               }
             }, 0)
           }
@@ -736,6 +739,10 @@ export class DatadogProvider extends DatadogProviderBase {
     rejection?: unknown
     /** Set when the whole stream was read before returning, so the flags are not the initial set. */
     streamOutcome?: 'complete' | 'partial'
+    /** Set when the stream of a first initialization was read to its end. */
+    initialStream?: boolean
+    /** Set when that stream was cut: the flags that arrived stay in use. */
+    cutError?: Error
     /** Set when cached flags were served because the first fetch was slow; settles with the late fetch. */
     late?: Promise<FlagsConfiguration | undefined>
   }> {
@@ -870,7 +877,7 @@ export class DatadogProvider extends DatadogProviderBase {
       if (assignmentToken !== undefined) this.authorizedFlags.add(config)
       if (config.progressiveLoad) {
         return await loadProgressiveLoad().then((m) =>
-          m.finishStream(this as unknown as ProgressiveHost, config, signal)
+          m.finishStream(this as unknown as ProgressiveHost, config, signal, trigger)
         )
       }
       this.persistFlagsConfiguration(config, context, signal, assignmentToken, debug)

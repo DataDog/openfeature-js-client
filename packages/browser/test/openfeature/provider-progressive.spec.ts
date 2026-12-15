@@ -306,7 +306,7 @@ describe('DatadogProvider progressive precomputed loading', () => {
       stream.close()
       await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
       expect(provider.status).toBe(ProviderStatus.STALE)
-      expect(seen).toEqual(expect.objectContaining({ stale: 1, error: 0, changed: 1, ready: 0 }))
+      expect(seen).toEqual(expect.objectContaining({ stale: 1, error: 0, changed: 0, ready: 0 }))
       expect(evaluate(provider, 'early-a').value).toBe('red')
       expect(evaluate(provider, 'later-b')).toEqual(
         expect.objectContaining({
@@ -352,21 +352,21 @@ describe('DatadogProvider progressive precomputed loading', () => {
       expect(provider.status).toBe(ProviderStatus.READY)
       expect(evaluate(provider, 'later-b').value).toBe('blue')
       await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
-      expect(seen.changed).toBe(1)
+      expect(seen.changed).toBe(0)
     })
 
-    it('serves the initial flags and changes to ERROR when the stream is cut', async () => {
+    it('rejects initialize and serves the initial flags when the stream is cut', async () => {
       const stream = streamedResponse()
       flagConfigurationFetch.mockResolvedValue(stream.response)
       const provider = create()
       const seen = track(provider)
       stream.write(header + flag('early-a', 'red') + marker)
       stream.close()
-      await provider.initialize(context)
+      await expect(provider.initialize(context)).rejects.toThrow('ended before all flags were loaded')
       await tick()
 
       expect(provider.status).toBe(ProviderStatus.ERROR)
-      expect(seen).toEqual(expect.objectContaining({ error: 1, stale: 0, ready: 0 }))
+      expect(seen).toEqual(expect.objectContaining({ error: 0, stale: 0, ready: 0, changed: 0 }))
       expect(evaluate(provider, 'early-a').value).toBe('red')
       expect(evaluate(provider, 'later-b')).toEqual(
         expect.objectContaining({ reason: 'ERROR', errorCode: 'GENERAL', errorMessage: 'configuration incomplete' })
@@ -429,14 +429,15 @@ describe('DatadogProvider progressive precomputed loading', () => {
   })
 
   describe('READY events', () => {
-    const setUp = async (provider: DatadogProvider) => {
+    const setUp = async (provider: DatadogProvider, expectFailure = false) => {
       const ready = jest.fn()
       await OpenFeature.setContext(context)
       OpenFeature.addHandler(ProviderEvents.Ready, ready)
       // The handler also runs for the provider that is current when it is added.
       await tick()
       const baseline = ready.mock.calls.length
-      await OpenFeature.setProviderAndWait(provider)
+      const settled = OpenFeature.setProviderAndWait(provider)
+      await (expectFailure ? settled.catch(() => undefined) : settled)
       return () => ready.mock.calls.length - baseline
     }
 
@@ -455,7 +456,7 @@ describe('DatadogProvider progressive precomputed loading', () => {
       stream.write(header + flag('early-a', 'red') + marker)
       stream.close()
       const provider = create()
-      const ready = await setUp(provider)
+      const ready = await setUp(provider, true)
       await tick()
       expect(provider.status).toBe(ProviderStatus.ERROR)
 
@@ -463,7 +464,7 @@ describe('DatadogProvider progressive precomputed loading', () => {
       await OpenFeature.setContext({ targetingKey: 'user-2' })
       await tick()
       expect(provider.status).toBe(ProviderStatus.READY)
-      expect(ready()).toBe(2)
+      expect(ready()).toBe(1)
     })
 
     it('fires again when a context change recovers from STALE after a cut stream', async () => {
@@ -561,7 +562,7 @@ describe('DatadogProvider progressive precomputed loading', () => {
       await jest.advanceTimersByTimeAsync(200)
       await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
       expect(provider.status).toBe(ProviderStatus.STALE)
-      expect(seen).toEqual(expect.objectContaining({ stale: 1, changed: 1 }))
+      expect(seen).toEqual(expect.objectContaining({ stale: 1, changed: 0 }))
     })
 
     it('cuts a stalled stream after the initial flags with allFlagsLoaded, so initialize does not hang', async () => {
@@ -571,11 +572,12 @@ describe('DatadogProvider progressive precomputed loading', () => {
       const provider = create(idleOptions('allFlagsLoaded'))
       stream.write(header + flag('early-a', 'red') + marker)
       const initializing = provider.initialize(context)
+      const rejected = expect(initializing).rejects.toThrow('ended before all flags were loaded')
       await jest.advanceTimersByTimeAsync(900)
       expect(provider.status).toBe(ProviderStatus.NOT_READY)
 
       await jest.advanceTimersByTimeAsync(200)
-      await initializing
+      await rejected
       await jest.advanceTimersByTimeAsync(10)
       expect(provider.status).toBe(ProviderStatus.ERROR)
       await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
@@ -638,7 +640,7 @@ describe('DatadogProvider progressive precomputed loading', () => {
         await jest.advanceTimersByTimeAsync(900)
         expect(stream.cancelled).toBe(false)
         await jest.advanceTimersByTimeAsync(200)
-        await initializing
+        await initializing.catch(() => undefined)
         await jest.advanceTimersByTimeAsync(10)
         expect(stream.cancelled).toBe(true)
         await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
@@ -648,7 +650,7 @@ describe('DatadogProvider progressive precomputed loading', () => {
           expect(seen).toEqual(expect.objectContaining({ stale: 1, error: 0 }))
         } else {
           expect(provider.status).toBe(ProviderStatus.ERROR)
-          expect(seen).toEqual(expect.objectContaining({ stale: 0, error: 1 }))
+          expect(seen).toEqual(expect.objectContaining({ stale: 0, error: 0 }))
         }
       })
 
@@ -845,7 +847,7 @@ describe('DatadogProvider progressive precomputed loading', () => {
         await jest.advanceTimersByTimeAsync(10)
         expect(state.outcome).toBe('failed')
         expect(provider.status).toBe(ProviderStatus.ERROR)
-        expect(seen).toEqual(expect.objectContaining({ ready: 0, error: 1 }))
+        expect(seen).toEqual(expect.objectContaining({ ready: 0, error: 2 }))
       })
 
       it('stops when the provider closes before it fires', async () => {

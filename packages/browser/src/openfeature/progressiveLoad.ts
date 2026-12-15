@@ -132,7 +132,6 @@ export function trackProgressiveLoad(
     host.configurationRevision++
     host.scheduleAgeLimits()
     degrade()
-    host.events.emit(ProviderEvents.ConfigurationChanged)
     if (late) {
       const error = new GeneralError(INCOMPLETE_MESSAGE)
       host.events.emit(ProviderEvents.Error, { error, message: error.message, errorCode: error.code })
@@ -172,6 +171,10 @@ export function trackProgressiveLoad(
       if (!lateConfig?.precomputed) {
         host.lifecycleTelemetry?.providerError()
         degrade()
+        if (afterInitTimeout) {
+          const error = new GeneralError('The flag configuration stream ended before the initial flags')
+          host.events.emit(ProviderEvents.Error, { error, message: error.message, errorCode: error.code })
+        }
         tracker.settle('failed')
       } else if (lateConfig.progressiveLoad) {
         if (afterInitTimeout && host.configuration?.progressive?.readyWhen === 'initialFlagsLoaded') {
@@ -201,6 +204,8 @@ export type RetrievedFlags = {
   fromCache: boolean
   source: string
   streamOutcome?: 'complete' | 'partial'
+  initialStream?: boolean
+  cutError?: Error
   late?: Promise<FlagsConfiguration | undefined>
 }
 
@@ -363,7 +368,8 @@ export async function awaitFirstFlags(
 export async function finishStream(
   host: ProgressiveHost,
   config: FlagsConfiguration,
-  signal: AbortSignal
+  signal: AbortSignal,
+  trigger: string
 ): Promise<RetrievedFlags> {
   const init = initTimeouts.get(signal)
   // The initial flags are not persisted: the cache only ever holds a full configuration.
@@ -398,7 +404,20 @@ export async function finishStream(
     host.requestedAt.set(loaded.config, requestedAt)
     if (assignmentToken !== undefined) host.authorizedFlags.add(loaded.config)
     host.persistFlagsConfiguration(loaded.config, context, signal, assignmentToken, debugForSignal(signal))
-    return { config: loaded.config, fromCache: false, source: 'network', streamOutcome: 'complete' }
+    return {
+      config: loaded.config,
+      fromCache: false,
+      source: 'network',
+      streamOutcome: 'complete',
+      initialStream: trigger === 'initialization',
+    }
   }
-  return { config: markIncomplete(host, config), fromCache: false, source: 'network', streamOutcome: 'partial' }
+  return {
+    config: markIncomplete(host, config),
+    fromCache: false,
+    source: 'network',
+    streamOutcome: 'partial',
+    initialStream: trigger === 'initialization',
+    cutError: new GeneralError(INCOMPLETE_MESSAGE),
+  }
 }
