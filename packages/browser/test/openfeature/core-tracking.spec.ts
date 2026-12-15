@@ -302,6 +302,7 @@ describe('DatadogCoreProvider tracking', () => {
     const provider = new DatadogCoreProvider()
     const hash = jest.spyOn(provider as never, 'computeConfigurationId')
     provider.setConfiguration(rulesConfiguration)
+    provider.setConfiguration({ rules: { ...rulesConfiguration.rules!, etag: 'replaced-unused' } })
     provider.setConfiguration(rulesConfiguration)
     expect(hash).not.toHaveBeenCalled()
 
