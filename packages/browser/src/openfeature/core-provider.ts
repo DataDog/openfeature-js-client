@@ -64,7 +64,7 @@ import {
 import { registerDatadogProvider, supportsExposureAdmission } from './exposure-scope'
 import { stampExposureCacheVerdict } from './exposures'
 import { getPrecomputedDependencyEvaluations } from './precomputed-dependencies'
-import { DEFAULT_INIT_TIMEOUT_MS, runProgressiveSession } from './progressive-rules-session'
+import { INIT_TIMEOUT_MS, runProgressiveSession } from './progressive-rules-session'
 import { DatadogProviderBase } from './provider-base'
 import { omitEvaluationTimestamp } from './stable-flag-metadata'
 
@@ -187,10 +187,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
    * for the provider to be ready. Rejects when no flags arrived.
    */
   loadProgressively(options: ProgressiveRulesConfigurationFetchOptions): Promise<void> {
-    return this.setProgressiveConfiguration(
-      fetchRulesConfigurationProgressively(options),
-      options.startupOptions?.initTimeoutMs
-    )
+    return this.setProgressiveConfiguration(fetchRulesConfigurationProgressively(options))
   }
 
   /**
@@ -199,10 +196,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
    * per installed configuration: at ready it covers the initial flags only, and after the full load it covers the full
    * configuration, as for a plain fetch. A context change does not touch the load: the stream carries no context.
    */
-  setProgressiveConfiguration(
-    loading: ProgressiveRulesFetch | Promise<ProgressiveRulesFetch>,
-    initTimeoutMs = DEFAULT_INIT_TIMEOUT_MS
-  ): Promise<void> {
+  setProgressiveConfiguration(loading: ProgressiveRulesFetch | Promise<ProgressiveRulesFetch>): Promise<void> {
     this.allFlagsLoadedTracker?.settle('superseded')
     this.cancelProgressiveLoad?.()
     const tracker = createAllFlagsLoadedTracker()
@@ -215,7 +209,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
       )
     const current = () => this.allFlagsLoadedTracker === tracker && tracker.outcome === undefined
 
-    const ready = runProgressiveSession(pending, initTimeoutMs, {
+    const ready = runProgressiveSession(pending, INIT_TIMEOUT_MS, {
       current,
       installReady: (configuration, readyWhen, cut) => this.installProgressiveReady(configuration, readyWhen, cut),
       installFull: (configuration) => this.setConfiguration(configuration),

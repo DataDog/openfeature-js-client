@@ -2,7 +2,7 @@ import type { FlagsConfiguration } from '@datadog/flagging-core'
 import type { AllFlagsLoadedOutcome } from '@datadog/flagging-core/rules-based'
 import type { ProgressiveRulesFetch } from '../transport/progressiveRules'
 
-export const DEFAULT_INIT_TIMEOUT_MS = 5000
+export const INIT_TIMEOUT_MS = 5000
 
 export interface ProgressiveSessionHooks {
   /** False once a newer load or `close` replaced this one; nothing more is installed or reported. */
@@ -31,12 +31,9 @@ export async function runProgressiveSession(
   initTimeoutMs: number,
   hooks: ProgressiveSessionHooks
 ): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  if (initTimeoutMs > 0 && Number.isFinite(initTimeoutMs)) {
-    timer = setTimeout(() => {
-      if (hooks.current()) hooks.error(new Error(`The flag configuration was not ready after ${initTimeoutMs} ms`))
-    }, initTimeoutMs)
-  }
+  const timer = setTimeout(() => {
+    if (hooks.current()) hooks.error(new Error(`The flag configuration was not ready after ${initTimeoutMs} ms`))
+  }, initTimeoutMs)
 
   let load: ProgressiveRulesFetch
   let ready: FlagsConfiguration

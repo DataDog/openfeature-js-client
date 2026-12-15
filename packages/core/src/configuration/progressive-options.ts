@@ -15,9 +15,4 @@ export interface StartupOptions {
   providerReadyWhen?: ProviderReadyWhen
   /** A stream is treated as cut after this long without data. Default 10000. */
   streamIdleTimeoutMs?: number
-  /**
-   * Milliseconds before an unready provider reports an error. Reading continues, and the provider is ready when the
-   * flags that make it ready arrive. Default 5000. 0 never reports.
-   */
-  initTimeoutMs?: number
 }
