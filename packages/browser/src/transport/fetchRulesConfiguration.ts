@@ -19,6 +19,7 @@ import {
   appendInitialFlagsToUrl,
   MAX_RULES_URL_BYTES,
   reportDroppedFlagSelection,
+  reportDroppedInitialFlags,
   reportIgnoredFlagSelection,
   reportIgnoredInitialFlags,
 } from './flagSelection'
@@ -67,9 +68,9 @@ export async function fetchRulesConfiguration(options: RulesConfigurationFetchOp
 }
 
 /**
- * Like `fetchRulesConfiguration`, but with `startupOptions.initialFlags` set it asks for a progressive response and returns the
- * configurations as they arrive. Without them, or when the server answers with a plain protobuf body, the
- * result is the same single configuration `fetchRulesConfiguration` returns.
+ * Like `fetchRulesConfiguration`, but with `startupOptions.initialFlags` set it asks for a progressive response and
+ * returns the configurations as they arrive. Without them, or when the server answers with a plain protobuf body,
+ * the result is the same single configuration `fetchRulesConfiguration` returns.
  */
 export async function fetchRulesConfigurationProgressively(
   options: ProgressiveRulesConfigurationFetchOptions
@@ -77,7 +78,7 @@ export async function fetchRulesConfigurationProgressively(
   const { startupOptions, ...fetchOptions } = options
   const { initialFlags, providerReadyWhen = 'allFlagsLoaded', streamIdleTimeoutMs } = startupOptions ?? {}
   const { selection: initial, error } = canonicalizeFlagSelection(initialFlags)
-  if (error) reportDroppedFlagSelection(error)
+  if (error) reportDroppedInitialFlags(error)
 
   const controller = new AbortController()
   const callerSignal = options.signal
@@ -86,7 +87,14 @@ export async function fetchRulesConfigurationProgressively(
   else callerSignal?.addEventListener('abort', abortWithCaller, { once: true })
   const signal = controller.signal
 
-  const request = await requestRules({ ...fetchOptions, signal }, initial)
+  const stopListening = () => callerSignal?.removeEventListener('abort', abortWithCaller)
+  let request: Awaited<ReturnType<typeof requestRules>>
+  try {
+    request = await requestRules({ ...fetchOptions, signal }, initial)
+  } catch (error) {
+    stopListening()
+    throw error
+  }
   const { response, debug, fetchedAt, selected } = request
   const contentType = response.headers?.get('content-type')?.split(';')[0].trim().toLowerCase()
   if (request.initialSent && contentType === RULES_STREAM_CONTENT_TYPE && response.body) {
@@ -98,13 +106,19 @@ export async function fetchRulesConfigurationProgressively(
       signal,
       debug,
     })
+    void load.outcome.then(stopListening)
     return {
       ...load,
       cancel: () => controller.abort(new DOMException('Flag configuration load superseded', 'AbortError')),
     }
   }
+  stopListening()
   if (contentType === RULES_STREAM_CONTENT_TYPE) {
-    throw new Error('Flag configuration response is a stream, but the request did not ask for one')
+    throw new Error(
+      request.initialSent
+        ? 'Flag configuration response is a stream without a body'
+        : 'Flag configuration response is a stream, but the request did not ask for one'
+    )
   }
 
   let configuration: FlagsConfiguration
@@ -186,6 +200,6 @@ function buildRulesUrl(
 
   const urlWithInitial = appendInitialFlagsToUrl(url, initial)
   if (urlWithInitial) return { url: urlWithInitial, selected, initialSent: true }
-  reportDroppedFlagSelection('too_many_values', `the request URL is at most ${MAX_RULES_URL_BYTES} bytes`)
+  reportDroppedInitialFlags('too_many_values', `the request URL is at most ${MAX_RULES_URL_BYTES} bytes`)
   return { url, selected, initialSent: false }
 }

@@ -1,3 +1,4 @@
+import { display } from '@datadog/browser-core'
 import type { FlagsConfiguration, ProviderReadyWhen } from '@datadog/flagging-core'
 import {
   type AllFlagsLoadedOutcome,
@@ -5,6 +6,7 @@ import {
   configurationFromRulesFrame,
   createAllFlagsLoadedTracker,
   markPartialRulesResponse,
+  ProgressiveProtocolError,
   readRulesFrames,
 } from '@datadog/flagging-core/rules-based'
 import type { TimeStamp } from '@datadog/js-core/time'
@@ -90,6 +92,7 @@ async function run(
     }
   } catch (error) {
     streamError = error
+    if (error instanceof ProgressiveProtocolError) warnProtocolErrorOnce(error)
   } finally {
     options.signal?.removeEventListener('abort', abortOnCallerSignal)
   }
@@ -114,6 +117,13 @@ async function run(
   tracker.settle('failed')
   rejectReady(streamError ?? options.signal?.reason ?? new Error('Configuration stream ended before the initial flags'))
   return undefined
+}
+
+let warnedProtocolError = false
+function warnProtocolErrorOnce(error: Error) {
+  if (warnedProtocolError) return
+  warnedProtocolError = true
+  display.warn(`The flag configuration stream broke the protocol and was treated as cut (${error.message}).`)
 }
 
 function stamped(configuration: FlagsConfiguration, fetchedAt: TimeStamp): FlagsConfiguration {

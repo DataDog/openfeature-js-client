@@ -46,6 +46,11 @@ export function reportIgnoredFlagSelectionValue(value: string | null | undefined
   addTelemetryDebug('Flag selection ignored', { reason })
 }
 
+export function reportDroppedInitialFlags(reason: FlagSelectionError, limit = LIMIT_DESCRIPTIONS[reason]) {
+  display.error(`initialFlags was not sent (${reason}: ${limit}). Loading the full flag configuration in one response.`)
+  addTelemetryDebug('Initial flags dropped', { reason })
+}
+
 // The server sends the same header when it ignores the initial list, and then answers with one plain response.
 export function reportIgnoredInitialFlags(response: Response) {
   const reason = ignoredFlagSelectionReason(response.headers?.get(FLAG_SELECTION_IGNORED_HEADER))

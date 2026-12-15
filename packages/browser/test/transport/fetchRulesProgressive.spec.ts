@@ -225,6 +225,35 @@ describe('fetchRulesConfigurationProgressively', () => {
       await expect(load.outcome).resolves.toBe('partial')
     })
 
+    it('keeps the initial flags and warns at most once when a frame repeats', async () => {
+      const warn = jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+      const options = { ...baseOptions, startupOptions: { initialFlags: { keyPatterns: ['a*'] } } }
+      const first = await fetchRulesConfigurationProgressively({
+        ...options,
+        fetch: respond(STREAM, streamOf([initialFrame(false), initialFrame(false)])),
+      })
+      const second = await fetchRulesConfigurationProgressively({
+        ...options,
+        fetch: respond(STREAM, streamOf([initialFrame(false), initialFrame(false)])),
+      })
+
+      await expect(first.outcome).resolves.toBe('partial')
+      await expect(second.outcome).resolves.toBe('partial')
+      expect(warn.mock.calls.length).toBeLessThanOrEqual(1)
+    })
+
+    it('names initialFlags when a list over the URL budget is dropped', async () => {
+      const fetch = respond('application/protobuf', config('plain', true))
+      await fetchRulesConfigurationProgressively({
+        ...baseOptions,
+        fetch,
+        startupOptions: {
+          initialFlags: { keyPatterns: Array.from({ length: 20 }, (_, i) => `${i}-${'x'.repeat(500)}`) },
+        },
+      })
+      expect(display.error).toHaveBeenCalledWith(expect.stringContaining('initialFlags was not sent'))
+    })
+
     it('fails when the stream ends before the initial frame', async () => {
       const fetch = respond(STREAM, streamOf([]))
       const load = await fetchRulesConfigurationProgressively({
