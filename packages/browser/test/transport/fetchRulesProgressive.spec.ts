@@ -5,6 +5,7 @@ import { addTelemetryDebug, display } from '@datadog/browser-core'
 import type { FlagsConfiguration } from '@datadog/flagging-core'
 import { configurationFromRulesBinary } from '@datadog/flagging-core/rules-based'
 import type { Logger } from '@openfeature/core'
+import { ProviderEvents } from '@openfeature/web-sdk'
 import { FlagsConfigurationSchema } from '../../../core/src/configuration/generated/ufc_pb'
 import { DatadogCoreProvider } from '../../src/openfeature/core-provider'
 import { fetchRulesConfigurationProgressively } from '../../src/transport/fetchRulesConfiguration'
@@ -517,5 +518,136 @@ describe('configuration id of a progressive load', () => {
     initialOnly.setConfiguration(configurationFromRulesBinary(toBinary(FlagsConfigurationSchema, initial())))
     expect(atReady).toBe(configurationId(initialOnly))
     expect(configurationId(provider)).not.toBe(atReady)
+  })
+})
+
+describe('provider behaviour pinned for the design discussion', () => {
+  const ioptions = (providerReadyWhen: 'initialFlagsLoaded' | 'allFlagsLoaded', streamIdleTimeoutMs?: number) => ({
+    ...baseOptions,
+    startupOptions: { providerReadyWhen, streamIdleTimeoutMs, initialFlags: { keyPatterns: ['a*'] } },
+  })
+  const controlled = () => {
+    let controller!: ReadableStreamDefaultController<Uint8Array>
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c
+      },
+    })
+    return { stream, push: (chunk: Uint8Array) => controller.enqueue(chunk), end: () => controller.close() }
+  }
+  const eventsOf = (provider: DatadogCoreProvider) => {
+    const seen: string[] = []
+    for (const event of [ProviderEvents.Ready, ProviderEvents.ConfigurationChanged, ProviderEvents.Error]) {
+      provider.events.addHandler(event, () => seen.push(event))
+    }
+    return seen
+  }
+  const reasonOf = (provider: DatadogCoreProvider) =>
+    provider.resolveBooleanEvaluation('test-flag', false, context, logger)
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+  describe('flags missing from the initial frame after the stream ends early', () => {
+    const endings: [string, (c: ReturnType<typeof controlled>) => void, number | undefined][] = [
+      ['a cut stream', (c) => c.end(), undefined],
+      ['an idle stall', () => undefined, 20],
+      ['a protocol error', (c) => c.push(initialFrame(false)), undefined],
+    ]
+    it.each(endings)(
+      'flip in place from PENDING to ERROR/GENERAL after %s, with no provider event',
+      async (_name, end, idle) => {
+        const c = controlled()
+        const provider = new DatadogCoreProvider()
+        const loaded = fetchRulesConfigurationProgressively({
+          ...ioptions('initialFlagsLoaded', idle),
+          fetch: respond(STREAM, c.stream),
+        })
+        c.push(initialFrame(false))
+        await provider.setProgressiveConfiguration(await loaded)
+        await provider.initialize(context)
+        const installed = provider.getConfiguration()
+        expect(reasonOf(provider)).toMatchObject({ reason: 'PENDING' })
+        const seen = eventsOf(provider)
+
+        end(c)
+        await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+        await settle()
+
+        expect(provider.getConfiguration()).toBe(installed)
+        expect(reasonOf(provider)).toMatchObject({ reason: 'ERROR', errorCode: 'GENERAL' })
+        expect(seen).toEqual([])
+      }
+    )
+  })
+
+  it('rejects ready and reports failed on an idle stall before the initial frame', async () => {
+    const c = controlled()
+    const loaded = await fetchRulesConfigurationProgressively({
+      ...ioptions('initialFlagsLoaded', 20),
+      fetch: respond(STREAM, c.stream),
+    })
+    const provider = new DatadogCoreProvider()
+
+    await expect(provider.setProgressiveConfiguration(loaded)).rejects.toThrow()
+    await expect(loaded.ready).rejects.toThrow()
+    await expect(loaded.outcome).resolves.toBe('failed')
+    await expect(provider.allFlagsLoaded()).resolves.toBe('failed')
+    expect(provider.getConfiguration()).toBeUndefined()
+  })
+
+  describe('provider events across setProgressiveConfiguration', () => {
+    const load = (mode: 'initialFlagsLoaded' | 'allFlagsLoaded') =>
+      fetchRulesConfigurationProgressively({
+        ...ioptions(mode),
+        fetch: respond(STREAM, streamOf([initialFrame(false), fullFrame()])),
+      })
+
+    it('with the context set and no earlier configuration: Ready then ConfigurationChanged at the initial flags, ConfigurationChanged at the full set', async () => {
+      const provider = new DatadogCoreProvider()
+      await provider.initialize(context).catch(() => undefined)
+      const seen = eventsOf(provider)
+
+      await provider.setProgressiveConfiguration(await load('initialFlagsLoaded'))
+      await provider.allFlagsLoaded()
+
+      expect(seen).toEqual([
+        ProviderEvents.Ready,
+        ProviderEvents.ConfigurationChanged,
+        ProviderEvents.ConfigurationChanged,
+      ])
+    })
+
+    it('with the context set and no earlier configuration, in allFlagsLoaded mode: one Ready and one ConfigurationChanged', async () => {
+      const provider = new DatadogCoreProvider()
+      await provider.initialize(context).catch(() => undefined)
+      const seen = eventsOf(provider)
+
+      await provider.setProgressiveConfiguration(await load('allFlagsLoaded'))
+      await provider.allFlagsLoaded()
+
+      expect(seen).toEqual([ProviderEvents.Ready, ProviderEvents.ConfigurationChanged])
+    })
+
+    it('with the context set and an earlier configuration: ConfigurationChanged only, no Ready', async () => {
+      const provider = new DatadogCoreProvider()
+      provider.setConfiguration(configurationFromRulesBinary(config('earlier', true)))
+      await provider.initialize(context)
+      const seen = eventsOf(provider)
+
+      await provider.setProgressiveConfiguration(await load('initialFlagsLoaded'))
+      await provider.allFlagsLoaded()
+
+      expect(seen).toEqual([ProviderEvents.ConfigurationChanged, ProviderEvents.ConfigurationChanged])
+    })
+
+    it('before the context is set: no event at either install, and initialize then succeeds', async () => {
+      const provider = new DatadogCoreProvider()
+      const seen = eventsOf(provider)
+
+      await provider.setProgressiveConfiguration(await load('initialFlagsLoaded'))
+      await provider.allFlagsLoaded()
+
+      expect(seen).toEqual([])
+      await expect(provider.initialize(context)).resolves.toBeUndefined()
+    })
   })
 })
