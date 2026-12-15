@@ -362,10 +362,11 @@ const outcome = await provider.allFlagsLoaded() // 'complete' | 'partial' | 'cac
   logs no exposure. If the stream ends without its end record, those flags return your default with reason `ERROR`,
   error code `GENERAL` and the message `configuration incomplete`. After a complete stream, an unknown key returns
   `FLAG_NOT_FOUND`.
-- A stream that is cut or stays silent for `streamIdleTimeoutMs` (integer from 1 to 2147483647 ms) after the initial
-  flags keeps the flags that arrived and is not retried. `initialFlagsLoaded` changes to `STALE`, `allFlagsLoaded`
-  changes to `ERROR`, and nothing is written to the cache. Before the initial flags arrive, a broken or ended stream
-  is an ordinary fetch error that falls back to the cache. The idle timeout does not apply before the initial flags.
+- A stream is treated as cut after `streamIdleTimeoutMs` (integer from 1 to 2147483647 ms) without data, counted from
+  the start of the response. After the initial flags it keeps the flags that arrived and is not retried.
+  `initialFlagsLoaded` changes to `STALE`, `allFlagsLoaded` changes to `ERROR`, and nothing is written to the cache.
+  Before the initial flags arrive, a broken, ended or silent stream is an ordinary fetch error that falls back to the
+  cache, or fails initialization when there is none.
 - When the first request of an initialization takes longer than `initialFetchTimeoutMs` (integer from 0 to
   2147483647 ms) and a stored configuration for the context exists, the provider is ready with it and evaluations
   return reason `CACHED` while the request continues. The flags that arrive replace it with one

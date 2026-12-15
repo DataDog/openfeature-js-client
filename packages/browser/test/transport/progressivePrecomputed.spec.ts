@@ -1,5 +1,6 @@
 import { ReadableStream } from 'node:stream/web'
 import { TextDecoder, TextEncoder } from 'node:util'
+import { display } from '@datadog/browser-core'
 import type { FlagsConfiguration } from '@datadog/flagging-core'
 import { readProgressivePrecomputed } from '../../src/transport/progressivePrecomputed'
 
@@ -53,5 +54,79 @@ describe('readProgressivePrecomputed', () => {
   it('reads a whole text body', async () => {
     const loaded = await readProgressivePrecomputed(header + marker + end, undefined, () => config(), 1000)
     await expect(loaded.progressiveLoad?.done).resolves.toEqual(expect.objectContaining({ outcome: 'complete' }))
+  })
+
+  describe('idle timeout', () => {
+    beforeEach(() => jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] }))
+    afterEach(() => jest.useRealTimers())
+
+    function openStream() {
+      const cancel = jest.fn()
+      let controller!: ReadableStreamDefaultController<Uint8Array>
+      const stream = new ReadableStream<Uint8Array>({
+        start(c) {
+          controller = c
+        },
+        cancel,
+      }) as unknown as globalThis.ReadableStream<Uint8Array>
+      return { stream, cancel, write: (text: string) => controller.enqueue(new TextEncoder().encode(text)) }
+    }
+
+    it('rejects and cancels the body when no byte arrives', async () => {
+      const { stream, cancel } = openStream()
+      const loading = readProgressivePrecomputed(stream, undefined, () => config(), 1000)
+      const rejected = expect(loading).rejects.toThrow('idle before the initial flags')
+      await jest.advanceTimersByTimeAsync(999)
+      expect(cancel).not.toHaveBeenCalled()
+
+      await jest.advanceTimersByTimeAsync(2)
+      await rejected
+      expect(cancel).toHaveBeenCalled()
+      expect(jest.getTimerCount()).toBe(0)
+    })
+
+    it('restarts the timer on every chunk before the initial flags', async () => {
+      const { stream, write } = openStream()
+      const loading = readProgressivePrecomputed(stream, undefined, () => config(), 1000)
+      write(header)
+      await jest.advanceTimersByTimeAsync(800)
+      write(line({ type: 'flag', key: 'a', flag: {} }))
+      await jest.advanceTimersByTimeAsync(800)
+      write(marker)
+      const loaded = await loading
+      expect(loaded.precomputed).toBeDefined()
+      write(end)
+      await expect(loaded.progressiveLoad?.done).resolves.toEqual(expect.objectContaining({ outcome: 'complete' }))
+      expect(jest.getTimerCount()).toBe(0)
+    })
+
+    it('settles partial when the stream stalls after the initial flags', async () => {
+      const { stream, cancel, write } = openStream()
+      const loading = readProgressivePrecomputed(stream, undefined, () => config(), 1000)
+      write(header + marker)
+      const loaded = await loading
+      await jest.advanceTimersByTimeAsync(1001)
+      await expect(loaded.progressiveLoad?.done).resolves.toEqual({ outcome: 'partial' })
+      expect(cancel).toHaveBeenCalled()
+      expect(jest.getTimerCount()).toBe(0)
+    })
+
+    it('clears the timer when the caller aborts', async () => {
+      jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+      const { stream, cancel } = openStream()
+      const controller = new AbortController()
+      const loading = readProgressivePrecomputed(stream, controller.signal, () => config(), 1000)
+      const rejected = expect(loading).rejects.toThrow()
+      controller.abort(new Error('caller'))
+      await rejected
+      expect(cancel).toHaveBeenCalled()
+      expect(jest.getTimerCount()).toBe(0)
+    })
+
+    it('does not arm a timer for a whole text body', async () => {
+      const loaded = await readProgressivePrecomputed(header + marker + end, undefined, () => config(), 1000)
+      await loaded.progressiveLoad?.done
+      expect(jest.getTimerCount()).toBe(0)
+    })
   })
 })

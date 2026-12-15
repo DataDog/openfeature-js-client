@@ -27,7 +27,7 @@ async function* textChunks(text: string): AsyncGenerator<Uint8Array> {
 
 /**
  * Aborts `signal` of the returned handle when the caller aborts, or when no chunk passes through `watch` for
- * `idleTimeoutMs` after `start()`. `cleanup()` ends the watch.
+ * `idleTimeoutMs` after `start()`, which counts from the call, not from the first chunk. `cleanup()` ends the watch.
  */
 export function createIdleTimeout(callerSignal: AbortSignal | undefined, idleTimeoutMs: number) {
   const stop = new AbortController()
@@ -37,17 +37,24 @@ export function createIdleTimeout(callerSignal: AbortSignal | undefined, idleTim
 
   let timer: ReturnType<typeof setTimeout> | undefined
   let watching = false
+  let idled = false
   const disarm = () => {
     clearTimeout(timer)
     timer = undefined
   }
   const arm = () => {
     disarm()
-    timer = setTimeout(() => stop.abort(new Error('Configuration stream was idle')), idleTimeoutMs)
+    timer = setTimeout(() => {
+      idled = true
+      stop.abort(new Error('Configuration stream was idle'))
+    }, idleTimeoutMs)
   }
   stop.signal.addEventListener('abort', disarm, { once: true })
   return {
     signal: stop.signal,
+    get idled() {
+      return idled
+    },
     start() {
       watching = true
       arm()
@@ -68,8 +75,9 @@ export function createIdleTimeout(callerSignal: AbortSignal | undefined, idleTim
 /**
  * Reads a progressive precomputed response up to its initial flags and returns them. The rest of the stream keeps
  * being read; `progressiveLoad.done` settles with the full configuration, or `partial` if the stream ends without
- * its end record, breaks the protocol or stays silent for `idleTimeoutMs` after the initial flags. Throws when the
- * stream ends or breaks before the initial flags, so the caller can fall back to its cache.
+ * its end record, breaks the protocol or stays silent for `idleTimeoutMs`. Throws when the stream ends, breaks or
+ * stays silent for `idleTimeoutMs` before the initial flags, so the caller can fall back to its cache. The idle time
+ * counts from the start of the response.
  */
 export async function readProgressivePrecomputed(
   source: ReadableStream<Uint8Array> | string,
@@ -81,6 +89,7 @@ export async function readProgressivePrecomputed(
   const { cleanup } = idle
   const chunks = typeof source === 'string' ? textChunks(source) : bodyChunks(source, idle.signal)
   const events = readPrecomputedNdjson(idle.watch(chunks))
+  if (typeof source !== 'string') idle.start()
 
   let header: Record<string, unknown> = {}
   let initial: PrecomputedFlagsBatch | undefined
@@ -95,10 +104,14 @@ export async function readProgressivePrecomputed(
       else if (event.type === 'flags') initial = event.flags
       else if (event.type === 'initial_flags_complete') break
     }
-    idle.start()
     config = build(envelope(initial ?? { flags: {}, flagEvaluationErrors: {} }))
   } catch (error) {
     cleanup()
+    // The idle abort ends the body early, which the parser reports as an ended or truncated stream.
+    if (idle.idled) {
+      await events.return(undefined).catch(() => undefined)
+      throw new Error('Flag configuration stream was idle before the initial flags')
+    }
     warnProtocolViolation(error)
     await events.return(undefined).catch(() => undefined)
     throw error

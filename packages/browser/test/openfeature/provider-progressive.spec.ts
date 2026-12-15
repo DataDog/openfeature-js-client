@@ -596,19 +596,110 @@ describe('DatadogProvider progressive precomputed loading', () => {
       await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
     })
 
-    it('does not run before the initial flags arrive', async () => {
+    describe.each(['initialFlagsLoaded', 'allFlagsLoaded'] as const)('stall before the initial flags (%s)', (mode) => {
+      it('rejects initialize with ERROR when no byte arrives and there is no cache', async () => {
+        fakeTimers()
+        const stream = streamedResponse()
+        flagConfigurationFetch.mockResolvedValue(stream.response)
+        const provider = create(idleOptions(mode))
+        const initializing = provider.initialize(context)
+        const rejected = expect(initializing).rejects.toThrow('idle')
+        await jest.advanceTimersByTimeAsync(900)
+        expect(provider.status).toBe(ProviderStatus.NOT_READY)
+
+        await jest.advanceTimersByTimeAsync(200)
+        await rejected
+        await expect(provider.allFlagsLoaded()).resolves.toBe('failed')
+      })
+
+      it('rejects initialize when the stream stalls mid-header and there is no cache', async () => {
+        fakeTimers()
+        const stream = streamedResponse()
+        flagConfigurationFetch.mockResolvedValue(stream.response)
+        const provider = create(idleOptions(mode))
+        const initializing = provider.initialize(context)
+        const rejected = expect(initializing).rejects.toThrow('idle')
+        stream.write(header + flag('early-a', 'red'))
+        await jest.advanceTimersByTimeAsync(1100)
+
+        await rejected
+        await expect(provider.allFlagsLoaded()).resolves.toBe('failed')
+      })
+
+      it('serves the cache as cached when the stream stalls before the initial flags', async () => {
+        fakeTimers()
+        jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+        const stream = streamedResponse()
+        flagConfigurationFetch.mockResolvedValue(stream.response)
+        const provider = create({
+          ...idleOptions(mode),
+          initialFlagsConfiguration: cachedFlags(),
+          initialFetchTimeoutMs: 0,
+        })
+        const initializing = provider.initialize(context)
+        stream.write(header)
+        await jest.advanceTimersByTimeAsync(1100)
+
+        await initializing
+        expect(provider.status).toBe(ProviderStatus.STALE)
+        await expect(provider.allFlagsLoaded()).resolves.toBe('cached')
+      })
+
+      it('counts the idle time from the last chunk before the initial flags', async () => {
+        fakeTimers()
+        const stream = streamedResponse()
+        flagConfigurationFetch.mockResolvedValue(stream.response)
+        const provider = create(idleOptions(mode))
+        const initializing = provider.initialize(context)
+        stream.write(header)
+        await jest.advanceTimersByTimeAsync(600)
+        stream.write(flag('early-a', 'red'))
+        await jest.advanceTimersByTimeAsync(600)
+        expect(provider.status).toBe(ProviderStatus.NOT_READY)
+
+        stream.write(marker)
+        if (mode === 'allFlagsLoaded') {
+          stream.write(end)
+          stream.close()
+        }
+        await jest.advanceTimersByTimeAsync(10)
+        await initializing
+        expect(provider.status).toBe(ProviderStatus.READY)
+      })
+    })
+
+    it('does not leave an unhandled rejection when the stream stalls before the initial flags', async () => {
+      fakeTimers()
+      const unhandled = jest.fn()
+      process.on('unhandledRejection', unhandled)
+      try {
+        const stream = streamedResponse()
+        flagConfigurationFetch.mockResolvedValue(stream.response)
+        const provider = create(idleOptions('allFlagsLoaded'))
+        const initializing = provider.initialize(context)
+        const rejected = expect(initializing).rejects.toThrow()
+        await jest.advanceTimersByTimeAsync(1100)
+        await rejected
+        await provider.allFlagsLoaded()
+        await jest.advanceTimersByTimeAsync(20_000)
+        expect(unhandled).not.toHaveBeenCalled()
+      } finally {
+        process.off('unhandledRejection', unhandled)
+      }
+    })
+
+    it('clears the timer after a complete stream', async () => {
       fakeTimers()
       const stream = streamedResponse()
       flagConfigurationFetch.mockResolvedValue(stream.response)
-      const provider = create(idleOptions('initialFlagsLoaded'))
-      stream.write(header + flag('early-a', 'red'))
+      const provider = create(idleOptions('allFlagsLoaded'))
+      stream.write(header + flag('early-a', 'red') + marker + end)
+      stream.close()
       const initializing = provider.initialize(context)
-      await jest.advanceTimersByTimeAsync(60_000)
-      expect(provider.status).toBe(ProviderStatus.NOT_READY)
-
-      stream.write(marker)
       await jest.advanceTimersByTimeAsync(10)
       await initializing
+      await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
+      await jest.advanceTimersByTimeAsync(5000)
       expect(provider.status).toBe(ProviderStatus.READY)
     })
 
