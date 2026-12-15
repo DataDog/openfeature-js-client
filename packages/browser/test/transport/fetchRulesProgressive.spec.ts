@@ -91,7 +91,7 @@ describe('fetchRulesConfigurationProgressively', () => {
       const load = await fetchRulesConfigurationProgressively({
         ...baseOptions,
         fetch,
-        providerReadyWhen: 'initialFlagsLoaded',
+        startupOptions: { providerReadyWhen: 'initialFlagsLoaded' },
       })
       expect(calledHeaders(fetch).Accept).toBe('application/protobuf')
       expect((await load.ready).rules?.response.environmentName).toBe('plain')
@@ -105,7 +105,7 @@ describe('fetchRulesConfigurationProgressively', () => {
         ...baseOptions,
         fetch,
         flagSelection: { tags: ['web'] },
-        initialFlags: { keyPatterns: ['checkout-*'], tags: ['critical'] },
+        startupOptions: { initialFlags: { keyPatterns: ['checkout-*'], tags: ['critical'] } },
       })
 
       expect(calledHeaders(fetch).Accept).toBe(`${STREAM}, application/protobuf;q=0.5`)
@@ -117,7 +117,11 @@ describe('fetchRulesConfigurationProgressively', () => {
 
     it('does not opt in with an empty list', async () => {
       const fetch = respond('application/protobuf', config('plain', true))
-      await fetchRulesConfigurationProgressively({ ...baseOptions, fetch, initialFlags: { keyPatterns: [] } })
+      await fetchRulesConfigurationProgressively({
+        ...baseOptions,
+        fetch,
+        startupOptions: { initialFlags: { keyPatterns: [] } },
+      })
       expect(calledHeaders(fetch).Accept).toBe('application/protobuf')
     })
 
@@ -126,7 +130,9 @@ describe('fetchRulesConfigurationProgressively', () => {
       const load = await fetchRulesConfigurationProgressively({
         ...baseOptions,
         fetch,
-        initialFlags: { keyPatterns: Array.from({ length: 20 }, (_, i) => `${i}-${'x'.repeat(500)}`) },
+        startupOptions: {
+          initialFlags: { keyPatterns: Array.from({ length: 20 }, (_, i) => `${i}-${'x'.repeat(500)}`) },
+        },
       })
       expect(calledHeaders(fetch).Accept).toBe('application/protobuf')
       expect(calledUrl(fetch).search).not.toContain('initial_flag')
@@ -138,8 +144,7 @@ describe('fetchRulesConfigurationProgressively', () => {
       const load = await fetchRulesConfigurationProgressively({
         ...baseOptions,
         fetch,
-        providerReadyWhen: 'initialFlagsLoaded',
-        initialFlags: { keyPatterns: ['a*'] },
+        startupOptions: { providerReadyWhen: 'initialFlagsLoaded', initialFlags: { keyPatterns: ['a*'] } },
       })
 
       const ready = await load.ready
@@ -156,7 +161,7 @@ describe('fetchRulesConfigurationProgressively', () => {
       const load = await fetchRulesConfigurationProgressively({
         ...baseOptions,
         fetch,
-        initialFlags: { keyPatterns: ['a*'] },
+        startupOptions: { initialFlags: { keyPatterns: ['a*'] } },
       })
       expect((await load.ready).rules?.response.environmentName).toBe('full')
     })
@@ -166,8 +171,7 @@ describe('fetchRulesConfigurationProgressively', () => {
       const load = await fetchRulesConfigurationProgressively({
         ...baseOptions,
         fetch,
-        providerReadyWhen: 'initialFlagsLoaded',
-        initialFlags: { keyPatterns: ['a*'] },
+        startupOptions: { providerReadyWhen: 'initialFlagsLoaded', initialFlags: { keyPatterns: ['a*'] } },
       })
       const provider = new DatadogCoreProvider()
       provider.setConfiguration(await load.ready)
@@ -186,7 +190,7 @@ describe('fetchRulesConfigurationProgressively', () => {
       const load = await fetchRulesConfigurationProgressively({
         ...baseOptions,
         fetch,
-        initialFlags: { keyPatterns: ['a*'] },
+        startupOptions: { initialFlags: { keyPatterns: ['a*'] } },
       })
 
       expect((await load.ready).rules?.response.environmentName).toBe('initial')
@@ -207,9 +211,12 @@ describe('fetchRulesConfigurationProgressively', () => {
       const load = await fetchRulesConfigurationProgressively({
         ...baseOptions,
         fetch,
-        streamIdleTimeoutMs: 20,
-        providerReadyWhen: 'initialFlagsLoaded',
-        initialFlags: { keyPatterns: ['a*'] },
+
+        startupOptions: {
+          streamIdleTimeoutMs: 20,
+          providerReadyWhen: 'initialFlagsLoaded',
+          initialFlags: { keyPatterns: ['a*'] },
+        },
       })
       await expect(load.outcome).resolves.toBe('partial')
     })
@@ -219,7 +226,7 @@ describe('fetchRulesConfigurationProgressively', () => {
       const load = await fetchRulesConfigurationProgressively({
         ...baseOptions,
         fetch,
-        initialFlags: { keyPatterns: ['a*'] },
+        startupOptions: { initialFlags: { keyPatterns: ['a*'] } },
       })
       await expect(load.ready).rejects.toThrow('before the initial flags')
       await expect(load.outcome).resolves.toBe('failed')
@@ -230,7 +237,7 @@ describe('fetchRulesConfigurationProgressively', () => {
       const load = await fetchRulesConfigurationProgressively({
         ...baseOptions,
         fetch,
-        initialFlags: { keyPatterns: ['a*'] },
+        startupOptions: { initialFlags: { keyPatterns: ['a*'] } },
       })
       await expect(load.ready).rejects.toThrow('before initial_flags')
       await expect(load.outcome).resolves.toBe('failed')
@@ -243,8 +250,7 @@ describe('fetchRulesConfigurationProgressively', () => {
       const load = await fetchRulesConfigurationProgressively({
         ...baseOptions,
         fetch,
-        providerReadyWhen: 'initialFlagsLoaded',
-        initialFlags: { keyPatterns: ['a*'] },
+        startupOptions: { providerReadyWhen: 'initialFlagsLoaded', initialFlags: { keyPatterns: ['a*'] } },
       })
 
       expect(calledHeaders(fetch).Accept).toContain(STREAM)
@@ -257,7 +263,11 @@ describe('fetchRulesConfigurationProgressively', () => {
       const fetch = respond('application/protobuf', config('plain', true), {
         'DD-Flag-Selection-Ignored': 'invalid_key_pattern',
       })
-      await fetchRulesConfigurationProgressively({ ...baseOptions, fetch, initialFlags: { keyPatterns: ['a*'] } })
+      await fetchRulesConfigurationProgressively({
+        ...baseOptions,
+        fetch,
+        startupOptions: { initialFlags: { keyPatterns: ['a*'] } },
+      })
 
       expect(display.error).toHaveBeenCalledWith(expect.stringContaining('initialFlags was ignored'))
       expect(addTelemetryDebug).toHaveBeenCalledWith('Initial flags ignored', { reason: 'invalid_key_pattern' })
@@ -271,14 +281,18 @@ describe('fetchRulesConfigurationProgressively', () => {
         ...baseOptions,
         fetch,
         flagSelection: { tags: ['web'] },
-        initialFlags: { keyPatterns: ['a*'] },
+        startupOptions: { initialFlags: { keyPatterns: ['a*'] } },
       })
       expect(display.error).toHaveBeenCalledWith(expect.stringContaining('flagSelection was ignored'))
     })
 
     it('does not log without the header', async () => {
       const fetch = respond('application/protobuf', config('plain', true))
-      await fetchRulesConfigurationProgressively({ ...baseOptions, fetch, initialFlags: { keyPatterns: ['a*'] } })
+      await fetchRulesConfigurationProgressively({
+        ...baseOptions,
+        fetch,
+        startupOptions: { initialFlags: { keyPatterns: ['a*'] } },
+      })
       expect(display.error).not.toHaveBeenCalled()
     })
 
@@ -296,8 +310,7 @@ describe('DatadogCoreProvider.setProgressiveConfiguration', () => {
     fetchRulesConfigurationProgressively({
       ...baseOptions,
       fetch: respond(STREAM, streamOf(chunks, keepOpen)),
-      providerReadyWhen: 'initialFlagsLoaded',
-      initialFlags: { keyPatterns: ['a*'] },
+      startupOptions: { providerReadyWhen: 'initialFlagsLoaded', initialFlags: { keyPatterns: ['a*'] } },
     })
 
   it('installs the initial flags, then the full configuration, and reports complete', async () => {

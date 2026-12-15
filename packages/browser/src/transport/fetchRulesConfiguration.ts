@@ -2,8 +2,7 @@ import {
   type CanonicalFlagSelection,
   canonicalizeFlagSelection,
   type FlagsConfiguration,
-  type InitialFlags,
-  type ProviderReadyWhen,
+  type StartupOptions,
 } from '@datadog/flagging-core'
 import { configurationFromRulesBinary } from '@datadog/flagging-core/rules-based'
 import { timeStampNow } from '@datadog/js-core/time'
@@ -33,15 +32,16 @@ import {
 
 export interface ProgressiveRulesConfigurationFetchOptions extends RulesConfigurationFetchOptions {
   /**
-   * Opt in to progressive loading: the server sends the flags that match these tags or key patterns first, then
-   * the full configuration. Off by default. A server that does not stream answers with the full configuration at once.
-   * The limits are those of `flagSelection`; a list over a limit is not sent.
+   * Opt in to progressive loading with `startupOptions.initialFlags`: the server sends the flags that match these
+   * tags or key patterns first, then the full configuration. Off by default. A server that does not stream answers
+   * with the full configuration at once. The limits are those of `flagSelection`; a list over a limit is not sent.
+   * `startupOptions.providerReadyWhen` defaults to `allFlagsLoaded`; `initialFlagsLoaded` makes `ready` resolve with
+   * the initial flags.
    */
-  initialFlags?: InitialFlags
-  /** Default `allFlagsLoaded`. `initialFlagsLoaded` makes `ready` resolve with the initial flags. */
-  providerReadyWhen?: ProviderReadyWhen
-  /** The stream is treated as cut after this long without data. Default 10000. */
-  streamIdleTimeoutMs?: number
+  startupOptions?: StartupOptions & {
+    /** The stream is treated as cut after this long without data. Default 10000. */
+    streamIdleTimeoutMs?: number
+  }
 }
 
 export async function fetchRulesConfiguration(options: RulesConfigurationFetchOptions): Promise<FlagsConfiguration> {
@@ -70,14 +70,15 @@ export async function fetchRulesConfiguration(options: RulesConfigurationFetchOp
 }
 
 /**
- * Like `fetchRulesConfiguration`, but with `initialFlags` set it asks for a progressive response and returns the
- * configurations as they arrive. Without `initialFlags`, or when the server answers with a plain protobuf body, the
+ * Like `fetchRulesConfiguration`, but with `startupOptions.initialFlags` set it asks for a progressive response and returns the
+ * configurations as they arrive. Without them, or when the server answers with a plain protobuf body, the
  * result is the same single configuration `fetchRulesConfiguration` returns.
  */
 export async function fetchRulesConfigurationProgressively(
   options: ProgressiveRulesConfigurationFetchOptions
 ): Promise<ProgressiveRulesFetch> {
-  const { initialFlags, providerReadyWhen = 'allFlagsLoaded', streamIdleTimeoutMs, ...fetchOptions } = options
+  const { startupOptions, ...fetchOptions } = options
+  const { initialFlags, providerReadyWhen = 'allFlagsLoaded', streamIdleTimeoutMs } = startupOptions ?? {}
   const { selection: initial, error } = canonicalizeFlagSelection(initialFlags)
   if (error) reportDroppedFlagSelection(error)
 

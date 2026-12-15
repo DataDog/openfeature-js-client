@@ -7,3 +7,10 @@ export interface InitialFlags {
   /** Exact tags. These flags are delivered first. */
   tags?: string[]
 }
+
+export interface StartupOptions {
+  /** Off by default. Flags that match are delivered first. */
+  initialFlags?: InitialFlags
+  /** Default `allFlagsLoaded`. */
+  providerReadyWhen?: ProviderReadyWhen
+}

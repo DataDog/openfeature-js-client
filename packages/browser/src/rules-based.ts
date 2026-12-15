@@ -2,7 +2,7 @@ import { registerRulesBasedGlobal } from './register-rules-based-global'
 
 registerRulesBasedGlobal()
 
-export type { ClientFingerprint, InitialFlags, ProviderReadyWhen } from '@datadog/flagging-core'
+export type { ClientFingerprint, InitialFlags, ProviderReadyWhen, StartupOptions } from '@datadog/flagging-core'
 export type { FlagsConfigurationWire } from '@datadog/flagging-core/rules-based'
 export {
   configurationFromString,
