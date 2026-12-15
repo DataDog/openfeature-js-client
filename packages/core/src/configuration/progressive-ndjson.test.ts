@@ -1,0 +1,150 @@
+import { type PrecomputedNdjsonEvent, readPrecomputedNdjson } from './progressive-ndjson'
+import { parsePrecomputedConfigurationResponse } from './wire-validation'
+
+const encoder = new TextEncoder()
+const line = (record: unknown) => `${JSON.stringify(record)}\n`
+const header = line({ type: 'header', attributes: { createdAt: '2026-01-01T00:00:00.000Z', obfuscated: false } })
+const flag = (key: string) => line({ type: 'flag', key, flag: { allocationKey: 'a', variationKey: 'v', variationType: 'STRING', variationValue: key } })
+const marker = line({ type: 'initial_flags_complete' })
+const end = line({ type: 'all_flags_complete' })
+
+async function* split(text: string, size: number): AsyncGenerator<Uint8Array> {
+  const bytes = encoder.encode(text)
+  for (let at = 0; at < bytes.length; at += size) yield bytes.subarray(at, at + size)
+}
+
+const read = async (text: string, size = 1 << 20) => {
+  const events: PrecomputedNdjsonEvent[] = []
+  for await (const event of readPrecomputedNdjson(split(text, size))) events.push(event)
+  return events
+}
+const last = <T>(items: T[]): T | undefined => items[items.length - 1]
+const types = (events: PrecomputedNdjsonEvent[]) => events.map((event) => event.type)
+const flagKeys = (events: PrecomputedNdjsonEvent[]) =>
+  events.flatMap((event) => (event.type === 'flags' ? [Object.keys(event.flags.flags)] : []))
+
+describe('readPrecomputedNdjson', () => {
+  it('reads header, initial flags, the marker, the full set and the end record in order', async () => {
+    const events = await read(header + flag('a') + marker + flag('a') + flag('b') + end)
+    expect(types(events)).toEqual(['header', 'flags', 'initial_flags_complete', 'flags', 'complete'])
+    expect(flagKeys(events)).toEqual([['a'], ['a', 'b']])
+  })
+
+  it('gives the same events however the body is chunked', async () => {
+    const body = header + flag('a') + marker + flag('a') + flag('b') + end
+    const whole = await read(body)
+    for (const size of [1, 3, 17, 64]) {
+      const chunked = await read(body, size)
+      expect(types(chunked).filter((type) => type !== 'flags')).toEqual(types(whole).filter((type) => type !== 'flags'))
+      expect(flagKeys(chunked).flat().sort()).toEqual(flagKeys(whole).flat().sort())
+    }
+  })
+
+  it('splits a multi-byte character across chunks', async () => {
+    const events = await read(header + flag('héllo-🚩') + marker + flag('héllo-🚩') + end, 1)
+    expect(flagKeys(events).flat()).toEqual(['héllo-🚩', 'héllo-🚩'])
+  })
+
+  it('requires the header to come first', async () => {
+    await expect(read(flag('a') + marker + end)).rejects.toThrow('must start with a header record')
+    await expect(read(line({ type: 'header' }) + flag('a'))).rejects.toThrow('must start with a header record')
+    await expect(read(line(['not', 'an', 'object']))).rejects.toThrow('must start with a header record')
+  })
+
+  it('skips unknown record types and a repeated header', async () => {
+    const events = await read(
+      header + line({ type: 'future-thing', x: 1 }) + flag('a') + header + line(42) + marker + flag('a') + end
+    )
+    expect(types(events)).toEqual(['header', 'flags', 'initial_flags_complete', 'flags', 'complete'])
+  })
+
+  it('skips a flag line without a string key or a flag', async () => {
+    const events = await read(
+      header + line({ type: 'flag', key: 7, flag: {} }) + line({ type: 'flag', key: 'b' }) + marker + end
+    )
+    expect(types(events)).toEqual(['header', 'initial_flags_complete', 'complete'])
+  })
+
+  it('keeps a flag keyed "__proto__" as an ordinary entry', async () => {
+    const events = await read(header + line({ type: 'flag', key: '__proto__', flag: { variationValue: 'x' } }) + marker + end)
+    const flags = events.flatMap((event) => (event.type === 'flags' ? [event.flags.flags] : []))[0]
+    expect(Object.keys(flags)).toEqual(['__proto__'])
+    expect(Object.getPrototypeOf(flags)).toBeNull()
+  })
+
+  it('ignores all_flags_complete before initial_flags_complete', async () => {
+    const events = await read(header + flag('a') + end + marker + flag('a'))
+    expect(types(events)).toEqual(['header', 'flags', 'initial_flags_complete', 'flags'])
+  })
+
+  it('ignores a second initial_flags_complete', async () => {
+    const events = await read(header + flag('a') + marker + flag('a') + marker + flag('b') + end)
+    expect(types(events).filter((type) => type === 'initial_flags_complete')).toHaveLength(1)
+    expect(last(types(events))).toBe('complete')
+  })
+
+  it('stops at all_flags_complete and ignores what follows, even a broken tail', async () => {
+    const events = await read(header + flag('a') + marker + flag('a') + end + '{"type":"flag","key":"late","fl')
+    expect(last(types(events))).toBe('complete')
+    expect(flagKeys(events).flat()).not.toContain('late')
+  })
+
+  describe('stream that stops early', () => {
+    it('yields no complete when the end record is missing', async () => {
+      const events = await read(header + flag('a') + marker + flag('a'))
+      expect(types(events)).toEqual(['header', 'flags', 'initial_flags_complete', 'flags'])
+    })
+
+    it('yields no complete when it stops before the marker', async () => {
+      expect(types(await read(header + flag('a')))).toEqual(['header', 'flags'])
+    })
+
+    it('throws when it ends inside a line', async () => {
+      await expect(read(header + flag('a') + marker + flag('a').slice(0, 20))).rejects.toThrow('ended inside a record')
+    })
+
+    it('throws on a line that is not JSON', async () => {
+      await expect(read(header + 'not json\n')).rejects.toThrow()
+    })
+  })
+
+  describe('flag_evaluation_error', () => {
+    const error = {
+      reason: 'ERROR',
+      errorCode: 'GENERAL',
+      dependencyEvaluations: [{ flagKey: 'broken', reason: 'ERROR', errorCode: 'PARSE_ERROR' }],
+    }
+    const errorLine = line({ type: 'flag_evaluation_error', key: 'root', error })
+
+    it('puts the error under its key, apart from the flags', async () => {
+      const events = await read(header + flag('a') + errorLine + marker + flag('a') + errorLine + end)
+      const chunks = events.flatMap((event) => (event.type === 'flags' ? [event.flags] : []))
+      expect(chunks[0].flagEvaluationErrors).toEqual({ root: error })
+      expect(Object.keys(chunks[0].flags)).toEqual(['a'])
+    })
+
+    it('hands the error to the ordinary-response validator unchanged', async () => {
+      const events = await read(header + flag('a') + errorLine + marker + end)
+      const chunk = events.flatMap((event) => (event.type === 'flags' ? [event.flags] : []))[0]
+      const parsed = parsePrecomputedConfigurationResponse({
+        data: { attributes: { createdAt: '2026-01-01T00:00:00.000Z', obfuscated: false, ...chunk } },
+      })
+      expect('error' in parsed).toBe(false)
+      if ('error' in parsed) return
+      expect(parsed.response.data.attributes.flagEvaluationErrors).toEqual({ root: error })
+      expect(parsed.flagErrors).toBeDefined()
+    })
+
+    it('skips an error record without a string key or an error object', async () => {
+      const events = await read(
+        header +
+          line({ type: 'flag_evaluation_error', key: 'x' }) +
+          line({ type: 'flag_evaluation_error', key: 'y', error: 'oops' }) +
+          line({ type: 'flag_evaluation_error', error }) +
+          marker +
+          end
+      )
+      expect(types(events)).toEqual(['header', 'initial_flags_complete', 'complete'])
+    })
+  })
+})
