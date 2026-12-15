@@ -619,7 +619,7 @@ describe('provider behaviour pinned for the design discussion', () => {
       expect(reasonOf(provider)).toMatchObject({ reason: 'SPLIT' })
     })
 
-    it('allFlagsLoaded: initialize waits for the full set and no event follows', async () => {
+    it('allFlagsLoaded: initialize waits for the full set, then one ConfigurationChanged follows it', async () => {
       const c = controlled()
       const { provider, seen } = start('allFlagsLoaded', c)
       let resolved = false
@@ -633,8 +633,9 @@ describe('provider behaviour pinned for the design discussion', () => {
       c.push(fullFrame())
       c.end()
       await initialized
-      await provider.allFlagsLoaded()
       expect(seen).toEqual([])
+      await settle()
+      expect(seen).toEqual([ProviderEvents.ConfigurationChanged])
       await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
     })
 
@@ -796,7 +797,7 @@ describe('provider behaviour pinned for the design discussion', () => {
       expect(seen).toEqual([ProviderEvents.Ready, ProviderEvents.ConfigurationChanged])
     })
 
-    it('context set, no earlier configuration, allFlagsLoaded: one Ready at the full set', async () => {
+    it('context set, no earlier configuration, allFlagsLoaded: Ready then one ConfigurationChanged at the full set', async () => {
       const provider = new DatadogCoreProvider()
       await provider.initialize(context).catch(() => undefined)
       const seen = eventsOf(provider)
@@ -804,7 +805,19 @@ describe('provider behaviour pinned for the design discussion', () => {
       await provider.setProgressiveConfiguration(load('allFlagsLoaded'))
       await provider.allFlagsLoaded()
 
-      expect(seen).toEqual([ProviderEvents.Ready])
+      expect(seen).toEqual([ProviderEvents.Ready, ProviderEvents.ConfigurationChanged])
+    })
+
+    it('context set and an earlier configuration, allFlagsLoaded: one ConfigurationChanged, no Ready', async () => {
+      const provider = new DatadogCoreProvider()
+      provider.setConfiguration(configurationFromRulesBinary(config('earlier', true)))
+      await provider.initialize(context)
+      const seen = eventsOf(provider)
+
+      await provider.setProgressiveConfiguration(load('allFlagsLoaded'))
+      await provider.allFlagsLoaded()
+
+      expect(seen).toEqual([ProviderEvents.ConfigurationChanged])
     })
 
     it('context set and an earlier configuration: one ConfigurationChanged at the full set, no Ready', async () => {
