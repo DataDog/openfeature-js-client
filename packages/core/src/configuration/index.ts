@@ -20,5 +20,6 @@ export {
   configurationToPrecomputedString as configurationToString,
 } from './precomputed-wire'
 export { prepareUniversalFlagConfiguration } from './prepared-activation'
+export type { InitialFlags, ProviderReadyWhen } from './progressive-options'
 export type { FlagsConfigurationWire } from './wire-types'
 export { parsePrecomputedConfigurationResponse } from './wire-validation'

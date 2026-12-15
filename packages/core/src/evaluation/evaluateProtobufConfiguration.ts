@@ -18,6 +18,7 @@ import type {
   VariationType,
   Version,
 } from '../configuration/generated/ufc_pb'
+import { getPartialRulesState } from '../configuration/partial-rules-response'
 import type { PreparedRulesResponse } from '../configuration/prepared-rules-response'
 import { type TimeStamp, timeStampNow } from '../time'
 import { compareBytes, encodeUtf8 } from '../utf8'
@@ -63,6 +64,19 @@ export function evaluateProtobufConfiguration<T extends FlagValueType>(
   resolveFlagEvaluation?: ResolveProtobufFlagEvaluation,
   diagnostics?: EvaluationDiagnostics
 ): ResolutionDetails<FlagTypeToValue<T>> {
+  const partial = getPartialRulesState(configuration)
+  if (partial && getOwnProperty(configuration.flags, flagKey) === undefined) {
+    const metadata = createEvaluationTimestampMetadata(evaluationTimestampMs)
+    return partial === 'pending'
+      ? { value: defaultValue, reason: 'PENDING', flagMetadata: metadata }
+      : {
+          value: defaultValue,
+          reason: 'ERROR',
+          errorCode: 'GENERAL' as ErrorCode,
+          errorMessage: 'The flag configuration is incomplete',
+          flagMetadata: metadata,
+        }
+  }
   const result = resolveProtobufAssignment(
     configuration,
     flagKey,

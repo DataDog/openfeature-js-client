@@ -11,6 +11,12 @@ import {
   type FlagsConfigurationError,
   getFlagsConfigurationError,
 } from '@datadog/flagging-core'
+import {
+  type AllFlagsLoadedOutcome,
+  type AllFlagsLoadedTracker,
+  configurationToString,
+  createAllFlagsLoadedTracker,
+} from '@datadog/flagging-core/rules-based'
 import type {
   EvaluationContext,
   FlagValueType,
@@ -30,6 +36,7 @@ import {
 } from '../debug'
 import { extractAssignmentToken } from '../domain/assignment-token'
 import type { EvaluationTelemetryOptOutConfiguration, ProviderRecordingConfiguration } from '../domain/configuration'
+import type { ProgressiveRulesFetch } from '../transport/progressiveRules'
 import { withCoreConfigurationId } from './core-provider-metadata'
 import { toProviderErrorEvent } from './error-event'
 import {
@@ -91,6 +98,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
   private readonly telemetryPolicy: EvaluationTelemetryPolicy
   private readonly experimentationOptOutMode: ExperimentationOptOutMode
   private readonly exposureCache: AssignmentCache | undefined
+  private allFlagsLoadedTracker: AllFlagsLoadedTracker | undefined
 
   constructor(options: DatadogCoreProviderConfiguration = {}) {
     super(options)
@@ -148,6 +156,42 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     this.events.emit(ProviderEvents.ConfigurationChanged)
   }
 
+  /**
+   * Resolves with how the latest progressive load ended: `complete`, `partial` (the stream was cut after the initial
+   * flags), `superseded` (a newer load replaced it, or the provider closed) or `failed`. Resolves `complete` when
+   * no progressive load was started. Never rejects.
+   */
+  allFlagsLoaded(): Promise<AllFlagsLoadedOutcome> {
+    return this.allFlagsLoadedTracker?.promise ?? Promise.resolve('complete')
+  }
+
+  /**
+   * Installs the configuration of a progressive load when `load.ready` resolves, then the full configuration when it
+   * arrives, which emits one `ConfigurationChanged` and no second `Ready`. Rejects when no flags arrived.
+   */
+  async setProgressiveConfiguration(load: ProgressiveRulesFetch): Promise<void> {
+    this.allFlagsLoadedTracker?.settle('superseded')
+    const tracker = createAllFlagsLoadedTracker()
+    this.allFlagsLoadedTracker = tracker
+    const current = () => this.allFlagsLoadedTracker === tracker && tracker.outcome === undefined
+
+    let ready: FlagsConfiguration
+    try {
+      ready = await load.ready
+    } catch (error) {
+      tracker.settle('failed')
+      throw error
+    }
+    if (!current()) return
+    this.setConfiguration(ready)
+
+    void Promise.all([load.full, load.outcome]).then(([full, outcome]) => {
+      if (!current()) return
+      if (full && full !== ready) this.setConfiguration(full)
+      tracker.settle(outcome)
+    })
+  }
+
   protected debugEvaluationFields(): Record<string, unknown> {
     return {
       ...configurationSummaryFields(this.flagsConfiguration),
@@ -158,6 +202,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
   }
 
   async onClose(): Promise<void> {
+    this.allFlagsLoadedTracker?.settle('superseded')
     this.debug.event('shutdown.completed', () => ({
       owner: 'application',
       configurationRetained: true,

@@ -46,6 +46,16 @@ export function reportIgnoredFlagSelectionValue(value: string | null | undefined
   addTelemetryDebug('Flag selection ignored', { reason })
 }
 
+// The server sends the same header when it ignores the initial list, and then answers with one plain response.
+export function reportIgnoredInitialFlags(response: Response) {
+  const reason = ignoredFlagSelectionReason(response.headers?.get(FLAG_SELECTION_IGNORED_HEADER))
+  if (!reason) return
+  display.error(
+    `initialFlags was ignored by the server (${reason}). Loaded the full flag configuration in one response.`
+  )
+  addTelemetryDebug('Initial flags ignored', { reason })
+}
+
 // A proxy can set this header, or reflect request headers into it, so only a known reason is reported as received.
 // Repeated header fields arrive joined with ", " and are therefore unknown.
 function ignoredFlagSelectionReason(value: string | null | undefined): string | undefined {
@@ -69,4 +79,15 @@ export function appendFlagSelectionToUrl(url: URL, selection: CanonicalFlagSelec
 
 function encodeQueryValue(value: string): string {
   return encodeURIComponent(value).replace(/[!'()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)
+}
+
+// Returns undefined when the URL with the initial list would exceed MAX_RULES_URL_BYTES.
+export function appendInitialFlagsToUrl(url: URL, initial: CanonicalFlagSelection): URL | undefined {
+  const params = [
+    ...initial.tags.map((tag) => `initial_flag_tags=${encodeQueryValue(tag)}`),
+    ...initial.keyPatterns.map((pattern) => `initial_flag_key_patterns=${encodeQueryValue(pattern)}`),
+  ]
+  const withInitial = new URL(url.toString())
+  withInitial.search = [withInitial.search.slice(1), ...params].filter(Boolean).join('&')
+  return withInitial.toString().length > MAX_RULES_URL_BYTES ? undefined : withInitial
 }

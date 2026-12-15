@@ -1,7 +1,13 @@
-import { canonicalizeFlagSelection, type FlagsConfiguration } from '@datadog/flagging-core'
+import {
+  type CanonicalFlagSelection,
+  canonicalizeFlagSelection,
+  type FlagsConfiguration,
+  type InitialFlags,
+  type ProviderReadyWhen,
+} from '@datadog/flagging-core'
 import { configurationFromRulesBinary } from '@datadog/flagging-core/rules-based'
 import { timeStampNow } from '@datadog/js-core/time'
-import { createDebugLogger, debugEndpointSource } from '../debug'
+import { createDebugLogger, type DebugLogger, debugEndpointSource } from '../debug'
 import { debugFetch } from './debugFetch'
 import {
   buildConfigurationHeaders,
@@ -11,39 +17,36 @@ import {
 } from './fetchConfiguration'
 import {
   appendFlagSelectionToUrl,
+  appendInitialFlagsToUrl,
   MAX_RULES_URL_BYTES,
   reportDroppedFlagSelection,
   reportIgnoredFlagSelection,
+  reportIgnoredInitialFlags,
 } from './flagSelection'
+import {
+  DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+  type ProgressiveRulesFetch,
+  plainRulesFetch,
+  RULES_STREAM_CONTENT_TYPE,
+  readProgressiveRules,
+} from './progressiveRules'
+
+export interface ProgressiveRulesConfigurationFetchOptions extends RulesConfigurationFetchOptions {
+  /**
+   * Opt in to progressive loading: the server sends the flags that match these tags or key patterns first, then
+   * the full configuration. Off by default. A server that does not stream answers with the full configuration at once.
+   * The limits are those of `flagSelection`; a list over a limit is not sent.
+   */
+  initialFlags?: InitialFlags
+  /** Default `allFlagsLoaded`. `initialFlagsLoaded` makes `ready` resolve with the initial flags. */
+  providerReadyWhen?: ProviderReadyWhen
+  /** The stream is treated as cut after this long without data. Default 10000. */
+  streamIdleTimeoutMs?: number
+}
 
 export async function fetchRulesConfiguration(options: RulesConfigurationFetchOptions): Promise<FlagsConfiguration> {
-  const debug = createDebugLogger(options.debugMode, 'rules_fetch')
-  const { url, selected } = buildRulesUrl(options)
-  debug.event('configuration.selection', () => ({ requested: options.flagSelection, selected }))
-  const fetchedAt = timeStampNow()
-  const fetchImplementation = options.fetch ?? globalThis.fetch
-  const response = await debugFetch(
-    fetchImplementation,
-    url.toString(),
-    {
-      method: 'GET',
-      headers: buildConfigurationHeaders(
-        options,
-        {
-          Accept: 'application/protobuf',
-        },
-        'rules'
-      ),
-      signal: options.signal,
-    },
-    debug,
-    debugEndpointSource(url)
-  )
-  if (!response.ok) {
-    const errorMessage = await getErrorMessage(response)
-    throw new Error(`Failed to fetch flag configuration: ${errorMessage}`)
-  }
-
+  const request = await requestRules(options, undefined)
+  const { response, debug, fetchedAt, selected } = request
   let bytes: Uint8Array
   let configuration: FlagsConfiguration
   try {
@@ -66,14 +69,114 @@ export async function fetchRulesConfiguration(options: RulesConfigurationFetchOp
   return configuration
 }
 
-function buildRulesUrl(options: RulesConfigurationFetchOptions): { url: URL; selected: boolean } {
-  const url = buildConfigurationUrl(options, 'rules')
+/**
+ * Like `fetchRulesConfiguration`, but with `initialFlags` set it asks for a progressive response and returns the
+ * configurations as they arrive. Without `initialFlags`, or when the server answers with a plain protobuf body, the
+ * result is the same single configuration `fetchRulesConfiguration` returns.
+ */
+export async function fetchRulesConfigurationProgressively(
+  options: ProgressiveRulesConfigurationFetchOptions
+): Promise<ProgressiveRulesFetch> {
+  const { initialFlags, providerReadyWhen = 'allFlagsLoaded', streamIdleTimeoutMs, ...fetchOptions } = options
+  const { selection: initial, error } = canonicalizeFlagSelection(initialFlags)
+  if (error) reportDroppedFlagSelection(error)
+
+  const request = await requestRules(fetchOptions, initial)
+  const { response, debug, fetchedAt, selected } = request
+  const contentType = response.headers?.get('content-type')?.split(';')[0].trim().toLowerCase()
+  if (request.initialSent && contentType === RULES_STREAM_CONTENT_TYPE && response.body) {
+    if (selected) reportIgnoredFlagSelection(response)
+    return readProgressiveRules(response.body, {
+      providerReadyWhen,
+      fetchedAt,
+      streamIdleTimeoutMs: streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+      signal: options.signal,
+      debug,
+    })
+  }
+  if (contentType === RULES_STREAM_CONTENT_TYPE) {
+    throw new Error('Flag configuration response is a stream, but the request did not ask for one')
+  }
+
+  let configuration: FlagsConfiguration
+  try {
+    configuration = configurationFromRulesBinary(new Uint8Array(await response.arrayBuffer()))
+  } catch (decodeError) {
+    debug.event('configuration.decode_failed', () => ({
+      stage: 'body_read_or_protobuf_decode',
+      httpStatus: response.status,
+      error: decodeError,
+      action: 'reject_response',
+    }))
+    throw decodeError
+  }
+  debug.event('configuration.decoded', () => ({ configuration }))
+  if (configuration.rules) configuration.rules.fetchedAt = fetchedAt
+  if (selected) reportIgnoredFlagSelection(response)
+  else if (request.initialSent) reportIgnoredInitialFlags(response)
+  return plainRulesFetch(configuration)
+}
+
+async function requestRules(
+  options: RulesConfigurationFetchOptions,
+  initial: CanonicalFlagSelection | undefined
+): Promise<{
+  response: Response
+  debug: DebugLogger
+  fetchedAt: ReturnType<typeof timeStampNow>
+  selected: boolean
+  initialSent: boolean
+}> {
+  const debug = createDebugLogger(options.debugMode, 'rules_fetch')
+  const { url, selected, initialSent } = buildRulesUrl(options, initial)
+  debug.event('configuration.selection', () => ({ requested: options.flagSelection, selected, initialSent }))
+  const fetchedAt = timeStampNow()
+  const fetchImplementation = options.fetch ?? globalThis.fetch
+  const response = await debugFetch(
+    fetchImplementation,
+    url.toString(),
+    {
+      method: 'GET',
+      headers: buildConfigurationHeaders(
+        options,
+        {
+          Accept: initialSent ? `${RULES_STREAM_CONTENT_TYPE}, application/protobuf;q=0.5` : 'application/protobuf',
+        },
+        'rules'
+      ),
+      signal: options.signal,
+    },
+    debug,
+    debugEndpointSource(url)
+  )
+  if (!response.ok) {
+    const errorMessage = await getErrorMessage(response)
+    throw new Error(`Failed to fetch flag configuration: ${errorMessage}`)
+  }
+  return { response, debug, fetchedAt, selected, initialSent }
+}
+
+function buildRulesUrl(
+  options: RulesConfigurationFetchOptions,
+  initial: CanonicalFlagSelection | undefined
+): { url: URL; selected: boolean; initialSent: boolean } {
+  let url = buildConfigurationUrl(options, 'rules')
+  let selected = false
   const { selection, error } = canonicalizeFlagSelection(options.flagSelection)
   if (error) reportDroppedFlagSelection(error)
-  if (!selection) return { url, selected: false }
+  if (selection) {
+    const urlWithSelection = appendFlagSelectionToUrl(url, selection)
+    if (urlWithSelection) {
+      url = urlWithSelection
+      selected = true
+    } else {
+      reportDroppedFlagSelection('too_many_values', `the request URL is at most ${MAX_RULES_URL_BYTES} bytes`)
+    }
+  }
+  if (!initial) return { url, selected, initialSent: false }
 
-  const urlWithSelection = appendFlagSelectionToUrl(url, selection)
-  if (urlWithSelection) return { url: urlWithSelection, selected: true }
+  const urlWithInitial = appendInitialFlagsToUrl(url, initial)
+  if (urlWithInitial) return { url: urlWithInitial, selected, initialSent: true }
   reportDroppedFlagSelection('too_many_values', `the request URL is at most ${MAX_RULES_URL_BYTES} bytes`)
-  return { url, selected: false }
+  return { url, selected, initialSent: false }
 }

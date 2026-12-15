@@ -2,10 +2,16 @@
 import './configuration/protobuf-text-encoding'
 
 export {
+  type AllFlagsLoadedOutcome,
+  type AllFlagsLoadedTracker,
+  createAllFlagsLoadedTracker,
+} from './configuration/all-flags-loaded'
+export {
   DEPENDENCY_KEY_ENCRYPTION_SCHEME,
   encodePrecomputedFlagKey,
   type FlagKeyObfuscation,
 } from './configuration/flag-key-obfuscation'
+export { markPartialRulesResponse } from './configuration/partial-rules-response'
 export {
   ConfigurationPrecomputeError,
   type ConfigurationPrecomputeErrorCode,
@@ -14,6 +20,9 @@ export {
   precomputeConfiguration,
 } from './configuration/precompute-configuration'
 export { getPrecomputedContext } from './configuration/precomputed-context'
+export { readRulesFrames } from './configuration/progressive-frames'
+export { bodyChunks } from './configuration/progressive-stream'
+export { configurationFromRulesFrame } from './configuration/rules-frame'
 export { configurationFromRulesBinary } from './configuration/rules-wire'
 export { configurationFromString, configurationToString } from './configuration/wire'
 export type { FlagsConfigurationWire } from './configuration/wire-types'
