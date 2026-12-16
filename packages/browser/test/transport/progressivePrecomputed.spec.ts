@@ -27,6 +27,14 @@ function body(text: string, cancel = jest.fn()) {
   }
 }
 
+function closedBody() {
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.close()
+    },
+  }) as unknown as globalThis.ReadableStream<Uint8Array>
+}
+
 describe('readProgressivePrecomputed', () => {
   it('cancels the body when building the initial flags throws', async () => {
     const { stream, cancel } = body(header + marker + end)
@@ -41,6 +49,17 @@ describe('readProgressivePrecomputed', () => {
       )
     ).rejects.toThrow('rejected')
     expect(cancel).toHaveBeenCalled()
+  })
+
+  it('rejects with the abort reason, not a protocol error, when the signal is aborted before the first chunk', async () => {
+    const warn = jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+    const controller = new AbortController()
+    controller.abort(new DOMException('aborted', 'AbortError'))
+    await expect(
+      readProgressivePrecomputed(closedBody(), controller.signal, () => config(), 1000)
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    expect(warn).not.toHaveBeenCalled()
+    warn.mockRestore()
   })
 
   it('builds the full configuration without reporting the flag selection again', async () => {

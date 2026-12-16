@@ -123,9 +123,11 @@ export async function readProgressivePrecomputed(
     config = build(envelope(initial ?? { flags: {}, flagEvaluationErrors: {} }))
   } catch (error) {
     cleanup()
-    warnProtocolViolation(error)
+    // An abort before the first chunk ends the body empty, which reads as a missing header.
+    const aborted = idle.signal.aborted && error instanceof ProgressiveProtocolError
+    if (!aborted) warnProtocolViolation(error)
     await events.return(undefined).catch(() => undefined)
-    throw error
+    throw aborted ? (idle.signal.reason ?? error) : error
   }
   if (!config.precomputed) {
     cleanup()
