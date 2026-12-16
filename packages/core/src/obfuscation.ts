@@ -1,7 +1,18 @@
-import SparkMD5 from 'spark-md5'
+import { md5OfBytes } from './md5'
+
+// Same UTF-8 conversion as spark-md5, which this replaces: lone surrogates throw a URIError.
+function toByteString(value: string): string {
+  // biome-ignore lint/suspicious/noExplicitAny: unescape is deprecated but is the byte-string step spark-md5 used
+  return /[\u0080-\uFFFF]/.test(value) ? (globalThis as any).unescape(encodeURIComponent(value)) : value
+}
 
 export function getMD5Hash(input: string, salt = ''): string {
-  return new SparkMD5().append(salt).append(input).end()
+  const saltBytes = toByteString(salt)
+  const inputBytes = toByteString(input)
+  const bytes = new Uint8Array(saltBytes.length + inputBytes.length)
+  for (let i = 0; i < saltBytes.length; i++) bytes[i] = saltBytes.charCodeAt(i)
+  for (let i = 0; i < inputBytes.length; i++) bytes[saltBytes.length + i] = inputBytes.charCodeAt(i)
+  return md5OfBytes(bytes)
 }
 
 /**

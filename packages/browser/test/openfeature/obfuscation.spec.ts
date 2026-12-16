@@ -484,6 +484,8 @@ describe('browser flag-key obfuscation', () => {
     const provider = new DatadogCoreProvider()
     provider.setConfiguration(configuration)
     await provider.initialize(context)
+    // The first evaluation hashes the configuration for its identity; later ones reuse it.
+    provider.resolveObjectEvaluation(key, {}, context, logger)
     const stringify = jest.spyOn(JSON, 'stringify')
     try {
       for (let index = 0; index < 10; index++) {
