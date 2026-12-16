@@ -403,12 +403,13 @@ describe('DatadogProvider progressive precomputed loading', () => {
       const seen = track(provider)
       first.write(header + flag('early-a', 'red') + marker)
       const initializing = provider.initialize(context)
+      const initialized = initializing.catch(() => undefined)
       if (mode === initialFlagsLoaded) await initializing
       const initialLoad = provider.allFlagsLoaded()
 
       flagConfigurationFetch.mockResolvedValueOnce(jsonResponse())
       await provider.onContextChange(context, { targetingKey: 'user-2' })
-      await initializing.catch(() => undefined)
+      await initialized
 
       await expect(initialLoad).resolves.toBe('superseded')
       await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
@@ -668,6 +669,7 @@ describe('DatadogProvider progressive precomputed loading', () => {
         const provider = create(idleOptions(mode))
         const seen = track(provider)
         const initializing = provider.initialize(context)
+        const initialized = initializing.catch(() => undefined)
         stream.write(header)
         await jest.advanceTimersByTimeAsync(3000)
         expect(stream.cancelled).toBe(false)
@@ -676,7 +678,7 @@ describe('DatadogProvider progressive precomputed loading', () => {
         await jest.advanceTimersByTimeAsync(900)
         expect(stream.cancelled).toBe(false)
         await jest.advanceTimersByTimeAsync(200)
-        await initializing.catch(() => undefined)
+        await initialized
         await jest.advanceTimersByTimeAsync(10)
         expect(stream.cancelled).toBe(true)
         await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
