@@ -639,7 +639,6 @@ export class DatadogProvider extends DatadogProviderBase {
             this.needsReady = false
             this.events.emit(ProviderEvents.Ready)
           }
-          if (late) tracker.settle('cached')
           if (late || config.progressiveLoad) {
             const update = { context: evaluationContext, signal, assignmentToken, revision }
             void loadProgressiveLoad()

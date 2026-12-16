@@ -990,7 +990,7 @@ describe('DatadogProvider progressive precomputed loading', () => {
         stream.write(header + flag('early-a', 'red') + marker + flag('later-b', 'blue') + end)
         stream.close()
         await jest.advanceTimersByTimeAsync(10)
-        await expect(provider.allFlagsLoaded()).resolves.toBe('cached')
+        await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
         expect(evaluate(provider, 'later-b').value).toBe('blue')
         expect(seen).toEqual(expect.objectContaining({ changed: afterCache + 1, error: 0 }))
       })
@@ -1083,7 +1083,7 @@ describe('DatadogProvider progressive precomputed loading', () => {
       expect(provider.status).toBe(ProviderStatus.READY)
       const cached = evaluate(provider, 'string-flag')
       expect(cached).toEqual(expect.objectContaining({ value: 'red', reason: 'CACHED' }))
-      await expect(provider.allFlagsLoaded()).resolves.toBe('cached')
+      expect(await settledWithin(provider.allFlagsLoaded())).toBe(false)
       await tick()
       expect(seen.stale).toBe(0)
       const afterCache = seen.changed
@@ -1095,6 +1095,7 @@ describe('DatadogProvider progressive precomputed loading', () => {
         expect.objectContaining({ value: 'green', reason: 'TARGETING_MATCH' })
       )
       expect(provider.status).toBe(ProviderStatus.READY)
+      await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
       await tick()
       expect(seen).toEqual(expect.objectContaining({ changed: afterCache + 1, ready: 0, stale: 0, error: 0 }))
     })
@@ -1112,6 +1113,7 @@ describe('DatadogProvider progressive precomputed loading', () => {
       await waitFor(() => seen.changed === 2)
       expect(evaluate(cached, 'string-flag').reason).not.toBe('CACHED')
       expect(seen.ready).toBe(0)
+      await expect(cached.allFlagsLoaded()).resolves.toBe('complete')
     })
 
     it('changes to STALE when the late fetch fails, and keeps the stored flags', async () => {
@@ -1144,6 +1146,7 @@ describe('DatadogProvider progressive precomputed loading', () => {
       expect(provider.status).toBe(ProviderStatus.STALE)
       expect(evaluate(provider, 'string-flag').value).toBe('red')
       expect(seen.ready).toBe(0)
+      await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
     })
 
     it('does not serve stored flags that are past expireAfter', async () => {

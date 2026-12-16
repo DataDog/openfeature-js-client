@@ -121,6 +121,7 @@ export function trackProgressiveLoad(
   const cut = (initial: FlagsConfiguration, late: boolean) => {
     if (late && host.flagsConfiguration) {
       degrade()
+      tracker.settle('partial')
       return
     }
     if (!late && host.flagsConfiguration !== initial) {
@@ -163,6 +164,7 @@ export function trackProgressiveLoad(
     if (host.authorizedFlags.has(initial)) host.authorizedFlags.add(loaded.config)
     host.persistFlagsConfiguration(loaded.config, context, signal, assignmentToken, debug)
     if (await adopt(loaded.config)) tracker.settle('complete')
+    else if (late) tracker.settle('cached')
   }
 
   if (late) {
@@ -175,7 +177,7 @@ export function trackProgressiveLoad(
           const error = new GeneralError('The flag configuration stream ended before the initial flags')
           host.events.emit(ProviderEvents.Error, { error, message: error.message, errorCode: error.code })
         }
-        tracker.settle('failed')
+        tracker.settle(afterInitTimeout ? 'failed' : 'cached')
       } else if (lateConfig.progressiveLoad) {
         if (afterInitTimeout && host.configuration?.progressive?.readyWhen === 'initialFlagsLoaded') {
           if (await adopt(lateConfig, false)) await loadRest(lateConfig, false)
@@ -183,7 +185,7 @@ export function trackProgressiveLoad(
         } else await loadRest(lateConfig, true)
       } else {
         host.persistFlagsConfiguration(lateConfig, context, signal, assignmentToken, debug)
-        await adopt(lateConfig)
+        tracker.settle((await adopt(lateConfig)) ? 'complete' : 'cached')
       }
     })
     return
