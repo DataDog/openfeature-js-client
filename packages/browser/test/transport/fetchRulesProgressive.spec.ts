@@ -851,6 +851,36 @@ describe('provider behaviour pinned for the design discussion', () => {
       expect(seen).toEqual([ProviderEvents.Stale])
     })
 
+    describe('setConfiguration while a stream is open: the last write wins', () => {
+      it.each(['initialFlagsLoaded', 'allFlagsLoaded'] as const)('%s', async (mode) => {
+        const c = controlled()
+        const provider = new DatadogCoreProvider()
+        await provider.initialize(context).catch(() => undefined)
+        const fetch = respond(STREAM, c.stream)
+        const loading = provider.loadProgressively({ ...ioptions(mode), fetch })
+        loading.catch(() => undefined)
+        c.push(initialFrame(false))
+        await settle()
+
+        const app = configurationFromRulesBinary(config('app', true))
+        provider.setConfiguration(app)
+        const seen = named(provider)
+        await expect(provider.allFlagsLoaded()).resolves.toBe('superseded')
+        expect(fetch.mock.calls[0][1].signal.aborted).toBe(true)
+
+        try {
+          c.push(fullFrame())
+          c.end()
+        } catch {
+          // The superseded request was aborted, which already closed the stream.
+        }
+        await settle()
+        await settle()
+        expect(provider.getConfiguration()).toBe(app)
+        expect(seen).toEqual([])
+      })
+    })
+
     it('a replaced load does not mark the installed initial flags as cut', async () => {
       const first = controlled()
       const provider = new DatadogCoreProvider()

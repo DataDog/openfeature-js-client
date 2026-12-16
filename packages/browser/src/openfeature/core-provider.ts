@@ -150,8 +150,22 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     return this.flagsConfiguration
   }
 
-  /** The installed configuration must not be mutated afterwards: its ID is computed from it on first use. */
+  /**
+   * The installed configuration must not be mutated afterwards: its ID is computed from it on first use. The last
+   * write wins: a progressive load still open is cancelled and settles `superseded`, so it never overwrites this.
+   */
   setConfiguration(configuration: FlagsConfiguration): void {
+    this.supersedeProgressiveLoad()
+    this.installConfiguration(configuration)
+  }
+
+  private supersedeProgressiveLoad(): void {
+    this.allFlagsLoadedTracker?.settle('superseded')
+    this.cancelProgressiveLoad?.()
+    this.markLoadReplaced?.()
+  }
+
+  private installConfiguration(configuration: FlagsConfiguration): void {
     const hadEvaluatableConfiguration = this.canEvaluateCurrentContext()
     this.flagsConfiguration = configuration
     this.flagsConfigurationId = undefined
@@ -209,7 +223,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
    * that a newer call or `onClose` replaces is cancelled, which aborts its request. The configuration id is computed
    * per installed configuration: at ready it covers the initial flags only, and after the full load it covers the full
    * configuration, as for a plain fetch. A context change does not touch the load: the stream carries no context.
-   * While a stream is open, its full configuration replaces what `setConfiguration` installed in the meantime.
+   * A `setConfiguration` call while the stream is open cancels it: the app's configuration is the last write.
    */
   setProgressiveConfiguration(loading: ProgressiveRulesFetch | Promise<ProgressiveRulesFetch>): Promise<void> {
     return this.startProgressiveLoad(loading)
@@ -219,9 +233,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     loading: ProgressiveRulesFetch | Promise<ProgressiveRulesFetch>,
     abortRequest?: () => void
   ): Promise<void> {
-    this.allFlagsLoadedTracker?.settle('superseded')
-    this.cancelProgressiveLoad?.()
-    this.markLoadReplaced?.()
+    this.supersedeProgressiveLoad()
     this.progressiveFailure = undefined
     const tracker = createAllFlagsLoadedTracker()
     this.allFlagsLoadedTracker = tracker
@@ -249,7 +261,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     const session = runProgressiveSession(pending, INIT_TIMEOUT_MS, {
       current,
       installReady: (configuration, readyWhen, cut) => this.installProgressiveReady(configuration, readyWhen, cut),
-      installFull: (configuration) => this.setConfiguration(configuration),
+      installFull: (configuration) => this.installConfiguration(configuration),
       stale: () => {
         this.progressiveRecoveryPending = true
         this.events.emit(ProviderEvents.Stale)
@@ -301,10 +313,10 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     if (!keepsComplete) {
       if (readyWhen === 'initialFlagsLoaded' || cut) this.incompleteConfigurations.add(configuration)
       this.flagsConfiguration = configuration
-      this.flagsConfigurationId = this.computeConfigurationId(configuration)
+      this.flagsConfigurationId = undefined
       this.debug.event('configuration.installed', () => ({
         ...configurationDebugFields(configuration),
-        configurationId: this.flagsConfigurationId,
+        configurationId: this.getConfigurationId(),
         source: 'progressive',
         context: this.context,
       }))
@@ -345,9 +357,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
   }
 
   async onClose(): Promise<void> {
-    this.allFlagsLoadedTracker?.settle('superseded')
-    this.cancelProgressiveLoad?.()
-    this.markLoadReplaced?.()
+    this.supersedeProgressiveLoad()
     this.debug.event('shutdown.completed', () => ({
       owner: 'application',
       configurationRetained: true,
