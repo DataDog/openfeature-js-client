@@ -1,5 +1,5 @@
-import { type PrecomputedNdjsonEvent, readPrecomputedNdjson } from './progressive-ndjson'
-import { ProgressiveProtocolError } from './progressive-stream'
+import { MAX_NDJSON_LINE_CHARS, type PrecomputedNdjsonEvent, readPrecomputedNdjson } from './progressive-ndjson'
+import { bodyChunks, ProgressiveProtocolError } from './progressive-stream'
 import { parsePrecomputedConfigurationResponse } from './wire-validation'
 
 const encoder = new TextEncoder()
@@ -221,6 +221,33 @@ describe('readPrecomputedNdjson', () => {
           }
         })()
       ).rejects.toThrow('too long')
+    })
+
+    it('throws on a record over the limit whose last chunk holds the newline', async () => {
+      const body = async function* () {
+        yield encoder.encode(header)
+        yield encoder.encode('x'.repeat(MAX_NDJSON_LINE_CHARS))
+        yield encoder.encode('x\n')
+      }
+      await expect(
+        (async () => {
+          for await (const _ of readPrecomputedNdjson(body())) {
+            // drain
+          }
+        })()
+      ).rejects.toThrow('too long')
+    })
+
+    it('rejects with the abort reason when the signal aborts before the first byte', async () => {
+      const stream = new ReadableStream<Uint8Array>({ pull: () => new Promise(() => undefined) })
+      const controller = new AbortController()
+      const reading = (async () => {
+        for await (const _ of readPrecomputedNdjson(bodyChunks(stream, controller.signal))) {
+          // nothing arrives
+        }
+      })()
+      controller.abort(new Error('stop'))
+      await expect(reading).rejects.toBe(controller.signal.reason)
     })
 
     it('throws when it ends inside a line', async () => {

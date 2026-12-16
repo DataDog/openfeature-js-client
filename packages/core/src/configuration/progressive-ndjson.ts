@@ -85,6 +85,8 @@ export async function* readPrecomputedNdjson(
     const text = decoder.decode(chunk, { stream: true })
     let from = 0
     for (let newline = text.indexOf('\n', from); newline !== -1; newline = text.indexOf('\n', from)) {
+      if (pendingLength + newline - from > MAX_NDJSON_LINE_CHARS)
+        throw new Error('Progressive precomputed record is too long')
       pending.push(text.slice(from, newline))
       const line = pending.join('')
       pending = []

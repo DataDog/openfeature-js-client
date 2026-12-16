@@ -12,10 +12,7 @@ export type AllFlagsLoadedTracker = {
   /** Resolves once with the first outcome settled. Never rejects. */
   readonly promise: Promise<AllFlagsLoadedOutcome>
   readonly outcome: AllFlagsLoadedOutcome | undefined
-  /**
-   * Returns whether this call decided the outcome. The first settle wins: a stream that completes after a
-   * first-fetch timeout already settled `cached` changes nothing.
-   */
+  /** Returns whether this call decided the outcome. The first settle wins; later calls do not change the outcome. */
   settle(outcome: AllFlagsLoadedOutcome): boolean
 }
 

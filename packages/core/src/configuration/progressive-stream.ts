@@ -31,6 +31,8 @@ export async function* bodyChunks(body: ReadableStream<Uint8Array>, signal?: Abo
   try {
     for (;;) {
       const { done, value } = await reader.read()
+      // A cancelled read resolves as done; report the abort so it is not mistaken for the end of the body.
+      if (signal?.aborted) throw signal.reason
       if (done) return
       if (value && value.length > 0) yield value
     }

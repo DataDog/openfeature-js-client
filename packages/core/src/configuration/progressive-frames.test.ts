@@ -161,7 +161,7 @@ describe('bodyChunks', () => {
       }
     })()
     controller.abort()
-    await read
+    await expect(read).rejects.toBe(controller.signal.reason)
     expect(cancelled).toHaveBeenCalled()
   })
 
@@ -170,9 +170,13 @@ describe('bodyChunks', () => {
     const stream = new ReadableStream<Uint8Array>({ pull: () => new Promise(() => undefined), cancel: cancelled })
     const controller = new AbortController()
     controller.abort()
-    for await (const _ of bodyChunks(stream, controller.signal)) {
-      // nothing arrives
-    }
+    await expect(
+      (async () => {
+        for await (const _ of bodyChunks(stream, controller.signal)) {
+          // nothing arrives
+        }
+      })()
+    ).rejects.toBe(controller.signal.reason)
     expect(cancelled).toHaveBeenCalled()
   })
 
