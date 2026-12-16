@@ -24,11 +24,12 @@ import {
   reportIgnoredInitialFlags,
 } from './flagSelection'
 import {
-  DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   type ProgressiveRulesFetch,
   plainRulesFetch,
+  REPLACED_LOAD,
   RULES_STREAM_CONTENT_TYPE,
   readProgressiveRules,
+  resolveStreamIdleTimeoutMs,
 } from './progressiveRules'
 
 export interface ProgressiveRulesConfigurationFetchOptions extends RulesConfigurationFetchOptions {
@@ -102,14 +103,14 @@ export async function fetchRulesConfigurationProgressively(
     const load = readProgressiveRules(response.body, {
       providerReadyWhen,
       fetchedAt,
-      streamIdleTimeoutMs: streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+      streamIdleTimeoutMs: resolveStreamIdleTimeoutMs(streamIdleTimeoutMs),
       signal,
       debug,
     })
     void load.outcome.then(stopListening)
     return {
       ...load,
-      cancel: () => controller.abort(new DOMException('Flag configuration load superseded', 'AbortError')),
+      cancel: () => controller.abort(REPLACED_LOAD),
     }
   }
   stopListening()

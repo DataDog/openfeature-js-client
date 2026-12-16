@@ -73,7 +73,7 @@ export function evaluateProtobufConfiguration<T extends FlagValueType>(
           value: defaultValue,
           reason: 'ERROR',
           errorCode: 'GENERAL' as ErrorCode,
-          errorMessage: 'The flag configuration is incomplete',
+          errorMessage: 'configuration incomplete',
           flagMetadata: metadata,
         }
   }
@@ -575,7 +575,7 @@ function attributeValue(
       value = getOwnProperty(value, key)
     } else if (segment.kind.case === 'arrayIndex') {
       if (!Array.isArray(value)) return undefined
-      value = Object.prototype.hasOwnProperty.call(value, segment.kind.value) ? value[segment.kind.value] : undefined
+      value = Object.hasOwn(value, segment.kind.value) ? value[segment.kind.value] : undefined
     } else {
       throw new FlagConfigurationError('Invalid attribute path')
     }

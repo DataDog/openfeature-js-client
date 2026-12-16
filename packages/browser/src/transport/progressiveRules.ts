@@ -14,6 +14,20 @@ import type { DebugLogger } from '../debug'
 
 export const RULES_STREAM_CONTENT_TYPE = 'application/vnd.datadog.ufc-stream+protobuf'
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 10000
+const MAX_TIMEOUT_MS = 2_147_483_647
+
+/** The abort reason of a load that a newer load replaced; its stream is not a cut stream. */
+export const REPLACED_LOAD = new DOMException('Flag configuration load superseded', 'AbortError')
+
+/** An integer from 1 to 2147483647, as for #539; anything else warns and uses the default. */
+export function resolveStreamIdleTimeoutMs(value: unknown): number {
+  if (value === undefined || value === null) return DEFAULT_STREAM_IDLE_TIMEOUT_MS
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_TIMEOUT_MS) return value
+  display.warn(
+    `startupOptions.streamIdleTimeoutMs must be an integer between 1 and ${MAX_TIMEOUT_MS}. Using ${DEFAULT_STREAM_IDLE_TIMEOUT_MS}.`
+  )
+  return DEFAULT_STREAM_IDLE_TIMEOUT_MS
+}
 
 /** The configurations of one progressive `/client` request. */
 export interface ProgressiveRulesFetch {
@@ -112,6 +126,11 @@ async function run(
     tracker.settle('complete')
     resolveReady(full)
     return full
+  }
+  if (initial?.rules && options.signal?.reason === REPLACED_LOAD) {
+    tracker.settle('superseded')
+    resolveReady(initial)
+    return undefined
   }
   if (initial?.rules) {
     markPartialRulesResponse(initial.rules.response, 'cut')

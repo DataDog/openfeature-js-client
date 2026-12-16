@@ -6,6 +6,7 @@ import type { FlagsConfiguration as ProtobufFlagsConfiguration } from './generat
  */
 export type PartialRulesState = 'pending' | 'cut'
 
+/** The marker lives in memory on this response object. A copy of the configuration (stringified or precomputed) does not carry it. */
 const partialResponses = new WeakMap<ProtobufFlagsConfiguration, PartialRulesState>()
 
 /** Marks a response that holds only the initial flags of a progressive stream. */

@@ -136,7 +136,7 @@ describe('fetchRulesConfigurationProgressively', () => {
         ...baseOptions,
         fetch,
         startupOptions: {
-          initialFlags: { keyPatterns: Array.from({ length: 20 }, (_, i) => `${i}-${'x'.repeat(500)}`) },
+          initialFlags: { keyPatterns: Array.from({ length: 31 }, (_, i) => `${i}-${'?'.repeat(190)}`) },
         },
       })
       expect(calledHeaders(fetch).Accept).toBe('application/protobuf')
@@ -249,10 +249,11 @@ describe('fetchRulesConfigurationProgressively', () => {
         ...baseOptions,
         fetch,
         startupOptions: {
-          initialFlags: { keyPatterns: Array.from({ length: 20 }, (_, i) => `${i}-${'x'.repeat(500)}`) },
+          initialFlags: { keyPatterns: Array.from({ length: 31 }, (_, i) => `${i}-${'?'.repeat(190)}`) },
         },
       })
       expect(display.error).toHaveBeenCalledWith(expect.stringContaining('initialFlags was not sent'))
+      expect(display.error).toHaveBeenCalledWith(expect.stringContaining('the request URL is at most 8192 bytes'))
     })
 
     it('fails when the stream ends before the initial frame', async () => {
@@ -573,7 +574,11 @@ describe('provider behaviour pinned for the design discussion', () => {
         await settle()
 
         expect(provider.getConfiguration()).toBe(installed)
-        expect(reasonOf(provider)).toMatchObject({ reason: 'ERROR', errorCode: 'GENERAL' })
+        expect(reasonOf(provider)).toMatchObject({
+          reason: 'ERROR',
+          errorCode: 'GENERAL',
+          errorMessage: 'configuration incomplete',
+        })
         expect(seen).toEqual([])
       }
     )
@@ -657,7 +662,11 @@ describe('provider behaviour pinned for the design discussion', () => {
       c.end()
       await expect(initialized).rejects.toThrow()
       await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
-      expect(reasonOf(provider)).toMatchObject({ reason: 'ERROR', errorCode: 'GENERAL' })
+      expect(reasonOf(provider)).toMatchObject({
+        reason: 'ERROR',
+        errorCode: 'GENERAL',
+        errorMessage: 'configuration incomplete',
+      })
     })
 
     it('allFlagsLoaded: a cut after the initial flags emits Error when initialize is not waiting', async () => {
@@ -743,8 +752,7 @@ describe('provider behaviour pinned for the design discussion', () => {
       withFakeTimers(async () => {
         const c = controlled()
         const provider = new DatadogCoreProvider()
-        provider.setConfiguration(configurationFromRulesBinary(config('earlier', true)))
-        await provider.initialize(context)
+        await provider.initialize(context).catch(() => undefined)
         const seen = named(provider)
         provider
           .loadProgressively({ ...ioptions('initialFlagsLoaded', 20), fetch: respond(STREAM, c.stream) })
@@ -755,6 +763,214 @@ describe('provider behaviour pinned for the design discussion', () => {
         expect(seen).toEqual([ProviderEvents.Error])
       })
     )
+
+    it(
+      'init timeout: a slow refresh is not an error while a configuration is installed',
+      withFakeTimers(async () => {
+        const c = controlled()
+        const provider = new DatadogCoreProvider()
+        provider.setConfiguration(configurationFromRulesBinary(config('earlier', true)))
+        await provider.initialize(context)
+        const seen = named(provider)
+        provider
+          .loadProgressively({ ...ioptions('initialFlagsLoaded', 20), fetch: respond(STREAM, c.stream) })
+          .catch(() => undefined)
+        await jest.advanceTimersByTimeAsync(6000)
+        expect(seen).toEqual([])
+      })
+    )
+
+    it('a new load that recovers from Stale emits Ready', async () => {
+      const first = controlled()
+      const { provider, seen, done } = start('initialFlagsLoaded', first)
+      const initialized = provider.initialize(context)
+      first.push(initialFrame(true))
+      await initialized
+      await done
+      first.end()
+      await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+      await settle()
+      expect(seen).toEqual([ProviderEvents.Stale])
+      seen.length = 0
+
+      const second = controlled()
+      const recovered = provider.loadProgressively({
+        ...ioptions('initialFlagsLoaded'),
+        fetch: respond(STREAM, second.stream),
+      })
+      second.push(initialFrame(true))
+      await recovered
+      expect(seen).toEqual([ProviderEvents.Ready])
+      second.push(fullFrame())
+      second.end()
+      await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
+    })
+
+    it('an allFlagsLoaded load that recovers from an Error emits ConfigurationChanged then Ready', async () => {
+      const provider = new DatadogCoreProvider()
+      await provider.initialize(context).catch(() => undefined)
+      const seen = named(provider)
+      const first = controlled()
+      const failed = provider.loadProgressively({
+        ...ioptions('allFlagsLoaded', 20),
+        fetch: respond(STREAM, first.stream),
+      })
+      first.push(initialFrame(false))
+      first.end()
+      await expect(failed).rejects.toThrow()
+      expect(seen).toEqual([ProviderEvents.Error])
+      seen.length = 0
+
+      await provider.loadProgressively({
+        ...ioptions('allFlagsLoaded'),
+        fetch: respond(STREAM, streamOf([initialFrame(false), fullFrame()])),
+      })
+      expect(seen).toEqual([ProviderEvents.ConfigurationChanged, ProviderEvents.Ready])
+    })
+
+    it('a refresh keeps the complete configuration until its own full set arrives', async () => {
+      const provider = new DatadogCoreProvider()
+      provider.setConfiguration(configurationFromRulesBinary(config('earlier', true)))
+      await provider.initialize(context)
+      expect(reasonOf(provider)).toMatchObject({ reason: 'SPLIT' })
+      const seen = named(provider)
+
+      const c = controlled()
+      const refreshed = provider.loadProgressively({
+        ...ioptions('initialFlagsLoaded'),
+        fetch: respond(STREAM, c.stream),
+      })
+      c.push(initialFrame(false))
+      await refreshed
+      expect(reasonOf(provider)).toMatchObject({ reason: 'SPLIT' })
+
+      c.end()
+      await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+      await settle()
+      expect(reasonOf(provider)).toMatchObject({ reason: 'SPLIT' })
+      expect(seen).toEqual([ProviderEvents.Stale])
+    })
+
+    it('a replaced load does not mark the installed initial flags as cut', async () => {
+      const first = controlled()
+      const provider = new DatadogCoreProvider()
+      await provider.initialize(context).catch(() => undefined)
+      const firstDone = provider.loadProgressively({
+        ...ioptions('initialFlagsLoaded'),
+        fetch: respond(STREAM, first.stream),
+      })
+      first.push(initialFrame(false))
+      await firstDone
+      expect(reasonOf(provider)).toMatchObject({ reason: 'PENDING' })
+
+      const second = controlled()
+      provider
+        .loadProgressively({ ...ioptions('initialFlagsLoaded'), fetch: respond(STREAM, second.stream) })
+        .catch(() => undefined)
+      await settle()
+      await settle()
+      expect(reasonOf(provider)).toMatchObject({ reason: 'PENDING' })
+    })
+
+    it('a cut before initialize is called still fails initialize under allFlagsLoaded', async () => {
+      const c = controlled()
+      const provider = new DatadogCoreProvider()
+      const done = provider.loadProgressively({ ...ioptions('allFlagsLoaded', 20), fetch: respond(STREAM, c.stream) })
+      c.push(initialFrame(false))
+      c.end()
+      await expect(done).rejects.toThrow()
+      await expect(provider.initialize(context)).rejects.toThrow('before all flags were loaded')
+    })
+
+    describe('initialize follows a load that replaced the one it waited for', () => {
+      it.each(['initialFlagsLoaded', 'allFlagsLoaded'] as const)('%s', async (mode) => {
+        const first = controlled()
+        const provider = new DatadogCoreProvider()
+        const firstDone = provider.loadProgressively({ ...ioptions(mode), fetch: respond(STREAM, first.stream) })
+        firstDone.catch(() => undefined)
+        const waited = OpenFeature.setProviderAndWait(provider, context)
+        first.push(initialFrame(false))
+        await settle()
+        await provider.loadProgressively({
+          ...ioptions(mode),
+          fetch: respond(STREAM, streamOf([initialFrame(false), fullFrame()])),
+        })
+        await expect(waited).resolves.toBeUndefined()
+        expect(OpenFeature.getClient().providerStatus).toBe('READY')
+        await OpenFeature.clearProviders()
+      })
+
+      it(
+        'when the replaced request never gets headers',
+        withFakeTimers(async () => {
+          const provider = new DatadogCoreProvider()
+          const neverAnswers = jest.fn().mockReturnValue(new Promise(() => undefined))
+          provider.loadProgressively({ ...ioptions('allFlagsLoaded'), fetch: neverAnswers }).catch(() => undefined)
+          let initialized = false
+          const waiting = provider.initialize(context).then(() => {
+            initialized = true
+          })
+          await jest.advanceTimersByTimeAsync(1000)
+          await provider.loadProgressively({
+            ...ioptions('allFlagsLoaded'),
+            fetch: respond(STREAM, streamOf([initialFrame(false), fullFrame()])),
+          })
+          await waiting
+          expect(initialized).toBe(true)
+          expect(neverAnswers.mock.calls[0][1].signal.aborted).toBe(true)
+        })
+      )
+    })
+
+    it('streamIdleTimeoutMs outside 1 to 2147483647 warns and uses the default', async () => {
+      const warn = jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+      const c = controlled()
+      const load = await fetchRulesConfigurationProgressively({
+        ...baseOptions,
+        startupOptions: {
+          initialFlags: { keyPatterns: ['a*'] },
+          providerReadyWhen: 'initialFlagsLoaded',
+          streamIdleTimeoutMs: 0,
+        },
+        fetch: respond(STREAM, c.stream),
+      })
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('streamIdleTimeoutMs must be an integer'))
+      c.push(initialFrame(true))
+      await load.ready
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      c.push(fullFrame())
+      c.end()
+      await expect(load.outcome).resolves.toBe('complete')
+      warn.mockRestore()
+    })
+
+    it('chunks that keep arriving reset the idle timer, and a complete load reports a missing key as not found', async () => {
+      const c = controlled()
+      const provider = new DatadogCoreProvider()
+      const done = provider.loadProgressively({
+        ...baseOptions,
+        startupOptions: {
+          initialFlags: { keyPatterns: ['a*'] },
+          providerReadyWhen: 'initialFlagsLoaded',
+          streamIdleTimeoutMs: 80,
+        },
+        fetch: respond(STREAM, c.stream),
+      })
+      const initialized = provider.initialize(context)
+      c.push(initialFrame(true))
+      await initialized
+      await done
+      const full = fullFrame()
+      const size = Math.ceil(full.length / 6)
+      for (let i = 0; i < 6; i++) {
+        c.push(full.slice(i * size, (i + 1) * size))
+        await new Promise((resolve) => setTimeout(resolve, 40))
+      }
+      await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
+      expect(provider.resolveBooleanEvaluation('absent-flag', false, context, logger)).toMatchObject({
+        errorCode: 'FLAG_NOT_FOUND',
+      })
+    })
 
     it('idle timeout after the initial flags emits Stale and reports partial', async () => {
       const c = controlled()

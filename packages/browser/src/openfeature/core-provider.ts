@@ -48,7 +48,7 @@ import {
   fetchRulesConfigurationProgressively,
   type ProgressiveRulesConfigurationFetchOptions,
 } from '../transport/fetchRulesConfiguration'
-import type { ProgressiveRulesFetch } from '../transport/progressiveRules'
+import { type ProgressiveRulesFetch, REPLACED_LOAD } from '../transport/progressiveRules'
 import { withCoreConfigurationId } from './core-provider-metadata'
 import { toProviderErrorEvent } from './error-event'
 import {
@@ -116,6 +116,11 @@ export class DatadogCoreProvider extends DatadogProviderBase {
   private progressiveReady: Promise<void> | undefined
   private progressiveDeadline: Promise<never> | undefined
   private awaitingProgressiveReady = false
+  private markLoadReplaced: (() => void) | undefined
+  private progressiveFailure: { error: unknown; configuration: FlagsConfiguration | undefined } | undefined
+  /** A progressive load reported STALE or ERROR, so the next ready install emits READY even with flags installed. */
+  private progressiveRecoveryPending = false
+  private readonly incompleteConfigurations = new WeakSet<FlagsConfiguration>()
 
   constructor(options: DatadogCoreProviderConfiguration = {}) {
     super(options)
@@ -185,10 +190,18 @@ export class DatadogCoreProvider extends DatadogProviderBase {
   /**
    * Loads the flags progressively: sends the request, then installs the initial flags or the full set (by
    * `startupOptions.providerReadyWhen`) and later the full configuration. An in-flight load makes `initialize()` wait
-   * for the provider to be ready. Rejects when no flags arrived.
+   * for the provider to be ready. Rejects when no flags arrived. A newer load, or `onClose`, aborts the request even
+   * before it has response headers.
    */
   loadProgressively(options: ProgressiveRulesConfigurationFetchOptions): Promise<void> {
-    return this.setProgressiveConfiguration(fetchRulesConfigurationProgressively(options))
+    const controller = new AbortController()
+    const callerSignal = options.signal
+    if (callerSignal?.aborted) controller.abort(callerSignal.reason)
+    else callerSignal?.addEventListener('abort', () => controller.abort(callerSignal.reason), { once: true })
+    return this.startProgressiveLoad(
+      fetchRulesConfigurationProgressively({ ...options, signal: controller.signal }),
+      () => controller.abort(REPLACED_LOAD)
+    )
   }
 
   /**
@@ -196,18 +209,35 @@ export class DatadogCoreProvider extends DatadogProviderBase {
    * that a newer call or `onClose` replaces is cancelled, which aborts its request. The configuration id is computed
    * per installed configuration: at ready it covers the initial flags only, and after the full load it covers the full
    * configuration, as for a plain fetch. A context change does not touch the load: the stream carries no context.
+   * While a stream is open, its full configuration replaces what `setConfiguration` installed in the meantime.
    */
   setProgressiveConfiguration(loading: ProgressiveRulesFetch | Promise<ProgressiveRulesFetch>): Promise<void> {
+    return this.startProgressiveLoad(loading)
+  }
+
+  private startProgressiveLoad(
+    loading: ProgressiveRulesFetch | Promise<ProgressiveRulesFetch>,
+    abortRequest?: () => void
+  ): Promise<void> {
     this.allFlagsLoadedTracker?.settle('superseded')
     this.cancelProgressiveLoad?.()
+    this.markLoadReplaced?.()
+    this.progressiveFailure = undefined
     const tracker = createAllFlagsLoadedTracker()
     this.allFlagsLoadedTracker = tracker
     const pending = Promise.resolve(loading)
-    this.cancelProgressiveLoad = () =>
+    this.cancelProgressiveLoad = () => {
+      abortRequest?.()
       void pending.then(
         (load) => load.cancel(),
         () => undefined
       )
+    }
+    let replaced!: () => void
+    const replacedSignal = new Promise<void>((resolve) => {
+      replaced = resolve
+    })
+    this.markLoadReplaced = replaced
     let rejectDeadline!: (error: Error) => void
     const deadline = new Promise<never>((_, reject) => {
       rejectDeadline = reject
@@ -216,12 +246,18 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     this.progressiveDeadline = deadline
     const current = () => this.allFlagsLoadedTracker === tracker && tracker.outcome === undefined
 
-    const ready = runProgressiveSession(pending, INIT_TIMEOUT_MS, {
+    const session = runProgressiveSession(pending, INIT_TIMEOUT_MS, {
       current,
       installReady: (configuration, readyWhen, cut) => this.installProgressiveReady(configuration, readyWhen, cut),
       installFull: (configuration) => this.setConfiguration(configuration),
-      stale: () => this.events.emit(ProviderEvents.Stale),
+      stale: () => {
+        this.progressiveRecoveryPending = true
+        this.events.emit(ProviderEvents.Stale)
+      },
       initTimedOut: (error) => {
+        // An installed configuration keeps serving evaluations, so a slow refresh is not an error.
+        if (this.canEvaluateCurrentContext()) return
+        this.progressiveRecoveryPending = true
         rejectDeadline(error)
         if (!this.awaitingProgressiveReady && this.context !== undefined) {
           this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
@@ -231,12 +267,16 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     }).catch((error) => {
       // A replaced load that was still waiting for its flags is not an error of the newer one.
       if (tracker.outcome === 'superseded') return
+      this.progressiveRecoveryPending = true
+      this.progressiveFailure = { error, configuration: this.flagsConfiguration }
       // While `initialize()` waits, OpenFeature reports the rejection as the error status itself.
       if (!this.awaitingProgressiveReady && this.context !== undefined) {
         this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error as Error))
       }
       throw error
     })
+    // A replaced load settles without flags, so an `initialize()` waiting on it moves on to the newer load.
+    const ready = Promise.race([session, replacedSignal])
     this.progressiveReady = ready
     const forget = () => {
       if (this.progressiveReady === ready) {
@@ -250,14 +290,25 @@ export class DatadogCoreProvider extends DatadogProviderBase {
 
   private installProgressiveReady(configuration: FlagsConfiguration, readyWhen: ProviderReadyWhen, cut = false) {
     const hadEvaluatableConfiguration = this.canEvaluateCurrentContext()
-    this.flagsConfiguration = configuration
-    this.flagsConfigurationId = this.computeConfigurationId(configuration)
-    this.debug.event('configuration.installed', () => ({
-      ...configurationDebugFields(configuration),
-      configurationId: this.flagsConfigurationId,
-      source: 'progressive',
-      context: this.context,
-    }))
+    // A refresh keeps a complete configuration until its own full set arrives, instead of replacing it with the
+    // initial flags: flags outside the initial frame would otherwise evaluate as pending.
+    const keepsComplete =
+      readyWhen === 'initialFlagsLoaded' &&
+      !cut &&
+      hadEvaluatableConfiguration &&
+      this.flagsConfiguration !== undefined &&
+      !this.incompleteConfigurations.has(this.flagsConfiguration)
+    if (!keepsComplete) {
+      if (readyWhen === 'initialFlagsLoaded' || cut) this.incompleteConfigurations.add(configuration)
+      this.flagsConfiguration = configuration
+      this.flagsConfigurationId = this.computeConfigurationId(configuration)
+      this.debug.event('configuration.installed', () => ({
+        ...configurationDebugFields(configuration),
+        configurationId: this.flagsConfigurationId,
+        source: 'progressive',
+        context: this.context,
+      }))
+    }
     if (this.context === undefined || cut) return
     // While `initialize()` waits, OpenFeature reports READY itself when it resolves, so the change comes first.
     if (this.awaitingProgressiveReady) {
@@ -266,14 +317,22 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     }
 
     const error = toOpenFeatureError(
-      getFlagsConfigurationError(configuration, this.context, this.experimentationOptOutMode)
+      getFlagsConfigurationError(this.flagsConfiguration, this.context, this.experimentationOptOutMode)
     )
     if (error) this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
     else {
       // `allFlagsLoaded` reports the change before READY, the order an app sees while `initialize()` waits.
       if (readyWhen === 'allFlagsLoaded') this.events.emit(ProviderEvents.ConfigurationChanged)
-      if (!hadEvaluatableConfiguration) this.events.emit(ProviderEvents.Ready)
+      // A load that recovers from STALE or ERROR reports READY even though earlier flags stayed installed.
+      if (!hadEvaluatableConfiguration || this.progressiveRecoveryPending) this.events.emit(ProviderEvents.Ready)
+      this.progressiveRecoveryPending = false
     }
+  }
+
+  private toInitializeError(loadError: unknown): Error {
+    return loadError instanceof OpenFeatureError
+      ? loadError
+      : new GeneralError(String((loadError as Error)?.message ?? loadError))
   }
 
   protected debugEvaluationFields(): Record<string, unknown> {
@@ -288,6 +347,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
   async onClose(): Promise<void> {
     this.allFlagsLoadedTracker?.settle('superseded')
     this.cancelProgressiveLoad?.()
+    this.markLoadReplaced?.()
     this.debug.event('shutdown.completed', () => ({
       owner: 'application',
       configurationRetained: true,
@@ -301,18 +361,27 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     this.telemetryPolicy.setContext(context)
     this.context = context
 
-    if (this.progressiveReady) {
+    if (this.progressiveReady && !this.canEvaluateCurrentContext()) {
       this.awaitingProgressiveReady = true
       try {
-        await Promise.race([this.progressiveReady, this.progressiveDeadline])
+        // A newer load replaces the one being waited for: wait for it too.
+        let waited: Promise<void> | undefined
+        while (this.progressiveReady && this.progressiveReady !== waited) {
+          waited = this.progressiveReady
+          await Promise.race([waited, this.progressiveDeadline])
+        }
       } catch (loadError) {
         this.debug.event('init.failed', () => ({ error: loadError, context }))
-        throw loadError instanceof OpenFeatureError
-          ? loadError
-          : new GeneralError(String((loadError as Error)?.message ?? loadError))
+        throw this.toInitializeError(loadError)
       } finally {
         this.awaitingProgressiveReady = false
       }
+    }
+    // A load that failed before `initialize()` was called still fails it, unless the app installed a configuration since.
+    if (this.progressiveFailure && this.progressiveFailure.configuration === this.flagsConfiguration) {
+      const { error: loadError } = this.progressiveFailure
+      this.debug.event('init.failed', () => ({ error: loadError, context }))
+      throw this.toInitializeError(loadError)
     }
 
     const error = toOpenFeatureError(
@@ -326,6 +395,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     // idempotent and returns the same promise the tracking controller awaits,
     // so evaluations cannot run before the persisted entries are loaded.
     await this.exposureCache?.init()
+    this.progressiveRecoveryPending = false
     this.debug.event('init.completed', () => this.debugEvaluationFields())
   }
 
