@@ -195,9 +195,10 @@ export function trackProgressiveLoad(
 
 function wait<T>(signal: AbortSignal, promise: PromiseLike<T> | T): Promise<T> {
   return new Promise((resolve, reject) => {
+    // Handle `promise` first: an already aborted signal throws below, and its later rejection would go unhandled.
+    Promise.resolve(promise).then(resolve, reject)
     signal.throwIfAborted()
     signal.addEventListener('abort', () => reject(signal.reason), { once: true })
-    Promise.resolve(promise).then(resolve, reject)
   })
 }
 
