@@ -524,7 +524,7 @@ export class DatadogProvider extends DatadogProviderBase {
         )
       )
       .then(
-        ({ config, fromCache, source, rejection, streamOutcome, initialStream, cutError, late }) => {
+        ({ config, fromCache, source, rejection, streamOutcome, initialStream, cutError, late, deferred }) => {
           if (signal.aborted) {
             debug.event('configuration.discarded', () => ({
               reason: this.closed ? 'closed' : 'superseded',
@@ -644,7 +644,7 @@ export class DatadogProvider extends DatadogProviderBase {
             void loadProgressiveLoad()
               .then((m) => m.trackProgressiveLoad(this as unknown as ProgressiveHost, config, late, tracker, update))
               .catch(() => tracker.settle('failed'))
-          } else {
+          } else if (!deferred) {
             tracker.settle(
               streamOutcome ??
                 (fromCache
@@ -743,6 +743,8 @@ export class DatadogProvider extends DatadogProviderBase {
     cutError?: Error
     /** Set when cached flags were served because the first fetch was slow; settles with the late fetch. */
     late?: Promise<FlagsConfiguration | undefined>
+    /** Set when cached flags were served at the init timeout: the stream is still being read and settles the promise. */
+    deferred?: boolean
   }> {
     if (!this.configuration) {
       throw new Error('Invalid configuration')
@@ -919,6 +921,7 @@ export class DatadogProvider extends DatadogProviderBase {
             fromCache: true,
             source: sourceOf(config),
             ...(rejected && { rejection: err }),
+            deferred: (err as { deferred?: boolean } | undefined)?.deferred,
           }
         }
       } catch (cacheError) {

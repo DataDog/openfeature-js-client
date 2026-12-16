@@ -177,7 +177,7 @@ export function trackProgressiveLoad(
           const error = new GeneralError('The flag configuration stream ended before the initial flags')
           host.events.emit(ProviderEvents.Error, { error, message: error.message, errorCode: error.code })
         }
-        tracker.settle(afterInitTimeout ? 'failed' : 'cached')
+        tracker.settle(afterInitTimeout && !host.flagsConfiguration ? 'failed' : 'cached')
       } else if (lateConfig.progressiveLoad) {
         if (afterInitTimeout && host.configuration?.progressive?.readyWhen === 'initialFlagsLoaded') {
           if (await adopt(lateConfig, false)) await loadRest(lateConfig, false)
@@ -210,6 +210,7 @@ export type RetrievedFlags = {
   initialStream?: boolean
   cutError?: Error
   late?: Promise<FlagsConfiguration | undefined>
+  deferred?: boolean
 }
 
 const INITIAL_FETCH_TIMEOUT = Symbol('initial fetch timeout')

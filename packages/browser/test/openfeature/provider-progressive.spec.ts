@@ -1041,13 +1041,65 @@ describe('DatadogProvider progressive precomputed loading', () => {
         await initializing
         await jest.advanceTimersByTimeAsync(10)
         expect(provider.status).toBe(ProviderStatus.STALE)
-        await expect(provider.allFlagsLoaded()).resolves.toBe('cached')
+        let outcome: string | undefined
+        void provider.allFlagsLoaded().then((value) => (outcome = value))
+        await jest.advanceTimersByTimeAsync(10)
+        expect(outcome).toBeUndefined()
 
         stream.write(header + flag('early-a', 'red') + marker)
         await jest.advanceTimersByTimeAsync(10)
         expect(provider.status).toBe(ProviderStatus.READY)
         expect(evaluate(provider, 'early-a').value).toBe('red')
         expect(seen.ready).toBe(1)
+        expect(outcome).toBeUndefined()
+
+        stream.write(flag('early-a', 'red') + end)
+        stream.close()
+        await jest.advanceTimersByTimeAsync(10)
+        expect(outcome).toBe('complete')
+      })
+
+      it('settles partial when the stream read on after the init timeout with stored flags is cut', async () => {
+        fakeTimers()
+        const stream = streamedResponse()
+        flagConfigurationFetch.mockResolvedValue(stream.response)
+        const provider = create({
+          ...initialFlagsLoaded,
+          initialFlagsConfiguration: cachedFlags(),
+          initialFetchTimeoutMs: 0,
+        })
+        const initializing = provider.initialize(context)
+        await jest.advanceTimersByTimeAsync(5000)
+        await initializing
+        let outcome: string | undefined
+        void provider.allFlagsLoaded().then((value) => (outcome = value))
+
+        stream.write(header + flag('early-a', 'red') + marker)
+        stream.close()
+        await jest.advanceTimersByTimeAsync(10)
+        expect(outcome).toBe('partial')
+      })
+
+      it('settles cached when the stream read on after the init timeout with stored flags fails', async () => {
+        fakeTimers()
+        jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+        const stream = streamedResponse()
+        flagConfigurationFetch.mockResolvedValue(stream.response)
+        const provider = create({
+          ...initialFlagsLoaded,
+          initialFlagsConfiguration: cachedFlags(),
+          initialFetchTimeoutMs: 0,
+        })
+        const initializing = provider.initialize(context)
+        await jest.advanceTimersByTimeAsync(5000)
+        await initializing
+        let outcome: string | undefined
+        void provider.allFlagsLoaded().then((value) => (outcome = value))
+
+        stream.write(header)
+        stream.close()
+        await jest.advanceTimersByTimeAsync(10)
+        expect(outcome).toBe('cached')
       })
 
       it('fails without stored flags when the stream breaks before the initial flags and before it fires', async () => {
