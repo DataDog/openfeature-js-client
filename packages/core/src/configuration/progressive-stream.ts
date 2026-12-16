@@ -27,6 +27,7 @@ export async function* bodyChunks(body: ReadableStream<Uint8Array>, signal?: Abo
   const reader = body.getReader()
   const cancel = () => reader.cancel().catch(() => undefined)
   signal?.addEventListener('abort', cancel, { once: true })
+  if (signal?.aborted) cancel()
   try {
     for (;;) {
       const { done, value } = await reader.read()

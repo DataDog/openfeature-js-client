@@ -165,6 +165,17 @@ describe('bodyChunks', () => {
     expect(cancelled).toHaveBeenCalled()
   })
 
+  it('ends a stalled read when the signal was already aborted', async () => {
+    const cancelled = jest.fn()
+    const stream = new ReadableStream<Uint8Array>({ pull: () => new Promise(() => undefined), cancel: cancelled })
+    const controller = new AbortController()
+    controller.abort()
+    for await (const _ of bodyChunks(stream, controller.signal)) {
+      // nothing arrives
+    }
+    expect(cancelled).toHaveBeenCalled()
+  })
+
   it('cancels the stream when the reader stops early', async () => {
     const cancelled = jest.fn()
     const stream = new ReadableStream<Uint8Array>({
