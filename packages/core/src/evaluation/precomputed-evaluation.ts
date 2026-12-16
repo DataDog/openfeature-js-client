@@ -15,6 +15,7 @@ import { INVALID_PRECOMPUTED_NUMBER } from '../configuration/precomputed-json'
 import { isPrecomputedErrorFlag } from '../configuration/wire-validation'
 import { timeStampNow } from '../time'
 import { type EvaluationDiagnostics, traceEvaluation } from './diagnostics'
+import { precomputedEnvironmentIdentity, withEnvironmentIdentity } from './environment-identity'
 import { createEvaluationMetadata } from './evaluationMetadata'
 import {
   acknowledgesExperimentationOptOut,
@@ -43,28 +44,31 @@ export function evaluatePrecomputedConfiguration<T extends FlagValueType>(
   logger: Logger = NOOP_LOGGER,
   diagnostics?: EvaluationDiagnostics
 ): ResolutionDetails<FlagTypeToValue<T>> {
+  const environmentIdentity = precomputedEnvironmentIdentity(flagsConfiguration?.precomputed?.response)
+  const withIdentity = (details: ResolutionDetails<FlagTypeToValue<T>>) =>
+    withEnvironmentIdentity(details, environmentIdentity)
   const optedOut = experimentationOptOutPolicy(context, experimentationOptOutMode)
   if (optedOut === undefined) {
-    return {
+    return withIdentity({
       value: defaultValue,
       reason: 'ERROR',
       errorCode: 'INVALID_CONTEXT' as ErrorCode,
       flagMetadata: createEvaluationMetadata(timeStampNow(), false),
       errorMessage: INVALID_EXPERIMENTATION_OPT_OUT,
-    }
+    })
   }
   if (
     (optedOut && !flagsConfiguration?.precomputed?.context) ||
     !acknowledgesExperimentationOptOut(flagsConfiguration, optedOut)
   ) {
-    return {
+    return withIdentity({
       value: defaultValue,
       reason: 'ERROR',
       errorCode: 'INVALID_CONTEXT' as ErrorCode,
       flagMetadata: createEvaluationMetadata(timeStampNow(), false),
       errorMessage:
         'Precomputed configuration must match the subject and acknowledge the requested experimentation opt-out policy',
-    }
+    })
   }
   const selection = selectPrecomputedFlagsConfiguration(flagsConfiguration, context)
   // Capture the selected configuration's consent before evaluating the flag.
@@ -87,18 +91,19 @@ export function evaluatePrecomputedConfiguration<T extends FlagValueType>(
     Object.assign(flagMetadata, metadata)
     for (const dependency of getPrecomputedDependencyEvaluations(details)) {
       Object.assign(dependency.flagMetadata, metadata)
+      withEnvironmentIdentity(dependency, environmentIdentity)
     }
-    return { ...details, flagMetadata }
+    return withIdentity({ ...details, flagMetadata })
   }
 
   const { error } = selection
-  return {
+  return withIdentity({
     value: defaultValue,
     reason: 'ERROR',
     errorCode: error.errorCode as ErrorCode,
     flagMetadata: metadata,
     ...(error.errorMessage === undefined ? {} : { errorMessage: error.errorMessage }),
-  }
+  })
 }
 
 type PrecomputedFlagsConfigurationError = {

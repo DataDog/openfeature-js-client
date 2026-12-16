@@ -227,6 +227,33 @@ describe('precomputed dependent flags', () => {
     }
   })
 
+  it('carries precomputed environment identity on successful and failed prerequisites', () => {
+    const flags = configuration({
+      reason: 'ERROR',
+      errorCode: 'GENERAL',
+      dependencyEvaluations: [
+        successfulDependency,
+        { flagKey: 'missing-parent', reason: 'ERROR', errorCode: 'FLAG_NOT_FOUND' },
+      ],
+    })
+    flags.precomputed!.response.data.attributes.environment = {
+      id: '11111111-1111-4111-8111-111111111111',
+      name: 'test',
+    }
+
+    const dependencies = getPrecomputedDependencyEvaluations(
+      evaluatePrecomputedConfiguration(flags, 'boolean', 'root', false, context)
+    )
+
+    expect(dependencies).toHaveLength(2)
+    for (const dependency of dependencies) {
+      expect(dependency.flagMetadata).toMatchObject({
+        __dd_environment_id: '11111111-1111-4111-8111-111111111111',
+        __dd_environment_name: 'test',
+      })
+    }
+  })
+
   it('fails closed when a successful root contains a failed dependency evaluation', () => {
     const result = evaluatePrecomputedConfiguration(
       configuration({
