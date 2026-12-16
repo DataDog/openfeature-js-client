@@ -23,7 +23,22 @@ const BASE_GZIP_BYTES = 50132
 // cache read (569 B measured), so it has 650 B. clearCachedData() and clearAllCachedData() add the cache key matchers,
 // the store deletion and the in-memory reset to the main file (466 B measured), so they have 500 B. Raise this budget
 // only in a reviewed change.
-const GZIP_BUDGET_BYTES = BASE_GZIP_BYTES + 5500 + 250 + 100 + 650 + 500
+const RESPONSE_SIGNING_GZIP_BYTES = 5500
+const MAX_STALE_AGE_GZIP_BYTES = 250
+const RC_CERTIFICATE_PROFILE_GZIP_BYTES = 100
+const REFETCH_AFTER_GZIP_BYTES = 650
+const CLEAR_CACHED_DATA_GZIP_BYTES = 500
+// Stateless dependent-evaluation telemetry adds its compact metadata envelope, parent rehydration and telemetry
+// routing. Source-map isolation measured 2697-2722 B gzip across the feature branch before and after response signing.
+const STATELESS_DEPENDENT_EVALUATION_GZIP_BYTES = 3000
+const GZIP_BUDGET_BYTES =
+  BASE_GZIP_BYTES +
+  RESPONSE_SIGNING_GZIP_BYTES +
+  MAX_STALE_AGE_GZIP_BYTES +
+  RC_CERTIFICATE_PROFILE_GZIP_BYTES +
+  REFETCH_AFTER_GZIP_BYTES +
+  CLEAR_CACHED_DATA_GZIP_BYTES +
+  STATELESS_DEPENDENT_EVALUATION_GZIP_BYTES
 // Fingerprints of the verifier code and of the bundled root certificate. They detect the usual leaks into the main file,
 // not every leak.
 const R1_CERTIFICATE = require('../packages/browser/src/transport/responseSigning/chain/root.json').certificateDerBase64
@@ -128,4 +143,16 @@ function main() {
 
 if (require.main === module) main()
 
-module.exports = { checkCdnBundle, checkCdnBundleLoad, BASE_GZIP_BYTES, GZIP_BUDGET_BYTES, VERIFIER_MARKERS }
+module.exports = {
+  checkCdnBundle,
+  checkCdnBundleLoad,
+  BASE_GZIP_BYTES,
+  RESPONSE_SIGNING_GZIP_BYTES,
+  MAX_STALE_AGE_GZIP_BYTES,
+  RC_CERTIFICATE_PROFILE_GZIP_BYTES,
+  REFETCH_AFTER_GZIP_BYTES,
+  CLEAR_CACHED_DATA_GZIP_BYTES,
+  STATELESS_DEPENDENT_EVALUATION_GZIP_BYTES,
+  GZIP_BUDGET_BYTES,
+  VERIFIER_MARKERS,
+}
