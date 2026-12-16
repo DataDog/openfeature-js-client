@@ -47,7 +47,9 @@ function mixValue(lanes: Lanes, value: unknown): void {
     mix(lanes, 9)
     const record = value as Record<string, unknown>
     const isMessage = '$typeName' in record
-    for (const key in record) {
+    // A message has a fixed field order. A map or a JSON object has the order the server happened to write it in.
+    const keys = isMessage ? Object.keys(record) : Object.keys(record).sort()
+    for (const key of keys) {
       const field = record[key]
       if (key === '$typeName' || field === undefined || (isMessage && isProtoDefault(field))) continue
       mixString(lanes, key)

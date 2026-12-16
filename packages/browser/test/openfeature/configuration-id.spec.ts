@@ -109,4 +109,49 @@ describe('computeConfigurationId', () => {
     const withValue = { rules: { ...base.rules!, response: { ...base.rules!.response, addedNumber: 1 } } } as never
     expect(computeConfigurationId(withValue)).not.toBe(computeConfigurationId(base))
   })
+
+  it('gives the same ID when the server writes a map in another order', () => {
+    const base = rules()
+    const flag = Object.values(base.rules!.response.flags)[0]
+    const withOrder = (keys: string[]): FlagsConfiguration => ({
+      rules: {
+        ...base.rules!,
+        response: { ...base.rules!.response, flags: Object.fromEntries(keys.map((key) => [key, flag])) },
+      },
+    })
+    const forward = withOrder(['flag-a', 'flag-b', 'flag-c'])
+    const backward = withOrder(['flag-c', 'flag-b', 'flag-a'])
+    expect(Object.keys(backward.rules!.response.flags)).not.toEqual(Object.keys(forward.rules!.response.flags))
+    expect(computeConfigurationId(backward)).toBe(computeConfigurationId(forward))
+  })
+
+  it('gives the same ID when a precomputed JSON object is written in another order', () => {
+    const base = precomputed()
+    const response = JSON.parse(JSON.stringify(base.precomputed!.response))
+    const flags = response.data.attributes.flags
+    response.data.attributes.flags = Object.fromEntries(Object.entries(flags).reverse())
+    expect(Object.keys(response.data.attributes.flags)).not.toEqual(Object.keys(flags))
+    for (const key of Object.keys(response.data.attributes.flags)) {
+      const flag = response.data.attributes.flags[key]
+      response.data.attributes.flags[key] = Object.fromEntries(Object.entries(flag).reverse())
+    }
+    const reordered: FlagsConfiguration = { precomputed: { ...base.precomputed!, response } }
+    expect(computeConfigurationId(reordered)).toBe(computeConfigurationId(base))
+  })
+
+  it('changes the ID when the order of a repeated field changes', () => {
+    const base = rules()
+    const [key, flag] = Object.entries(base.rules!.response.flags)[0]
+    const first = flag.variations[0]
+    const variations = [first, { ...first, keyStringIndex: first.keyStringIndex + 1 }]
+    const withVariations = (list: typeof variations): FlagsConfiguration => ({
+      rules: {
+        ...base.rules!,
+        response: { ...base.rules!.response, flags: { [key]: { ...flag, variations: list } } },
+      },
+    })
+    expect(computeConfigurationId(withVariations(variations))).not.toBe(
+      computeConfigurationId(withVariations([variations[1], variations[0]]))
+    )
+  })
 })
