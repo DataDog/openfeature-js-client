@@ -121,6 +121,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     return this.flagsConfiguration
   }
 
+  /** The installed configuration must not be mutated afterwards: its ID is computed from it on first use. */
   setConfiguration(configuration: FlagsConfiguration): void {
     const hadEvaluatableConfiguration = this.canEvaluateCurrentContext()
     this.flagsConfiguration = configuration
@@ -244,10 +245,12 @@ export class DatadogCoreProvider extends DatadogProviderBase {
 
   // Hashing re-encodes the whole configuration, so it waits for the first evaluation instead of delaying READY.
   private getConfigurationId(): string | undefined {
-    if (this.flagsConfigurationId === undefined && this.flagsConfiguration) {
-      this.flagsConfigurationId = this.computeConfigurationId(this.flagsConfiguration)
-    }
-    return this.flagsConfigurationId
+    const configuration = this.flagsConfiguration
+    if (this.flagsConfigurationId !== undefined || !configuration) return this.flagsConfigurationId
+    const id = this.computeConfigurationId(configuration)
+    // Hashing can run application code (a toJSON in the features object) that installs another configuration.
+    if (this.flagsConfiguration === configuration) this.flagsConfigurationId = id
+    return id
   }
 
   private computeConfigurationId(configuration: FlagsConfiguration): string {

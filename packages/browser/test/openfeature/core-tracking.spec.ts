@@ -323,6 +323,29 @@ describe('DatadogCoreProvider tracking', () => {
     expect(hash).toHaveBeenCalledTimes(2)
   })
 
+  it('does not memoise an id computed for a configuration that was replaced while hashing', async () => {
+    const provider = new DatadogCoreProvider()
+    provider.setConfiguration(rulesConfiguration)
+    await OpenFeature.setProviderAndWait(DOMAIN, provider, { targetingKey: 'rules-user', country: 'US' })
+    const client = OpenFeature.getClient(DOMAIN)
+    const target = provider as unknown as { computeConfigurationId: (configuration: FlagsConfiguration) => string }
+    const compute = target.computeConfigurationId.bind(provider)
+    let replaced = false
+    target.computeConfigurationId = (configuration) => {
+      if (!replaced) {
+        replaced = true
+        provider.setConfiguration({ rules: { ...rulesConfiguration.rules! } })
+        return 'stale-id'
+      }
+      return compute(configuration)
+    }
+
+    expect(client.getBooleanDetails('test-flag', false).flagMetadata.__dd_core_configuration_id).toBe('stale-id')
+    const next = client.getBooleanDetails('test-flag', false).flagMetadata.__dd_core_configuration_id
+    expect(next).toEqual(expect.any(String))
+    expect(next).not.toBe('stale-id')
+  })
+
   it('deduplicates rebuilt rules while still detecting content changes', async () => {
     const { trackingHooks } = createExposureOnlyTracking()
     await trackingHooks.initialize()

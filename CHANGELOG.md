@@ -12,6 +12,11 @@
 
 - Add `clearCachedData()` to `DatadogProvider`. It deletes the flags that the provider stores in IndexedDB for every evaluation context of its client token, and its exposure deduplication cache. It also removes the flags from memory, and evaluations return defaults with `PROVIDER_NOT_READY` until the next context update. Add the static `DatadogProvider.clearAllCachedData()`, which deletes the stored data of all client tokens without a provider instance. Use them on logout or account deletion ([#525](https://github.com/DataDog/openfeature-js-client/pull/525)) [BROWSER]
 
+**Performance:**
+
+- `DatadogCoreProvider.setConfiguration()` no longer computes the configuration ID when debug logging is off, so `READY` does not wait for it. The first evaluation that assigns a variant computes the ID, once per installed configuration. The computed ID values do not change ([#541](https://github.com/DataDog/openfeature-js-client/pull/541)) [BROWSER]
+- `getMD5Hash` uses an MD5 implementation in this repository instead of `spark-md5`, and `configurationToString` encodes rules responses with `btoa` where it exists. Hash values and wire output do not change. `spark-md5` is no longer a runtime dependency ([#541](https://github.com/DataDog/openfeature-js-client/pull/541)) [CORE]
+
 **Usage Notes:**
 
 - `DatadogProvider` and `DatadogCoreProvider` now fetch precomputed assignments from `compute.ff-cdn.<site>` instead of `preview.ff-cdn.<site>`. If your Content Security Policy `connect-src` directive or your network allowlist names `preview.ff-cdn.<site>`, add `compute.ff-cdn.<site>` before you upgrade. A `flaggingProxy` endpoint does not change. `experimentalResponseSigning` trusts both hosts ([#517](https://github.com/DataDog/openfeature-js-client/pull/517)) [BROWSER]

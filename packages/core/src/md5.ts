@@ -4,7 +4,7 @@ for (let i = 0; i < 64; i++) CONSTANTS[i] = Math.floor(Math.abs(Math.sin(i + 1))
 
 export function md5OfBytes(message: Uint8Array): string {
   const length = message.length
-  const total = (((length + 8) >>> 6) + 1) << 6
+  const total = (Math.floor((length + 8) / 64) + 1) * 64
   const buffer = new Uint8Array(total)
   buffer.set(message)
   buffer[length] = 0x80
