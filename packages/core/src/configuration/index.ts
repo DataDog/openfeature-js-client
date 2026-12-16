@@ -1,5 +1,6 @@
 export type { ClientFingerprint } from './client-fingerprint'
 export * from './configuration'
+export { computeConfigurationId } from './configuration-id'
 export * from './exposure-decision'
 export * from './exposureEvent'
 export * from './exposureEvent.types'
