@@ -7,7 +7,7 @@ export const INIT_TIMEOUT_MS = 5000
 export interface ProgressiveSessionHooks {
   /** False once a newer load or `close` replaced this one; nothing more is installed or reported. */
   current(): boolean
-  /** Installs the configuration that makes the provider ready. Emits no `ConfigurationChanged`. */
+  /** Installs the configuration that makes the provider ready. `cut` marks initial flags kept after a cut stream. */
   installReady(
     configuration: FlagsConfiguration,
     readyWhen: ProgressiveRulesFetch['providerReadyWhen'],
