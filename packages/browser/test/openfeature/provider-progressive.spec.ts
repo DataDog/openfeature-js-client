@@ -1133,21 +1133,31 @@ describe('DatadogProvider progressive precomputed loading', () => {
       await expect(provider.allFlagsLoaded()).resolves.toBe('cached')
     })
 
-    it('keeps the stored flags, not READY, when the late stream is cut', async () => {
-      const stream = streamedResponse()
-      flagConfigurationFetch.mockResolvedValue(stream.response)
-      const provider = withCache()
-      const seen = track(provider)
-      await provider.initialize(context)
+    it.each([
+      ['initialFlagsLoaded', initialFlagsLoaded],
+      ['allFlagsLoaded', startup()],
+    ])(
+      'keeps the stored flags, settles partial and emits only STALE when the late stream is cut (%s)',
+      async (_name, mode) => {
+        const stream = streamedResponse()
+        flagConfigurationFetch.mockResolvedValue(stream.response)
+        const provider = withCache(mode)
+        const seen = track(provider)
+        await provider.initialize(context)
+        expect(provider.status).toBe(ProviderStatus.READY)
+        const afterCache = seen.changed
 
-      stream.write(header + flag('early-a', 'green') + marker)
-      stream.close()
-      await waitFor(() => seen.stale === 1)
-      expect(provider.status).toBe(ProviderStatus.STALE)
-      expect(evaluate(provider, 'string-flag').value).toBe('red')
-      expect(seen.ready).toBe(0)
-      await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
-    })
+        stream.write(header + flag('early-a', 'green') + marker)
+        stream.close()
+        await waitFor(() => seen.stale === 1)
+        await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+        await tick()
+        expect(provider.status).toBe(ProviderStatus.STALE)
+        expect(evaluate(provider, 'string-flag').value).toBe('red')
+        expect(evaluate(provider, 'early-a').value).not.toBe('green')
+        expect(seen).toEqual(expect.objectContaining({ ready: 0, stale: 1, error: 0, changed: afterCache }))
+      }
+    )
 
     it('does not serve stored flags that are past expireAfter', async () => {
       const stream = streamedResponse()
