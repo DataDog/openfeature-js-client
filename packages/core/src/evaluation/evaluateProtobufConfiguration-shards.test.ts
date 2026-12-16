@@ -116,6 +116,19 @@ describe('protobuf shard dimensions', () => {
     })
   })
 
+  it('hashes an explicitly empty targeting key instead of reporting it missing', () => {
+    const hash = jest.spyOn(MD5Sharder.prototype, 'getShard')
+    const config = configuration(
+      [{ shardMd5: { salt: 'constrained-shard-dimension-', attributeIndex: 0, totalShards: '100' } }],
+      [split([{ from: '0', to: '50' }])]
+    )
+
+    const result = evaluate(config, { targetingKey: '' })
+    expect(result).toMatchObject({ value: false, reason: 'DEFAULT' })
+    expect(result.errorCode).toBeUndefined()
+    expect(hash).toHaveBeenCalledWith('constrained-shard-dimension-', 100)
+  })
+
   it('reuses a computed MD5 bucket across reached splits', () => {
     const hash = jest.spyOn(MD5Sharder.prototype, 'getShard').mockReturnValue(75)
     const config = configuration([md5()], [split([{ from: '0', to: '50' }], 1), split([{ from: '50', to: '100' }])])

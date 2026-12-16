@@ -51,6 +51,23 @@ function protobufConfiguration(source: string): FlagsConfiguration {
   )
 }
 
+function numericProtobufConfiguration(value: number): FlagsConfiguration {
+  return configurationFromRulesBinary(
+    encodeFlagsConfiguration(
+      fromJson(FlagsConfigurationSchema, {
+        strings: ['value'],
+        flags: {
+          numeric: {
+            variationType: 'VARIATION_TYPE_NUMERIC',
+            variations: [{ keyStringIndex: 0, numericValue: value }],
+            allocations: [{ key: 'static', splits: [{ variationIndex: 0, reason: 'REASON_STATIC' }] }],
+          },
+        },
+      })
+    )
+  )
+}
+
 describe('rules numeric conversions', () => {
   it.each([2 ** 53, 2 ** 53 + 2, 2 ** 60, -(2 ** 63), 2 ** 63 - 1024])(
     'returns the exactly representable INTEGER object value %s',
@@ -85,7 +102,7 @@ describe('rules numeric conversions', () => {
     }
   )
 
-  it.each([2.5, 3, 2 ** 53])('keeps the finite NUMERIC value %s', (value) => {
+  it.each([2.5, 3, 2 ** 53, -1e300, 1e300])('keeps the finite NUMERIC JSON value %s', (value) => {
     expect(
       evaluateRulesBasedConfiguration(
         jsonConfiguration(value, 'NUMERIC'),
@@ -95,7 +112,26 @@ describe('rules numeric conversions', () => {
         context,
         logger
       )
-    ).toMatchObject({ value })
+    ).toMatchObject({ value, reason: 'STATIC', variant: 'value' })
+  })
+
+  it.each([-1e300, 1e300])('keeps the finite NUMERIC protobuf value %s after decoding', (value) => {
+    const configuration = numericProtobufConfiguration(value)
+    expect(configuration.rules?.response.flags.numeric.variations[0].value).toEqual({ case: 'numericValue', value })
+    const result = evaluate(configuration, 'number', 'numeric', defaultValue, context)
+    expect(result).toMatchObject({ value, reason: 'STATIC', variant: 'value' })
+    expect(result.errorCode).toBeUndefined()
+  })
+
+  it.each([-1e300, 1e300])('keeps the finite NUMERIC value %s through repeated portable serialization', (value) => {
+    let configuration = numericProtobufConfiguration(value)
+    for (let generation = 0; generation < 3; generation++) {
+      configuration = configurationFromString(configurationToString(configuration))
+      expect(configuration.rules?.response.flags.numeric.variations[0].value).toEqual({ case: 'numericValue', value })
+      const result = evaluate(configuration, 'number', 'numeric', defaultValue, context)
+      expect(result).toMatchObject({ value, reason: 'STATIC', variant: 'value' })
+      expect(result.errorCode).toBeUndefined()
+    }
   })
 
   it.each([

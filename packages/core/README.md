@@ -48,9 +48,16 @@ does not match, while an invalid configured comparand produces a parse error.
 
 The evaluator computes an MD5 shard coordinate only when a reached split constrains
 that dimension. A selected range with neither endpoint does not need a targeting
-key. This does not define the key requirement for a bounded full-range shard.
+key. For a reached shard covering part of the traffic, an empty string is a present
+key and is hashed; an absent key returns `TARGETING_KEY_MISSING`. Bounded full-range
+behavior is unchanged; its cross-SDK key requirement remains outside this update.
 
-Number getters accept exactly representable integer values above
+Rules results follow the shared numeric getter policy, documented in the
+[numeric conformance contract](https://github.com/DataDog/ffe-system-test-data/pull/65)
+and the [precomputed precision fix](https://github.com/DataDog/openfeature-js-client/pull/493).
+A Number getter preserves finite `NUMERIC` variation values, including `-1e300`
+and `1e300`, through protobuf decoding and portable serialization.
+Number getters also accept exactly representable integer values above
 `Number.MAX_SAFE_INTEGER`, including `9007199254740992`. A protobuf integer that
 cannot be represented exactly returns the caller default with `TYPE_MISMATCH`;
 the decoded flag remains present. JSON rules APIs accept already-parsed objects
