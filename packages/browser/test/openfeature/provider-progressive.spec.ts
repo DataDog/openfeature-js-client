@@ -392,6 +392,53 @@ describe('DatadogProvider progressive precomputed loading', () => {
     })
   })
 
+  describe('a refresh for the same context in initialFlagsLoaded mode', () => {
+    async function loaded() {
+      const first = streamedResponse()
+      flagConfigurationFetch.mockResolvedValueOnce(first.response)
+      const provider = create(initialFlagsLoaded)
+      const seen = track(provider)
+      first.write(header + flag('early-a', 'red') + marker + flag('early-a', 'red') + flag('later-b', 'blue') + end)
+      first.close()
+      await provider.initialize(context)
+      await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
+      return { provider, seen }
+    }
+
+    it('keeps the complete configuration until the new full configuration arrives', async () => {
+      const { provider, seen } = await loaded()
+      const second = streamedResponse()
+      flagConfigurationFetch.mockResolvedValueOnce(second.response)
+      second.write(header + flag('early-a', 'green') + marker)
+      const refreshing = provider.onContextChange(context, context)
+      await tick(50)
+
+      expect(evaluate(provider, 'later-b')).toEqual(expect.objectContaining({ value: 'blue' }))
+      expect(evaluate(provider, 'early-a').value).toBe('red')
+
+      second.write(flag('early-a', 'green') + flag('later-b', 'yellow') + end)
+      second.close()
+      await refreshing
+      await tick(50)
+      expect(evaluate(provider, 'early-a').value).toBe('green')
+      expect(evaluate(provider, 'later-b').value).toBe('yellow')
+      expect(seen.ready).toBe(0)
+    })
+
+    it('keeps the complete configuration when the refresh stream is cut', async () => {
+      const { provider } = await loaded()
+      jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+      const second = streamedResponse()
+      flagConfigurationFetch.mockResolvedValueOnce(second.response)
+      second.write(header + flag('early-a', 'green') + marker)
+      second.close()
+      await provider.onContextChange(context, context).catch(() => undefined)
+      await tick(50)
+
+      expect(evaluate(provider, 'later-b')).toEqual(expect.objectContaining({ value: 'blue' }))
+    })
+  })
+
   describe.each([
     ['initialFlagsLoaded', initialFlagsLoaded],
     ['allFlagsLoaded', startup()],
