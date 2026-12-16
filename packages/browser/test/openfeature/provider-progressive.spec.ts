@@ -1041,6 +1041,7 @@ describe('DatadogProvider progressive precomputed loading', () => {
         await initializing
         await jest.advanceTimersByTimeAsync(10)
         expect(provider.status).toBe(ProviderStatus.STALE)
+        expect(seen).toEqual(expect.objectContaining({ ready: 0, stale: 1, error: 0 }))
         let outcome: string | undefined
         void provider.allFlagsLoaded().then((value) => (outcome = value))
         await jest.advanceTimersByTimeAsync(10)
@@ -1050,7 +1051,7 @@ describe('DatadogProvider progressive precomputed loading', () => {
         await jest.advanceTimersByTimeAsync(10)
         expect(provider.status).toBe(ProviderStatus.READY)
         expect(evaluate(provider, 'early-a').value).toBe('red')
-        expect(seen.ready).toBe(1)
+        expect(seen).toEqual(expect.objectContaining({ ready: 1, stale: 1, error: 0 }))
         expect(outcome).toBeUndefined()
 
         stream.write(flag('early-a', 'red') + end)
