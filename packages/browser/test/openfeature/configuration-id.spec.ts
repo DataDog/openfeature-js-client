@@ -79,4 +79,14 @@ describe('computeConfigurationId', () => {
     }
     expect(ids.size).toBe(20_000)
   })
+
+  it('tells a key nested in a sibling object from the same key one level up', () => {
+    const base = precomputed()
+    const withFlags = (flags: Record<string, unknown>): FlagsConfiguration => ({
+      precomputed: { ...base.precomputed!, response: { data: { attributes: { flags } } } as never },
+    })
+    const nested = withFlags({ a: { x: 1, b: 2 } })
+    const sibling = withFlags({ a: { x: 1 }, b: 2 })
+    expect(computeConfigurationId(nested)).not.toBe(computeConfigurationId(sibling))
+  })
 })

@@ -51,6 +51,7 @@ function mixValue(lanes: Lanes, value: unknown): void {
       mixString(lanes, key)
       mixValue(lanes, record[key])
     }
+    mix(lanes, 12)
   }
 }
 
