@@ -1,5 +1,5 @@
 import { AsnConvert } from '@peculiar/asn1-schema'
-import { Certificate, ExtendedKeyUsage, KeyUsage, SubjectKeyIdentifier } from '@peculiar/asn1-x509'
+import { Certificate, ExtendedKeyUsage, SubjectKeyIdentifier } from '@peculiar/asn1-x509'
 import type { VerificationFailure } from '../controller'
 import { R1_ROOT } from './endpoints'
 import r1 from './root.json'
@@ -11,7 +11,6 @@ import r1 from './root.json'
  */
 
 export const MAX_CERTIFICATE = 4096
-const ANY_EXTENDED_KEY_USAGE = '2.5.29.37.0'
 /** An EKU, when present, contains codeSigning, as libdd-rc `required_if_present(codeSigning)` checks it. */
 const CODE_SIGNING = '1.3.6.1.5.5.7.3.3'
 /** libdd-rc: an SKI and an AKI keyIdentifier have 16 to 64 bytes. */
@@ -52,19 +51,14 @@ export type ChainRule =
   | 'leaf-site-host'
   | 'leaf-eku'
   | 'leaf-basic-constraints'
-  | 'leaf-key-usage'
   | 'leaf-lifetime'
-  | 'intermediate-san'
   | 'intermediate-eku'
   | 'intermediate-basic-constraints'
   | 'intermediate-path-length'
-  | 'intermediate-key-usage'
   | 'root-eku'
-  | 'root-path-length'
   | 'chain-link'
   | 'chain-root'
   | 'chain-name'
-  | 'validity-containment'
   | 'unsupported-site'
   | 'missing-anchor'
   | 'unavailable-crypto'
@@ -133,42 +127,84 @@ function content(der: Uint8Array, offset: number): [number, number] {
   }
   return [start, start + length]
 }
-/** RFC 5280 section 4.2.1.6 preferred name syntax: labels of 1 to 63 letters, digits and hyphens, no hyphen at either end. */
-const DNS_LABEL = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
-const DNS_NAME = new RegExp(`^${DNS_LABEL}(?:\\.${DNS_LABEL})*$`)
+/** A DNS label as webpki reads it: 1 to 63 letters, digits, hyphens and `_`, no hyphen at either end. */
+const DNS_LABEL = /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/
 /**
- * The [2]-tagged dNSName strings of the SEQUENCE in `der`, lowercase. With `subtrees`, each item is a GeneralSubtree
- * with a base only, inside the [0] permitted subtrees of nameConstraints (critical, permitted only).
+ * The lowercase dNSName at `offset`, as webpki reads it: at most 253 ASCII bytes of DNS labels. A leaf SAN entry can
+ * start with a `*` label. A nameConstraints subtree (`subtree`) cannot, but it can be empty (every name) or start with
+ * a dot (the names below it).
  */
-function dnsNames(der: Uint8Array, subtrees: boolean, rule: ChainRule): string[] {
-  let [offset, end] = content(der, 0)
-  requireCondition(der[0] === 48 && end === der.length, rule)
-  if (subtrees) {
-    requireCondition(der[offset] === 160 && content(der, offset)[1] === end, rule)
-    offset = content(der, offset)[0]
-  }
+function dnsName(der: Uint8Array, offset: number, subtree: boolean, rule: ChainRule): string {
+  const [start, end] = content(der, offset)
+  const raw = der.slice(start, end)
+  requireCondition(raw.length <= 253 && raw.every((byte) => byte < 128), rule)
+  const name = String.fromCharCode(...raw).toLowerCase()
+  let labels = name
+  if (subtree) {
+    if (name === '') return name
+    if (name.startsWith('.')) labels = name.slice(1)
+  } else if (name.startsWith('*.')) labels = name.slice(2)
+  requireCondition(
+    labels.split('.').every((label) => DNS_LABEL.test(label)),
+    rule
+  )
+  return name
+}
+/** The dNSName entries of the leaf SAN: one or more entries, each dNSName valid. Other name types are not read. */
+function subjectAltNames(der: Uint8Array): string[] {
+  const [start, end] = content(der, 0)
+  requireCondition(der[0] === 0x30 && end === der.length && start < end, 'leaf-san')
   const names: string[] = []
-  while (offset < end) {
-    let [start, next] = content(der, offset)
-    if (subtrees) {
-      requireCondition(der[offset] === 48 && content(der, start)[1] === next, rule)
-      offset = start
-      start = content(der, offset)[0]
-    }
-    requireCondition(der[offset] === 130, rule)
-    const name = String.fromCharCode(...der.slice(start, next)).toLowerCase()
-    // At most 253 octets. No wildcard and no `_`, in the SAN and in a subtree: stricter than webpki (`_`).
-    requireCondition(name.length <= 253 && DNS_NAME.test(name), rule)
-    names.push(name)
-    offset = next
+  for (let offset = start; offset < end; offset = content(der, offset)[1]) {
+    if (der[offset] === 0x82) names.push(dnsName(der, offset, false, 'leaf-san'))
   }
-  requireCondition(names.length > 0, rule)
   return names
 }
-/** Bounded DER validation before the standard X.509 schema parser. Reject BER and nonminimal primitives. */
-function checkDer(bytes: Uint8Array): void {
+/**
+ * The permitted and excluded dNSName subtrees of a nameConstraints, as webpki reads it. `permitted` is undefined when
+ * there is no permitted dNSName subtree: a subtree of another name type does not constrain a DNS name. A subtree with
+ * a minimum or a maximum is a reject.
+ */
+function nameConstraints(der: Uint8Array): { permitted?: string[]; excluded: string[] } {
+  const [start, end] = content(der, 0)
+  requireCondition(der[0] === 0x30 && end === der.length, 'name-constraints')
+  for (let part = start; part < end; part = content(der, part)[1]) {
+    requireCondition(der[part] === 0xa0 || der[part] === 0xa1, 'name-constraints')
+  }
+  let permitted: string[] | undefined
+  const excluded: string[] = []
+  for (let part = start; part < end; part = content(der, part)[1]) {
+    const [partStart, partEnd] = content(der, part)
+    const names: string[] = []
+    for (let subtree = partStart; subtree < partEnd; subtree = content(der, subtree)[1]) {
+      const [base, subtreeEnd] = content(der, subtree)
+      requireCondition(
+        der[subtree] === 0x30 && base < subtreeEnd && content(der, base)[1] === subtreeEnd,
+        'name-constraints'
+      )
+      if (der[base] === 0x82) names.push(dnsName(der, base, true, 'name-constraints'))
+    }
+    if (der[part] === 0xa1) excluded.push(...names)
+    else if (names.length > 0) permitted = (permitted ?? []).concat(names)
+  }
+  return { permitted, excluded }
+}
+/** webpki: an empty subtree has every name, and `.x` has the names below x. */
+export function inSubtree(name: string, subtree: string): boolean {
+  if (subtree === '' || subtree.startsWith('.')) return name.endsWith(subtree)
+  return name === subtree || name.endsWith(`.${subtree}`)
+}
+/** The position of the serial number in a certificate: item 1 of the TBSCertificate (item 0). */
+const SERIAL = '.0.1'
+/**
+ * Bounded DER validation before the standard X.509 schema parser. Reject BER and nonminimal primitives. Without
+ * `times`, a UTCTime or GeneralizedTime is not checked: libdd-rc does not read the time form inside an extension or in
+ * the pinned root. With `certificate`, the serial INTEGER may have a redundant leading octet, as webpki and x509-parser
+ * accept it.
+ */
+function checkDer(bytes: Uint8Array, times = true, certificate = false): void {
   let nodes = 0
-  function read(start: number, limit: number, depth: number): number {
+  function read(start: number, limit: number, depth: number, path = ''): number {
     encoding(depth <= 24 && ++nodes <= 512 && start + 2 <= limit)
     const tag = bytes[start++]
     encoding((tag & 31) !== 31)
@@ -186,8 +222,8 @@ function checkDer(bytes: Uint8Array): void {
       // Only SEQUENCE/SET are constructed universal types in this restricted profile.
       encoding((tag & 192) !== 0 || tag === 48 || tag === 49)
       let previous: Uint8Array | undefined
-      while (start < end) {
-        const next = read(start, end, depth + 1)
+      for (let index = 0; start < end; index++) {
+        const next = read(start, end, depth + 1, `${path}.${index}`)
         if (tag === 49) {
           const item = bytes.slice(start, next)
           if (previous) {
@@ -205,6 +241,7 @@ function checkDer(bytes: Uint8Array): void {
       encoding(
         length > 0 &&
           !(
+            !(certificate && path === SERIAL) &&
             length > 1 &&
             ((bytes[start] === 0 && !(bytes[start + 1] & 128)) || (bytes[start] === 255 && bytes[start + 1] & 128))
           )
@@ -219,7 +256,7 @@ function checkDer(bytes: Uint8Array): void {
     } else if (tag === 6) {
       encoding(length > 0 && !(bytes[end - 1] & 128))
       for (let i = start; i < end; i++) encoding(bytes[i] !== 128 || (i > start && !!(bytes[i - 1] & 128)))
-    } else if (tag === 23 || tag === 24) {
+    } else if ((tag === 23 || tag === 24) && times) {
       const value = String.fromCharCode(...bytes.slice(start, end))
       encoding((tag === 23 ? /^[0-9]{12}Z$/ : /^[0-9]{14}Z$/).test(value))
       const full = tag === 23 ? (Number(value.slice(0, 2)) >= 50 ? '19' : '20') + value : value
@@ -234,6 +271,24 @@ function checkDer(bytes: Uint8Array): void {
     return end
   }
   encoding(read(0, bytes.length, 0) === bytes.length)
+}
+/** The DER encodings of the items of the constructed value at the start of `der`, which is minimal DER. */
+function items(der: Uint8Array): Uint8Array[] {
+  const [start, end] = content(der, 0)
+  const result: Uint8Array[] = []
+  for (let offset = start; offset < end; offset = content(der, offset)[1]) {
+    result.push(der.slice(offset, content(der, offset)[1]))
+  }
+  return result
+}
+/** Two minimal DER certificates have the same items, except the validity (TBSCertificate item 4). */
+function equalExceptValidity(a: Uint8Array, b: Uint8Array): boolean {
+  const fields = (der: Uint8Array) => {
+    const [tbs, ...rest] = items(der)
+    return [...items(tbs), ...rest]
+  }
+  const [left, right] = [fields(a), fields(b)]
+  return left.length === right.length && left.every((item, index) => index === 4 || equal(item, right[index]))
 }
 /** An extension value that checkDer has accepted, as `schema`. A schema or round-trip failure is `rule`. */
 function parseDer<T>(bytes: Uint8Array, schema: new () => T, rule: ChainRule): T {
@@ -294,18 +349,6 @@ export function ecdsaSignature(der: Uint8Array): Uint8Array | undefined {
 }
 
 /**
- * X.690 11.2.2: a DER named-bit list omits every trailing zero bit. The schema serializer keeps the input
- * bytes, so check minimality directly: the lowest bit kept is set, or the list is empty.
- */
-function minimalNamedBits(der: Uint8Array): boolean {
-  if (der.length < 3 || der[0] !== 3 || der[1] !== der.length - 2) return false
-  const unused = der[2]
-  if (der.length === 3) return unused === 0
-  const last = der[der.length - 1]
-  return unused <= 7 && ((last >> unused) & 1) === 1
-}
-
-/**
  * basicConstraints: SEQUENCE { cA BOOLEAN DEFAULT FALSE, pathLenConstraint INTEGER OPTIONAL }, strict DER. The ASN.1
  * library gives a 4-byte or longer INTEGER as a string, and encodes 2^63 and more as an empty INTEGER, so its round
  * trip rejects valid large values. A pathLenConstraint above Number.MAX_SAFE_INTEGER becomes Number.MAX_SAFE_INTEGER:
@@ -347,14 +390,11 @@ export interface DecodedCertificate {
 }
 export interface ParsedCertificate extends DecodedCertificate {
   ski: Uint8Array
-  /** Required on the leaf and each intermediate, optional on the anchor. */
-  aki?: Uint8Array
-  /** Decoded basicConstraints pathLenConstraint, when present. */
-  pathLength?: number
+  aki: Uint8Array
   /** Leaf only: the lowercase SAN dNSNames. */
   names?: string[]
-  /** Intermediate only: the lowercase permitted dNSName subtrees of nameConstraints. */
-  permitted?: string[]
+  /** Intermediate or anchor only: the lowercase dNSName subtrees of nameConstraints, when it has them. */
+  constraints?: { permitted?: string[]; excluded: string[] }
 }
 export type Role = 'leaf' | 'intermediate' | 'anchor'
 
@@ -395,10 +435,13 @@ const KNOWN_EXTENSIONS = ['2.5.29.19', '2.5.29.15', '2.5.29.37', '2.5.29.14', '2
 /** Policy mappings, policy constraints and inhibitAnyPolicy. */
 const FORBIDDEN_EXTENSIONS = ['2.5.29.33', '2.5.29.36', '2.5.29.54']
 
-/** The encoding rules: one strict-DER ECDSA P-256 SHA-256 X.509 v3 certificate with extensions. */
-export function decodeCertificate(der: Uint8Array): DecodedCertificate {
+/**
+ * The encoding rules: one strict-DER ECDSA P-256 SHA-256 X.509 v3 certificate with extensions. With `anchor`, the
+ * validity is not checked, as webpki does not check the validity of a trust anchor.
+ */
+export function decodeCertificate(der: Uint8Array, anchor = false): DecodedCertificate {
   requireCondition(der.length > 0 && der.length <= MAX_CERTIFICATE, 'certificate-size')
-  checkDer(der)
+  checkDer(der, !anchor, true)
   let certificate: Certificate
   try {
     // checkDer bounds the nodes as the reference reader: 512, without the nested extension values. The library
@@ -407,18 +450,17 @@ export function decodeCertificate(der: Uint8Array): DecodedCertificate {
       berOptions: { maxDepth: 24, maxNodes: MAX_CERTIFICATE, maxContentLength: MAX_CERTIFICATE },
     })
     // The library preserves raw TBS bytes. Reconstruct without that shortcut so the full DER/schema is checked.
-    encoding(
-      equal(
-        der,
-        AsnConvert.serialize(
-          new Certificate({
-            tbsCertificate: certificate.tbsCertificate,
-            signatureAlgorithm: certificate.signatureAlgorithm,
-            signatureValue: certificate.signatureValue,
-          })
-        )
+    const serialized = new Uint8Array(
+      AsnConvert.serialize(
+        new Certificate({
+          tbsCertificate: certificate.tbsCertificate,
+          signatureAlgorithm: certificate.signatureAlgorithm,
+          signatureValue: certificate.signatureValue,
+        })
       )
     )
+    // The library re-encodes a time in its own form, so the unchecked validity of an anchor does not round trip.
+    encoding(anchor ? equalExceptValidity(der, serialized) : equal(der, serialized))
   } catch (error) {
     if (error instanceof ChainError) throw error
     throw new ChainError('certificate-encoding')
@@ -446,7 +488,7 @@ export function decodeCertificate(der: Uint8Array): DecodedCertificate {
   )
   const notBefore = tbs.validity.notBefore.getTime().getTime() / 1000
   const notAfter = tbs.validity.notAfter.getTime().getTime() / 1000
-  encoding(Number.isSafeInteger(notBefore) && Number.isSafeInteger(notAfter) && notBefore < notAfter)
+  encoding(anchor || (Number.isSafeInteger(notBefore) && Number.isSafeInteger(notAfter) && notBefore <= notAfter))
   return { certificate, notBefore, notAfter }
 }
 
@@ -464,7 +506,7 @@ export function bundledRoot(root: string): BundledRoot | undefined {
     try {
       const der = decodeBase64(root === R1_ROOT ? r1.certificateDerBase64 : root, Number.MAX_SAFE_INTEGER)
       try {
-        value = decodeCertificate(der)
+        value = decodeCertificate(der, true)
       } catch (error) {
         if (!(error instanceof ChainError)) throw error
         value = error
@@ -478,27 +520,28 @@ export function bundledRoot(root: string): BundledRoot | undefined {
 }
 
 /**
- * The extension and role rules, in the corpus reference order. `index` is the intermediate position (0 issued the
- * leaf); for the anchor, it is the intermediate count.
+ * The extension and role rules, in the corpus reference order, as libdd-rc applies them. `index` is the intermediate
+ * position (0 issued the leaf).
  */
 export function checkProfile(decoded: DecodedCertificate, role: Role, index = 0): ParsedCertificate {
   const extensions = new Map<string, Extension>()
   for (const extension of decoded.certificate.tbsCertificate.extensions!) {
     encoding(!extensions.has(extension.extnID))
     // libdd-rc reads only the start of the AKI (see authorityKeyIdentifier), so its other bytes have no DER rule.
-    if (extension.extnID !== '2.5.29.35') checkDer(new Uint8Array(extension.extnValue.buffer))
-    requireCondition(!FORBIDDEN_EXTENSIONS.includes(extension.extnID), 'unsupported-constraint')
+    // libdd-rc does not read the time form inside an extension.
+    if (extension.extnID !== '2.5.29.35') checkDer(new Uint8Array(extension.extnValue.buffer), false)
+    // webpki ignores a policy extension that is not critical, as libdd-rc does.
+    requireCondition(!extension.critical || !FORBIDDEN_EXTENSIONS.includes(extension.extnID), 'unsupported-constraint')
     requireCondition(!extension.critical || KNOWN_EXTENSIONS.includes(extension.extnID), 'critical-extension')
     extensions.set(extension.extnID, extension)
   }
   const value = extensionValue
   const basic = extensions.get('2.5.29.19'),
-    usage = extensions.get('2.5.29.15'),
     eku = extensions.get('2.5.29.37'),
     skiExtension = extensions.get('2.5.29.14'),
     akiExtension = extensions.get('2.5.29.35'),
     san = extensions.get('2.5.29.17'),
-    constraints = extensions.get('2.5.29.30')
+    nameConstraintsExtension = extensions.get('2.5.29.30')
   let ski: Uint8Array | undefined
   if (skiExtension) {
     ski = new Uint8Array(parseDer(value(skiExtension), SubjectKeyIdentifier, 'key-identifier').buffer)
@@ -509,75 +552,54 @@ export function checkProfile(decoded: DecodedCertificate, role: Role, index = 0)
     aki = authorityKeyIdentifier(value(akiExtension))
     requireCondition(keyIdentifier(aki), 'key-identifier')
   }
-  // RC profile: nameConstraints only on an intermediate, critical (RFC 5280 section 4.2.1.10), permitted only.
-  let permitted: string[] | undefined
-  if (constraints) {
-    requireCondition(role === 'intermediate' && constraints.critical, 'name-constraints')
-    permitted = dnsNames(value(constraints), true, 'name-constraints')
-  }
+  // libdd-rc applies the nameConstraints of each intermediate and of the pinned root, critical or not. It does not
+  // apply those of the leaf.
+  const constraints =
+    nameConstraintsExtension && role !== 'leaf' ? nameConstraints(value(nameConstraintsExtension)) : undefined
   let names: string[] | undefined
   if (role === 'leaf') {
     requireCondition(san, 'leaf-san')
-    names = dnsNames(value(san), false, 'leaf-san')
+    names = subjectAltNames(value(san))
   }
-  // An intermediate has no SAN, critical or not. The SAN of the pinned root is not checked.
-  requireCondition(role !== 'intermediate' || !san, 'intermediate-san')
   const ekuRule = role === 'leaf' ? 'leaf-eku' : role === 'intermediate' ? 'intermediate-eku' : 'root-eku'
   const purposes = eku && parseDer(value(eku), ExtendedKeyUsage, ekuRule)
   requireCondition(!purposes || purposes.length > 0, ekuRule)
-  // KeyUsage is a named-bit list: DER omits every trailing zero bit, so the value is fixed for each role.
-  const keyUsage = (bits: number[]) => usage?.critical && equal(value(usage), new Uint8Array(bits))
-  let pathLength: number | undefined
+  // libdd-rc does not check the keyUsage of any certificate, nor the basicConstraints or the EKU of the pinned root.
   if (role === 'leaf') {
-    // An optional leaf basicConstraints is exactly the empty SEQUENCE (30 00): cA FALSE is the omitted default.
-    requireCondition(!basic || equal(value(basic), new Uint8Array([48, 0])), 'leaf-basic-constraints')
-    requireCondition(keyUsage([3, 2, 7, 128]), 'leaf-key-usage')
+    requireCondition(
+      !basic || !parseBasicConstraints(value(basic), 'leaf-basic-constraints').cA,
+      'leaf-basic-constraints'
+    )
     requireCondition(!purposes || purposes.includes(CODE_SIGNING), 'leaf-eku')
   } else if (role === 'intermediate') {
     requireCondition(basic, 'intermediate-basic-constraints')
-    const decoded = parseBasicConstraints(value(basic), 'intermediate-basic-constraints')
-    pathLength = decoded.pathLength
-    requireCondition(basic.critical && decoded.cA, 'intermediate-basic-constraints')
+    // libdd-rc accepts a basicConstraints that is not critical, and no pathLenConstraint.
+    const { cA, pathLength } = parseBasicConstraints(value(basic), 'intermediate-basic-constraints')
+    requireCondition(cA, 'intermediate-basic-constraints')
     // Decode pathLenConstraint; never compare fixed bytes. Intermediate i has i CAs below it, so pathLen >= i.
     requireCondition(
-      pathLength !== undefined && pathLength >= index && pathLength <= MAX_PATH_LENGTH,
+      pathLength === undefined || (pathLength >= index && pathLength <= MAX_PATH_LENGTH),
       'intermediate-path-length'
     )
-    requireCondition(keyUsage([3, 2, 1, 6]), 'intermediate-key-usage')
     requireCondition(!purposes || purposes.includes(CODE_SIGNING), 'intermediate-eku')
-  } else {
-    if (basic) {
-      pathLength = parseBasicConstraints(value(basic), 'root-path-length').pathLength
-      requireCondition(
-        pathLength === undefined || (pathLength >= index && pathLength <= MAX_PATH_LENGTH),
-        'root-path-length'
-      )
-    }
-    // The anchor keyUsage is not fixed, but it is a minimal named-bit list.
-    if (usage) {
-      parseDer(value(usage), KeyUsage, 'certificate-encoding')
-      encoding(minimalNamedBits(value(usage)))
-    }
-    // webpki does not check the EKU of a trust anchor. The profile accepts codeSigning or anyExtendedKeyUsage.
-    requireCondition(
-      !purposes || purposes.some((purpose) => [CODE_SIGNING, ANY_EXTENDED_KEY_USAGE].includes(purpose)),
-      'root-eku'
-    )
   }
-  // libdd-rc: the leaf and each intermediate have an SKI and an AKI. The anchor needs only an SKI.
-  requireCondition(ski && (role === 'anchor' || aki), 'key-identifier')
-  return { ...decoded, ski, aki, pathLength, names, permitted }
+  // libdd-rc: every certificate, the pinned root included, has an SKI and an AKI.
+  requireCondition(ski && aki, 'key-identifier')
+  return { ...decoded, ski, aki, names, constraints }
 }
 
 /** decodeCertificate, then checkProfile: the rules of one certificate on its own. */
 export function parseCertificate(der: Uint8Array, role: Role, index = 0): ParsedCertificate {
-  return checkProfile(decodeCertificate(der), role, index)
+  return checkProfile(decodeCertificate(der, role === 'anchor'), role, index)
 }
 
-/** RFC 5280 section 4.1.2.2: a positive, non-zero serial of 1 to 20 content octets. checkDer has checked minimal DER. */
+/**
+ * A serial of 1 to 20 content octets, as libdd-rc requires. A serial of 0 or a negative serial is accepted, as in
+ * libdd-rc (RFC 5280 section 4.1.2.2 asks certificate users to tolerate them), and so is a redundant leading octet.
+ */
 export function validSerial({ certificate }: DecodedCertificate): boolean {
   const serial = new Uint8Array(certificate.tbsCertificate.serialNumber)
-  return serial.length >= 1 && serial.length <= 20 && !(serial[0] & 0x80) && serial.some((byte) => byte !== 0)
+  return serial.length >= 1 && serial.length <= 20
 }
 
 /**
@@ -608,8 +630,8 @@ export async function importPublicKey(certificate: DecodedCertificate, rule: Cha
 
 /**
  * One link, in the corpus order: the ECDSA P-256 SHA-256 signature of `parent` on `child` (`chain-link`, or
- * `chain-root` for the bundled root), the issuer name (`chain-name`; `chain-root` for the root), AKI = issuer SKI
- * (`key-identifier`), and the validity nesting (`validity-containment`).
+ * `chain-root` for the bundled root), then the issuer name (`chain-name`; `chain-root` for the root). The path is built
+ * from AKI to SKI, and libdd-rc does not nest the validity periods.
  */
 export async function verifyChild(
   child: ParsedCertificate,
@@ -635,6 +657,4 @@ export async function verifyChild(
     ),
     rule === 'chain-root' ? rule : 'chain-name'
   )
-  requireCondition(equal(child.aki!, parent.ski), 'key-identifier')
-  requireCondition(child.notBefore >= parent.notBefore && child.notAfter <= parent.notAfter, 'validity-containment')
 }

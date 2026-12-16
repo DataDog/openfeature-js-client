@@ -16,17 +16,17 @@ import { bytes, type Case, CORPUS_DIRECTORY, loadCases, useNodeWebCrypto } from 
 
 /** SHA-256 of each case file at the pinned commit. Update with the files, after a review of the changes. */
 const FILES: Record<string, { sha256: string; cases: number }> = {
-  'v1-alg-mixed.json': { sha256: '295c6425484a2c857096c1d91add09ac8abe97410c62b14c3e2b3e4a87b7b48e', cases: 81 },
-  'v1-cert-ecdsa.json': { sha256: '969f011dd13a22102f67223dec24d8f2315512b22de00874ebda607b80f8485b', cases: 11 },
-  'v1-der.json': { sha256: '5346fad154a96df36a9f06f87beb37b32c709ba2ec5be622fc07a7f665fcd197', cases: 97 },
-  'v1-fuzz-regressions.json': { sha256: '35f32e25594e2ebbf0f318325fc150ac6d433b4a579b77251b901259a4de484d', cases: 83 },
-  'v1-integers.json': { sha256: 'befb8ab02da65d27dfef178c91d20cbedc3723591be18521c403fcaefece06d0', cases: 63 },
-  'v1-limbo.json': { sha256: '88426134267af31abd28fff71a1834a3a7d4b26d5b18ff846de7f759ab606fc8', cases: 297 },
-  'v1-rc-profile.json': { sha256: 'cf335afddc0f5a42055135519132d3f951e34f3a311af1595332f47cfb5ea9c8', cases: 131 },
-  'v1-rules.json': { sha256: '5d51463b6dac79042b95adadda1f277420af30063f1f395398b50b1c2d5ed70b', cases: 95 },
-  'v1-validity.json': { sha256: '51f62568c6da7e86114abe4332bcf4ff607ff3c7670fcbd7c62fb81f370cee6d', cases: 32 },
+  'v1-alg-mixed.json': { sha256: '73fe06adea12759dc79fa4577da1cd023bdeeaf3c9674550084e7f759b699589', cases: 17 },
+  'v1-cert-ecdsa.json': { sha256: '1f6641ce69585817d9a9172e1dfc3fe2b9b210a7bb398afafe8d6edc91b1ac7c', cases: 11 },
+  'v1-der.json': { sha256: '71752e29233907196cb3396775c163b7988153e42189f9c581a055fd4ae82cea', cases: 97 },
+  'v1-fuzz-regressions.json': { sha256: 'bf8ba24f5139fd28c54538f02dca6f68a862e6549e59c4113e5fda89a0091c68', cases: 6 },
+  'v1-integers.json': { sha256: '6916c1e847dee33826073eaca58263ca15dc05fb3a34ccf20140ad5cf299d112', cases: 63 },
+  'v1-limbo.json': { sha256: '41b548aa59eea304c0b19a426b0a0e96d574f728cc809d98078f73c10e74563c', cases: 4 },
+  'v1-rc-profile.json': { sha256: 'd7420758a72431e914bc677c9b125d8fd19a25ee19beeb65034ea18528101d0e', cases: 131 },
+  'v1-rules.json': { sha256: '6d545cdba4cdb3c707ecd7c2b4fd6dd879b34eb49b58b7893aa09d0e8db9ac2d', cases: 95 },
+  'v1-validity.json': { sha256: '6b60753a765f4956332167a52e28663252cc4156762c9ff787f04903bad2ff1e', cases: 32 },
   'v1-wycheproof-p1363.json': {
-    sha256: 'db437ab9399e92e1d70e3199dc1c80d92e219f3823d0e23fd05c59cd8ebf1871',
+    sha256: '15ccddd0c099361cb0a87e58732acda9ffbd321e9bb73aef315729a14fbd3494',
     cases: 262,
   },
 }
@@ -50,7 +50,7 @@ async function run(vector: Case) {
   )
 }
 
-test('the case files match the pinned hashes and counts: 1,152 cases', () => {
+test('the case files match the pinned hashes and counts: 718 cases', () => {
   expect(
     readdirSync(CORPUS_DIRECTORY)
       .filter((name) => name.endsWith('.json'))
@@ -61,7 +61,7 @@ test('the case files match the pinned hashes and counts: 1,152 cases', () => {
     expect([name, createHash('sha256').update(raw).digest('hex')]).toEqual([name, sha256])
     expect([name, JSON.parse(raw.toString()).cases.length]).toEqual([name, cases])
   }
-  expect(Object.values(FILES).reduce((total, { cases }) => total + cases, 0)).toBe(1152)
+  expect(Object.values(FILES).reduce((total, { cases }) => total + cases, 0)).toBe(718)
 })
 
 test.each(Object.entries(FILES))('loadCases returns every case of %s', (name, { cases }) => {

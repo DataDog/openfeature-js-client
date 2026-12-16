@@ -11,6 +11,7 @@ import {
   decodeCertificate,
   equal,
   importPublicKey,
+  inSubtree,
   type ParsedCertificate,
   requireCondition,
   spkiPin,
@@ -128,7 +129,7 @@ const identifierKey = (identifier: Uint8Array) =>
  * libdd-rc caches each sent certificate by its SKI (a later one replaces an earlier one with the same SKI). From the
  * leaf, it follows each AKI to the cached certificate with that SKI, until an AKI is the SKI of the pinned root. So
  * the sent order does not matter, a copy of the root is not used, and a certificate off the path is not checked.
- * Then: each link, the names, the leaf lifetime, the time and the serials.
+ * Then: each link, the name constraints and the site host, the leaf lifetime, the time and the serials.
  */
 async function checkPath(
   leafDer: Uint8Array,
@@ -171,37 +172,46 @@ async function checkPath(
   requireCondition(!cache.has(identifierKey(leaf.ski)), 'key-identifier')
   const intermediates: ParsedCertificate[] = []
   let current = leaf
-  // checkProfile requires an AKI on the leaf and on each intermediate.
-  let anchor = anchorFor(current.aki!)
+  let anchor = anchorFor(current.aki)
   while (!anchor) {
     requireCondition(intermediates.length < MAX_INTERMEDIATES, 'chain-count')
-    const issuer = cache.get(identifierKey(current.aki!))
+    const issuer = cache.get(identifierKey(current.aki))
     if (!issuer && undecoded) throw undecoded
     requireCondition(issuer, 'key-identifier')
     current = checkProfile(issuer, 'intermediate', intermediates.length)
     intermediates.push(current)
-    anchor = anchorFor(current.aki!)
+    anchor = anchorFor(current.aki)
   }
-  const path = [leaf, ...intermediates, checkProfile(anchor.decoded, 'anchor', intermediates.length)]
+  const path = [leaf, ...intermediates, checkProfile(anchor.decoded, 'anchor')]
   for (let index = 0; index + 1 < path.length; index++) {
     await verifyChild(path[index], path[index + 1], index + 2 === path.length ? 'chain-root' : 'chain-link')
   }
-  // Each SAN name is inside one permitted subtree of each name-constrained intermediate.
-  requireCondition(
-    intermediates.every(
-      ({ permitted }) =>
-        !permitted || leaf.names!.every((name) => permitted.some((tree) => name === tree || name.endsWith(`.${tree}`)))
-    ),
-    'name-constraints-permitted'
-  )
-  requireCondition(leaf.names!.includes(host), 'leaf-site-host')
+  // RFC 5280 section 4.2.1.10: each leaf dNSName is inside one of the permitted subtrees, and in no excluded subtree,
+  // of each CA that has nameConstraints: the intermediates and the pinned root.
+  const names = leaf.names!
+  for (const { constraints } of path.slice(1)) {
+    if (!constraints) continue
+    const { permitted, excluded } = constraints
+    requireCondition(
+      names.every(
+        (name) =>
+          (!permitted || permitted.some((tree) => inSubtree(name, tree))) &&
+          !excluded.some((tree) => inSubtree(name, tree))
+      ),
+      'name-constraints-permitted'
+    )
+  }
+  requireCondition(names.includes(host), 'leaf-site-host')
   // A leaf lives at most 120 days, plus 5 min of backdating, until the leaf rotator ships. Leaf only.
   requireCondition(leaf.notAfter - leaf.notBefore <= MAX_LEAF_LIFETIME_SECONDS, 'leaf-lifetime')
-  // not_before <= now < not_after, not_before <= created, expires <= not_after, for every certificate.
+  // not_before <= now <= not_after (RFC 5280 section 4.1.2.5 includes notAfter), not_before <= created and
+  // expires <= not_after, for the leaf and each intermediate. webpki does not check the validity of a trust anchor.
   requireCondition(
-    path.every(
-      ({ notBefore, notAfter }) => now >= notBefore && now < notAfter && created >= notBefore && expires <= notAfter
-    ),
+    path
+      .slice(0, -1)
+      .every(
+        ({ notBefore, notAfter }) => now >= notBefore && now <= notAfter && created >= notBefore && expires <= notAfter
+      ),
     'certificate-time'
   )
   requireCondition(path.every(validSerial), 'certificate-serial')

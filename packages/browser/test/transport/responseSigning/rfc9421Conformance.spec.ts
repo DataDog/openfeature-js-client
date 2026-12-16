@@ -15,10 +15,10 @@ import { checkResponse, verifySignature } from '../../../src/transport/responseS
 
 const directory = join(__dirname, '../../ffe-response-signing-v1-data/response-signing/v1')
 /**
- * ffe-system-test-data#95 at 97dbcf6c9a042de4ab6740ee95daffdff44d10ab. Update with the submodule pin, after a review of
+ * ffe-system-test-data#95 at 1cbbae5732df4fd954378079471ac0bc0ac02f53. Update with the submodule pin, after a review of
  * the corpus changes.
  */
-const MANIFEST_SHA256 = '1dec437f6f48ffe11bce0d4e7330267ed290caa0a8a8b28664ade03bad01a2a8'
+const MANIFEST_SHA256 = '19ad69f053465572f4570e7ec0f197a1d8ceff526bffc363173d7a4eda73a9d9'
 /** The chain rules of PROFILE.md rule 8, which the caller checks after the RFC 9421 verifier. */
 const CHAIN_RULES = new Set([
   'certificate-encoding',
@@ -30,22 +30,17 @@ const CHAIN_RULES = new Set([
   'critical-extension',
   'intermediate-basic-constraints',
   'intermediate-eku',
-  'intermediate-key-usage',
   'intermediate-path-length',
-  'intermediate-san',
   'key-identifier',
   'leaf-basic-constraints',
   'leaf-eku',
-  'leaf-key-usage',
   'leaf-lifetime',
   'leaf-san',
   'leaf-site-host',
   'name-constraints',
   'name-constraints-permitted',
   'root-eku',
-  'root-path-length',
   'unsupported-constraint',
-  'validity-containment',
 ])
 
 interface Case {
