@@ -46,13 +46,27 @@ function mixValue(lanes: Lanes, value: unknown): void {
   } else {
     mix(lanes, 9)
     const record = value as Record<string, unknown>
+    const isMessage = '$typeName' in record
     for (const key in record) {
-      if (key === '$typeName' || record[key] === undefined) continue
+      const field = record[key]
+      if (key === '$typeName' || field === undefined || (isMessage && isProtoDefault(field))) continue
       mixString(lanes, key)
-      mixValue(lanes, record[key])
+      mixValue(lanes, field)
     }
     mix(lanes, 12)
   }
+}
+
+// Protobuf encoding omits default values, so the walk skips them too. A field added to the schema with its default
+// value then leaves every ID unchanged.
+function isProtoDefault(field: unknown): boolean {
+  if (field === '' || field === 0 || field === false || field === BigInt(0)) return true
+  if (field instanceof Uint8Array || Array.isArray(field)) return field.length === 0
+  if (typeof field === 'object' && field !== null && !('$typeName' in field)) {
+    for (const _ in field) return false
+    return true
+  }
+  return false
 }
 
 function finish({ h1, h2 }: Lanes): string {

@@ -89,4 +89,24 @@ describe('computeConfigurationId', () => {
     const sibling = withFlags({ a: { x: 1 }, b: 2 })
     expect(computeConfigurationId(nested)).not.toBe(computeConfigurationId(sibling))
   })
+
+  it('keeps the ID when a protobuf field is added with its default value', () => {
+    const base = rules()
+    const withDefaults: FlagsConfiguration = {
+      rules: {
+        ...base.rules!,
+        response: {
+          ...base.rules!.response,
+          addedString: '',
+          addedNumber: 0,
+          addedFlag: false,
+          addedMap: {},
+          addedList: [],
+        },
+      } as never,
+    }
+    expect(computeConfigurationId(withDefaults)).toBe(computeConfigurationId(base))
+    const withValue = { rules: { ...base.rules!, response: { ...base.rules!.response, addedNumber: 1 } } } as never
+    expect(computeConfigurationId(withValue)).not.toBe(computeConfigurationId(base))
+  })
 })

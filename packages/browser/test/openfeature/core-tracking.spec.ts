@@ -315,7 +315,7 @@ describe('DatadogCoreProvider tracking', () => {
     const second = client.getBooleanDetails('test-flag', false)
     expect(hash).toHaveBeenCalledTimes(1)
     // Pinned: changing the algorithm changes every ID and re-exposes each (flag, subject) once.
-    expect(first.flagMetadata.__dd_core_configuration_id).toBe('e429ca52aa508016')
+    expect(first.flagMetadata.__dd_core_configuration_id).toBe('3d9af1f7a040667f')
     expect(second.flagMetadata.__dd_core_configuration_id).toBe(first.flagMetadata.__dd_core_configuration_id)
 
     provider.setConfiguration({ rules: { ...rulesConfiguration.rules!, etag: 'other' } })
