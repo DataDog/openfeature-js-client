@@ -20,7 +20,7 @@
 
 **Usage Notes:**
 
-- The configuration ID in `__dd_core_configuration_id` is now 16 hexadecimal characters instead of 32. After you upgrade, each flag and subject sends one extra exposure on its next evaluation, because the stored exposure deduplication entries carry the old ID. Deduplication then resumes ([#544](https://github.com/DataDog/openfeature-js-client/pull/544)) [BROWSER]
+- The configuration ID in `__dd_core_configuration_id` is now 16 hexadecimal characters instead of 32. The ID no longer changes when the server returns the same configuration with its flags in a different order. After you upgrade, each flag and subject sends one extra exposure on its next evaluation, because the stored exposure deduplication entries carry the old ID. Deduplication then resumes ([#544](https://github.com/DataDog/openfeature-js-client/pull/544)) [BROWSER]
 - `DatadogProvider` and `DatadogCoreProvider` now fetch precomputed assignments from `compute.ff-cdn.<site>` instead of `preview.ff-cdn.<site>`. If your Content Security Policy `connect-src` directive or your network allowlist names `preview.ff-cdn.<site>`, add `compute.ff-cdn.<site>` before you upgrade. A `flaggingProxy` endpoint does not change. `experimentalResponseSigning` trusts both hosts ([#517](https://github.com/DataDog/openfeature-js-client/pull/517)) [BROWSER]
 
 ## @datadog/openfeature-node-server@2.10.1
