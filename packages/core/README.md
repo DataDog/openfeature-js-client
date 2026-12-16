@@ -38,6 +38,26 @@ the application's default with reason `ERROR` and error code `PARSE_ERROR`. Othe
 All allocations are checked before selection, including allocations after an unconditional match.
 This requirement does not change protobuf field-presence rules.
 
+## Rules evaluation boundaries
+
+Protobuf shard dimensions use unsigned 32-bit counts and bounds. Timestamp
+dimensions retain their wider range. Version core components use unsigned 64-bit
+decimal values and compare without conversion to JavaScript Numbers; numeric
+prerelease identifiers are not subject to that bound. An invalid attribute version
+does not match, while an invalid configured comparand produces a parse error.
+
+The evaluator computes an MD5 shard coordinate only when a reached split constrains
+that dimension. A selected range with neither endpoint does not need a targeting
+key. This does not define the key requirement for a bounded full-range shard.
+
+Number getters accept exactly representable integer values above
+`Number.MAX_SAFE_INTEGER`, including `9007199254740992`. A protobuf integer that
+cannot be represented exactly returns the caller default with `TYPE_MISMATCH`;
+the decoded flag remains present. JSON rules APIs accept already-parsed objects
+and evaluate the Number values supplied by the caller. They cannot recover digits
+lost by an upstream `JSON.parse()` or another numeric conversion. Preserve integer
+precision in the configuration producer and ingestion layer.
+
 ## Local Precomputation
 
 The `/rules-based` entry point exports `precomputeConfiguration(configuration, context, options?)` alongside the parsers and serializer. It resolves rules for one context into a precomputed-only configuration without network calls, provider initialization, or tracking. The Node package wraps this helper and adds `clientFingerprint` support for encoding flag-map keys; the core helper returns plaintext keys unless `options.obfuscation` is supplied. See its [local precomputation guide](../node-server/README.md#local-precomputation) for input validation, omission diagnostics, opt-out policy, and SSR safety constraints.

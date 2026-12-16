@@ -245,7 +245,7 @@ function isValidVariationValue(variationType: VariantType, value: unknown): bool
     case 'BOOLEAN':
       return typeof value === 'boolean'
     case 'INTEGER':
-      return typeof value === 'number' && Number.isSafeInteger(value)
+      return typeof value === 'number' && Number.isInteger(value) && value >= -(2 ** 63) && value < 2 ** 63
     case 'NUMERIC':
       return typeof value === 'number' && Number.isFinite(value)
     case 'STRING':
