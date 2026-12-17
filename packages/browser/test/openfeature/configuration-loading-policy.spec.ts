@@ -125,6 +125,21 @@ describe('configuration loading policy', () => {
     expect(readyHandler).toHaveBeenCalledTimes(1)
   })
 
+  it('waits for the fetch when a persisted entry has no assignment-token marker', async () => {
+    // Entries from earlier versions have no marker and may hold flags downloaded with an assignment token.
+    jest.spyOn(IndexedDBFlagsCache.prototype, 'get').mockResolvedValue(configuration())
+    const provider = create()
+    const completed = jest.fn()
+    const ready = provider.initialize(context).then(completed)
+    // Opening the exposure cache takes several macrotasks; an admitted entry would complete in that time.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(completed).not.toHaveBeenCalled()
+    network.resolve(response())
+    await ready
+    expect(provider['configurationSource']).toBe('network')
+    expect(evaluate(provider).value).toBe('blue')
+  })
+
   it('uses a matching persisted configuration while the request is pending', async () => {
     const cached = configuration()
     jest
