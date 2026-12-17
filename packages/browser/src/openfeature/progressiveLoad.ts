@@ -230,11 +230,11 @@ export function trackProgressiveLoad(
       if (!lateConfig?.precomputed) {
         host.lifecycleTelemetry?.providerError()
         degrade()
-        if (afterInitTimeout) {
+        if (afterInitTimeout && !keepsComplete) {
           const error = new GeneralError('The flag configuration stream ended before the initial flags')
           host.events.emit(ProviderEvents.Error, { error, message: error.message, errorCode: error.code })
         }
-        tracker.settle(afterInitTimeout && !host.flagsConfiguration ? 'failed' : 'cached')
+        tracker.settle(keepsComplete ? 'partial' : afterInitTimeout && !host.flagsConfiguration ? 'failed' : 'cached')
       } else if (lateConfig.progressiveLoad) {
         if (afterInitTimeout && !keepsComplete && host.configuration?.progressive?.readyWhen === 'initialFlagsLoaded') {
           if (await adopt(lateConfig, false)) await loadRest(lateConfig, false)
@@ -314,6 +314,8 @@ type Pending = {
   requestedAt: number
   assignmentToken: unknown
   keepsComplete?: boolean
+  /** Aborts the request this stream belongs to. */
+  abortFetch?: (reason: Error) => void
 }
 
 /** Keeps reading after the init timeout: the flags that make the provider ready move it from ERROR to READY. */
@@ -323,7 +325,7 @@ function continueAfterInitTimeout(
   flags: Promise<FlagsConfiguration | undefined>,
   revision: number
 ): void {
-  const late = flags.then(
+  let late = flags.then(
     (config) => {
       if (config) {
         host.requestedAt.set(config, a.requestedAt)
@@ -333,6 +335,22 @@ function continueAfterInitTimeout(
     },
     () => undefined
   )
+  // The transport times idle only after the initial flags. Until then a kept configuration is read for at most
+  // streamIdleTimeoutMs from the request, and then the stream is aborted.
+  const idleMs = host.configuration?.progressive?.streamIdleTimeoutMs
+  if (a.keepsComplete && a.abortFetch && idleMs !== undefined) {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const idle = new Promise<undefined>((resolve) => {
+      timer = setTimeout(
+        () => {
+          a.abortFetch?.(new Error('Configuration stream was idle'))
+          resolve(undefined)
+        },
+        Math.max(0, idleMs - (performance.now() - a.requestedAt))
+      )
+    })
+    late = Promise.race([late, idle]).finally(() => clearTimeout(timer))
+  }
   trackProgressiveLoad(host, undefined, late, host.loadTracker, {
     context: a.context,
     signal: a.signal,
@@ -380,6 +398,7 @@ export async function awaitFirstFlags(
     requestedAt: number
     assignmentToken: unknown
     sourceOf: (config: FlagsConfiguration) => string
+    abortFetch?: (reason: Error) => void
   } & CacheLookup
 ): Promise<{ config: FlagsConfiguration } | { result: RetrievedFlags }> {
   const { fetching, signal } = a

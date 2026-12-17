@@ -861,7 +861,24 @@ export class DatadogProvider extends DatadogProviderBase {
 
     try {
       const requestedAt = performance.now()
-      const fetching = this.configuration.fetchFlagsConfiguration(context, { signal, assignmentToken })
+      // A refresh that keeps a complete configuration can abort its stalled stream without superseding the update.
+      const keepsComplete =
+        !!this.configuration.progressive &&
+        trigger !== 'initialization' &&
+        canUse(retainedConfig) &&
+        !!retainedConfig?.precomputed &&
+        !retainedConfig.precomputed.progressive
+      const fetchAbort = keepsComplete ? new AbortController() : undefined
+      if (fetchAbort) {
+        bindDebugSignal(fetchAbort.signal, debug)
+        const abortWithUpdate = () => fetchAbort.abort(signal.reason)
+        if (signal.aborted) abortWithUpdate()
+        else signal.addEventListener('abort', abortWithUpdate, { once: true })
+      }
+      const fetching = this.configuration.fetchFlagsConfiguration(context, {
+        signal: fetchAbort?.signal ?? signal,
+        assignmentToken,
+      })
       let config: FlagsConfiguration
       if (this.configuration.progressive) {
         const first = await loadProgressiveLoad().then((m) =>
@@ -875,6 +892,7 @@ export class DatadogProvider extends DatadogProviderBase {
             cachedConfig: cachedConfigPromise,
             canUse,
             sourceOf,
+            abortFetch: fetchAbort && ((reason) => fetchAbort.abort(reason)),
           })
         )
         if ('result' in first) return first.result

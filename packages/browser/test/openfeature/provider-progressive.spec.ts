@@ -2158,6 +2158,47 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
       })
     })
 
+    // Mark, Dec 17, fault-matrix decisions, 4: "keeps the complete configuration and is still read until the idle timeout".
+    describe.each(['initialFlagsLoaded', 'allFlagsLoaded'] as const)(
+      '4b. a same-context refresh with no bytes after a stall before the initial flags (%s)',
+      (mode) => {
+        it.each([
+          ['at the start', ''],
+          ['inside the initial flags', header + flag('early-a', 'green')],
+        ])('is aborted at the idle timeout, %s, and keeps the complete configuration', async (_name, written) => {
+          const { provider, seen } = await loadedProvider(mode)
+          fakeTimers(Date.now())
+          const second = streamedResponse()
+          flagConfigurationFetch.mockResolvedValueOnce(second.response)
+          if (written) second.write(written)
+          const staleBefore = seen.stale
+          const refreshing = OpenFeature.setContext({ ...context }).then(
+            () => undefined,
+            () => undefined
+          )
+          let settled: string | undefined
+          void provider.allFlagsLoaded().then((outcome) => (settled = outcome))
+          await jest.advanceTimersByTimeAsync(5100)
+          await flush()
+          expect(provider.status).toBe(ProviderStatus.STALE)
+          await jest.advanceTimersByTimeAsync(4500)
+          await flush()
+          expect(settled).toBeUndefined()
+          await jest.advanceTimersByTimeAsync(1000)
+          await flush()
+          await refreshing
+
+          expect(settled).toBe('partial')
+          expect(second.cancelled).toBe(true)
+          expect(provider.status).toBe(ProviderStatus.STALE)
+          expect(seen.stale - staleBefore).toBe(1)
+          expect(seen.error).toBe(0)
+          expect(evaluate(provider, 'later-b')).toEqual(expect.objectContaining({ value: 'blue' }))
+          expect(evaluate(provider, 'early-a').value).toBe('red')
+        })
+      }
+    )
+
     describe('4. a same-context refresh that stalls gives STALE at the 5 s timeout', () => {
       it.each([
         ['before the initial flags', ''],
