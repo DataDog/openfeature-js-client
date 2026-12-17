@@ -475,6 +475,8 @@ export class DatadogProvider extends DatadogProviderBase {
 
     // Cache and fetch share an installer. A final result takes precedence over a late cache read.
     let finalResultAvailable = false
+    // A startup cache load does not introduce the first exposure-reset baseline.
+    let exposureBaseline = this.flagsConfiguration
     let readyFromConfiguration = false
     let resolveConfigurationReady!: () => void
     const configurationReady = new Promise<void>((resolve) => {
@@ -487,7 +489,7 @@ export class DatadogProvider extends DatadogProviderBase {
       const obsolete = () => early && (finalResultAvailable || signal.aborted)
       if (obsolete()) return
       try {
-        await this.maybeClearExposureCache(config, { signal })
+        await this.maybeClearExposureCache(config, { signal, previous: exposureBaseline })
       } catch (error) {
         // Exposure cache failures must not prevent configuration installation.
         debug.event('cache.reset_failed', () => ({ cache: 'exposures', error, action: 'use_configuration' }))
@@ -564,6 +566,8 @@ export class DatadogProvider extends DatadogProviderBase {
         if (!signaled) this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
         throw error
       }
+      // A fresh hit can return the same configuration that this update already installed from cache.
+      if (!early && readyFromConfiguration && !fromCache && config === this.flagsConfiguration) return
       const recoveredFromExpiry = this.proofExpirySignaled || this.expired
       this.proofExpirySignaled = false
       this.expired = false
@@ -572,6 +576,8 @@ export class DatadogProvider extends DatadogProviderBase {
       this.configurationRevision++
       this.configurationSource = source
       this.flagsConfiguration = config
+      // Existing configurations still reset deduplication on later timestamp changes within this update.
+      if (exposureBaseline !== undefined) exposureBaseline = config
       // Flags that are already past staleAfter are still served, with reason STALE.
       const stale = this.staleReached || !(this.staleLeft(config) > 0)
       if (stale && !this.staleReached) this.markStale()
@@ -956,11 +962,11 @@ export class DatadogProvider extends DatadogProviderBase {
 
   private async maybeClearExposureCache(
     newFlagsConfiguration: FlagsConfiguration,
-    { signal }: { signal: AbortSignal }
+    { signal, previous }: { signal: AbortSignal; previous: FlagsConfiguration | undefined }
   ): Promise<void> {
     await waitWithAbort(signal, this.exposureCacheReady)
 
-    const prevCreatedAt = this.flagsConfiguration?.precomputed?.response.data.attributes.createdAt
+    const prevCreatedAt = previous?.precomputed?.response.data.attributes.createdAt
     const newCreatedAt = newFlagsConfiguration.precomputed?.response.data.attributes.createdAt
     if (prevCreatedAt !== undefined && prevCreatedAt !== newCreatedAt) {
       this.debug.event('cache.reset', () => ({

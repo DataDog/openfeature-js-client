@@ -365,6 +365,13 @@ export function validateAndBuildFlaggingConfiguration(
     display.warn(
       '`refetchAfter` is not less than `staleAfter` or `expireAfter`, so stored flags past those limits are refetched.'
     )
+  const clientReadyOn = initConfiguration.configurationLoadingPolicy?.clientReadyOn
+  if (clientReadyOn !== undefined && clientReadyOn !== 'FETCH' && clientReadyOn !== 'CONFIGURATION')
+    display.warn('`configurationLoadingPolicy.clientReadyOn` is not FETCH or CONFIGURATION, so FETCH is used.')
+  // Snapshot caller-owned policies so later mutations cannot change context-switch behaviour.
+  const configurationLoadingPolicy = ConfigurationLoadingPolicy.create(
+    clientReadyOn === 'CONFIGURATION' ? 'CONFIGURATION' : 'FETCH'
+  )
   // The public option, or the internal field of the integration tests (it also accepts test roots).
   const signingOptions =
     (initConfiguration as FlaggingInitConfiguration & InternalResponseSigningInit).internalResponseSigning ??
@@ -373,7 +380,7 @@ export function validateAndBuildFlaggingConfiguration(
     ? createResponseSigningController(signingOptions, { ...initConfiguration }, debug)
     : undefined
   return {
-    configurationLoadingPolicy: initConfiguration.configurationLoadingPolicy ?? ConfigurationLoadingPolicy.DEFAULT,
+    configurationLoadingPolicy,
     staleAfter,
     expireAfter,
     refetchAfter,

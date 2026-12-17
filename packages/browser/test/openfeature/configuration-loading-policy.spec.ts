@@ -90,7 +90,116 @@ describe('configuration loading policy', () => {
 
   it.each(['FETCH', 'CONFIGURATION'] as const)('retains the %s policy in configuration management', (clientReadyOn) => {
     const policy = ConfigurationLoadingPolicy.create(clientReadyOn)
-    expect(create({ configurationLoadingPolicy: policy })['configuration']?.configurationLoadingPolicy).toBe(policy)
+    expect(create({ configurationLoadingPolicy: policy })['configuration']?.configurationLoadingPolicy).toEqual(policy)
+  })
+
+  it('warns and uses FETCH for an unknown clientReadyOn value', () => {
+    const policy = { clientReadyOn: 'configuration' } as unknown as ConfigurationLoadingPolicy
+    const resolved = create({ configurationLoadingPolicy: policy })['configuration']?.configurationLoadingPolicy
+    expect(resolved).toBe(ConfigurationLoadingPolicy.DEFAULT)
+    expect(display.warn).toHaveBeenCalledWith(expect.stringContaining('configurationLoadingPolicy.clientReadyOn'))
+  })
+
+  it('stores a frozen copy of a supplied policy', () => {
+    const policy: { clientReadyOn: 'CONFIGURATION' | 'FETCH' } = { clientReadyOn: 'CONFIGURATION' }
+    const provider = create({ configurationLoadingPolicy: policy })
+    policy.clientReadyOn = 'FETCH'
+    const resolved = provider['configuration']?.configurationLoadingPolicy
+    expect(resolved?.clientReadyOn).toBe('CONFIGURATION')
+    expect(Object.isFrozen(resolved)).toBe(true)
+    expect(Object.isFrozen(policy)).toBe(false)
+  })
+
+  it('does not reset exposure deduplication when a fetch replaces this startup cache load', async () => {
+    const cached = configuration()
+    jest
+      .spyOn(IndexedDBFlagsCache.prototype, 'get')
+      .mockResolvedValue(Object.assign(cached, { assignmentAuthorized: false }))
+    const provider = create()
+    const clear = jest.spyOn(provider['exposureCache']!, 'clear')
+    const set = jest.spyOn(provider['exposureCache']!, 'set')
+    await OpenFeature.setProviderAndWait('startup-exposures', provider, context)
+    const client = OpenFeature.getClient('startup-exposures')
+    client.getStringValue('string-flag', 'default')
+    client.getStringValue('string-flag', 'default')
+    expect(set).toHaveBeenCalledTimes(1)
+    const payload = JSON.parse(JSON.stringify(precomputedResponse))
+    payload.data.attributes.createdAt += 1
+    const refreshed = new Promise<void>((resolve) =>
+      provider.events.addHandler(ProviderEvents.ConfigurationChanged, () => resolve())
+    )
+    network.resolve(
+      new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/vnd.api+json' } })
+    )
+    await refreshed
+    expect(provider['configurationSource']).toBe('network')
+    client.getStringValue('string-flag', 'default')
+    client.getStringValue('string-flag', 'default')
+    expect(clear).not.toHaveBeenCalled()
+    expect(set).toHaveBeenCalledTimes(1)
+  })
+
+  it('still resets exposure deduplication on a later update to a changed configuration', async () => {
+    const cached = configuration()
+    jest
+      .spyOn(IndexedDBFlagsCache.prototype, 'get')
+      .mockResolvedValue(Object.assign(cached, { assignmentAuthorized: false }))
+    const provider = create()
+    const clear = jest.spyOn(provider['exposureCache']!, 'clear')
+    await provider.initialize(context)
+    network.resolve(response())
+    await flush()
+    const payload = JSON.parse(JSON.stringify(precomputedResponse))
+    payload.data.attributes.createdAt += 1
+    fetch.mockResolvedValueOnce(
+      new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/vnd.api+json' } })
+    )
+    await provider.onContextChange(context, context)
+    await flush()
+    expect(clear).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not reset exposures twice when a context switch loads a changed cached configuration', async () => {
+    const nextContext = { ...context, targetingKey: 'user-2' }
+    const cached = configuration(nextContext)
+    const payload = JSON.parse(JSON.stringify(precomputedResponse))
+    payload.data.attributes.createdAt += 1
+    cached.precomputed!.response.data.attributes.createdAt = payload.data.attributes.createdAt
+    jest
+      .spyOn(IndexedDBFlagsCache.prototype, 'get')
+      .mockResolvedValue(Object.assign(cached, { assignmentAuthorized: false }))
+    const provider = create({ initialFlagsConfiguration: configuration() })
+    await provider.initialize(context)
+    network.resolve(response())
+    await flush()
+    const clear = jest.spyOn(provider['exposureCache']!, 'clear')
+    const update = deferred<Response>()
+    fetch.mockReturnValueOnce(update.promise)
+    await provider.onContextChange(context, nextContext)
+    expect(clear).toHaveBeenCalledTimes(1)
+    const refreshed = new Promise<void>((resolve) =>
+      provider.events.addHandler(ProviderEvents.ConfigurationChanged, () => resolve())
+    )
+    update.resolve(
+      new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/vnd.api+json' } })
+    )
+    await refreshed
+    expect(provider['configurationSource']).toBe('network')
+    expect(clear).toHaveBeenCalledTimes(1)
+  })
+
+  it('installs a refetchAfter hit once during initialisation and later context changes', async () => {
+    const provider = create({ initialFlagsConfiguration: configuration(), refetchAfter: 60_000 })
+    const changed = jest.fn()
+    provider.events.addHandler(ProviderEvents.ConfigurationChanged, changed)
+    await provider.initialize(context)
+    await flush()
+    expect(fetch).not.toHaveBeenCalled()
+    expect(changed).toHaveBeenCalledTimes(1)
+    await provider.onContextChange(context, context)
+    await flush()
+    expect(fetch).not.toHaveBeenCalled()
+    expect(changed).toHaveBeenCalledTimes(2)
   })
 
   it('keeps the default fetch wait and existing failed-fetch recovery', async () => {
