@@ -1,6 +1,6 @@
 import type { Configuration, EndpointBuilder, InitConfiguration } from '@datadog/browser-core'
 import { buildEndpointHost, display, validateAndBuildConfiguration } from '@datadog/browser-core'
-import type { FlagSelection, FlagsConfiguration } from '@datadog/flagging-core'
+import { ConfigurationLoadingPolicy, type FlagSelection, type FlagsConfiguration } from '@datadog/flagging-core'
 import type { EvaluationContext } from '@openfeature/web-sdk'
 import {
   createDebugLogger,
@@ -125,6 +125,13 @@ export interface FlaggingInitConfiguration
   initialFlagsConfiguration?: FlagsConfiguration
 
   /**
+   * Configuration loading policy (default: ConfigurationLoadingPolicy.DEFAULT).
+   * CONFIGURATION permits readiness from eligible cached configuration while the refresh continues.
+   * Cache matching, staleAfter, expireAfter and refetchAfter retain their existing rules.
+   */
+  configurationLoadingPolicy?: ConfigurationLoadingPolicy
+
+  /**
    * Custom headers to add to the request to the Datadog API.
    */
   customHeaders?: Record<string, string>
@@ -208,6 +215,8 @@ export interface FlaggingTrackingConfiguration extends Configuration {
 }
 
 export interface FlaggingConfiguration extends FlaggingTrackingConfiguration {
+  /** Resolved policy for the provider that manages configuration loading. */
+  readonly configurationLoadingPolicy: ConfigurationLoadingPolicy
   responseSigning?: ResponseSigningController
   /** Milliseconds, at least 0. undefined: no limit. */
   staleAfter?: number
@@ -364,6 +373,7 @@ export function validateAndBuildFlaggingConfiguration(
     ? createResponseSigningController(signingOptions, { ...initConfiguration }, debug)
     : undefined
   return {
+    configurationLoadingPolicy: initConfiguration.configurationLoadingPolicy ?? ConfigurationLoadingPolicy.DEFAULT,
     staleAfter,
     expireAfter,
     refetchAfter,

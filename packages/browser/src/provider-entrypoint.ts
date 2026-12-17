@@ -1,3 +1,5 @@
+export { ConfigurationLoadingPolicy } from '@datadog/flagging-core'
+
 export type {
   EvaluationTelemetryOptOutConfiguration,
   FlaggingInitConfiguration,
