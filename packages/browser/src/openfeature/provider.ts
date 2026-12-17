@@ -115,7 +115,10 @@ export class DatadogProvider extends DatadogProviderBase {
   }
   hooks?: Hook[]
 
-  /** Provider-level configuration */
+  /**
+   * Provider-level configuration, including the resolved clientReadyPolicy.
+   * The policy is retained here alongside configuration management; the startup lifecycle does not apply it yet.
+   */
   private readonly configuration?: FlaggingConfiguration
   /** Selects the stored configurations that `clearCachedData` deletes. */
   private readonly clientToken: string
