@@ -1,4 +1,4 @@
-import { base64Encode } from '@bufbuild/protobuf/wire'
+import { encodeBase64 } from './base64'
 import type { FlagsConfiguration } from './configuration'
 import { precomputedConfigurationFromWire, precomputedConfigurationToWire } from './precomputed-wire'
 import { rulesConfigurationFromWire } from './rules-wire'
@@ -34,7 +34,7 @@ export function configurationToString(configuration: FlagsConfiguration): FlagsC
   if (configuration.rules) {
     const { response, fetchedAt, etag } = configuration.rules
     wire.rules = {
-      response: base64Encode(encodeFlagsConfiguration(response)),
+      response: encodeBase64(encodeFlagsConfiguration(response)),
       fetchedAt,
       etag,
     }

@@ -21,9 +21,10 @@ const BASE_GZIP_BYTES = 50132
 // option, so it has its own 250 B. The RC certificate profile adds the endpoint table and the expected leaf host to the
 // main file (62 B measured), so it has 100 B. The refetchAfter flags cache option adds its age check and its persisted
 // cache read (569 B measured), so it has 650 B. clearCachedData() and clearAllCachedData() add the cache key matchers,
-// the store deletion and the in-memory reset to the main file (466 B measured), so they have 500 B. Raise this budget
-// only in a reviewed change.
-const GZIP_BUDGET_BYTES = BASE_GZIP_BYTES + 5500 + 250 + 100 + 650 + 500
+// the store deletion and the in-memory reset to the main file (466 B measured), so they have 500 B. Environment identity
+// carries the evaluated environment through evaluation results and flag evaluation telemetry (403 B measured), so it has
+// 450 B. Raise this budget only in a reviewed change.
+const GZIP_BUDGET_BYTES = BASE_GZIP_BYTES + 5500 + 250 + 100 + 650 + 500 + 450
 // Fingerprints of the verifier code and of the bundled root certificate. They detect the usual leaks into the main file,
 // not every leak.
 const R1_CERTIFICATE = require('../packages/browser/src/transport/responseSigning/chain/root.json').certificateDerBase64
