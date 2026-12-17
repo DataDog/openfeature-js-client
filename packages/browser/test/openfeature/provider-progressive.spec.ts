@@ -436,6 +436,44 @@ describe('DatadogProvider progressive precomputed loading', () => {
       await tick(50)
 
       expect(evaluate(provider, 'later-b')).toEqual(expect.objectContaining({ value: 'blue' }))
+      await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+    })
+  })
+
+  describe('a complete stored configuration at initialization', () => {
+    it('stays in use after the stream is cut under allFlagsLoaded, with STALE and no error', async () => {
+      jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+      const stream = streamedResponse()
+      flagConfigurationFetch.mockResolvedValue(stream.response)
+      const provider = create({ initialFlagsConfiguration: cachedFlags() })
+      const seen = track(provider)
+      stream.write(header + flag('early-a', 'red') + marker)
+      stream.close()
+      await provider.initialize(context)
+      await tick(50)
+
+      expect(evaluate(provider, 'string-flag')).toEqual(expect.objectContaining({ value: 'red' }))
+      expect(evaluate(provider, 'early-a').value).not.toBe('red')
+      expect(provider.status).toBe(ProviderStatus.STALE)
+      expect(seen.error).toBe(0)
+      await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+    })
+
+    it.each([
+      ['initialFlagsLoaded', initialFlagsLoaded],
+      ['allFlagsLoaded', startup()],
+    ])('is replaced by the full configuration when the stream completes (%s)', async (_name, mode) => {
+      const stream = streamedResponse()
+      flagConfigurationFetch.mockResolvedValue(stream.response)
+      const provider = create({ ...mode, initialFlagsConfiguration: cachedFlags() })
+      stream.write(header + flag('early-a', 'red') + marker + flag('early-a', 'red') + flag('later-b', 'blue') + end)
+      stream.close()
+      await provider.initialize(context)
+      await tick(50)
+
+      expect(evaluate(provider, 'early-a').value).toBe('red')
+      expect(evaluate(provider, 'later-b').value).toBe('blue')
+      await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
     })
   })
 
