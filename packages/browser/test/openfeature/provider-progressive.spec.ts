@@ -2201,6 +2201,97 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
     })
   })
 
+  // Mark, Dec 17, fault-matrix decisions: after a failed precompute context change the provider serves code defaults
+  // with reason ERROR until a load succeeds, or the stored configuration of the new context with STALE. It never
+  // serves the previous context's values or logs exposures for them.
+  describe('after a failed context change', () => {
+    const fakeTimers = (now?: number) =>
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'], ...(now ? { now } : {}) })
+    const other = { targetingKey: 'user-2' }
+    const exposureCalls = () =>
+      (global.fetch as jest.Mock).mock.calls.filter(([url]) => String(url).includes('exposures'))
+    const failures: Array<[string, 'initialFlagsLoaded' | 'allFlagsLoaded', () => void]> = []
+    const cut = (written: string) => () => {
+      const stream = streamedResponse()
+      flagConfigurationFetch.mockResolvedValue(stream.response)
+      stream.write(written)
+      stream.close()
+    }
+    for (const mode of ['initialFlagsLoaded', 'allFlagsLoaded'] as const) {
+      failures.push([`a cut before the initial flags (${mode})`, mode, cut(header + flag('early-a', 'green'))])
+      failures.push([
+        `a connection reset (${mode})`,
+        mode,
+        () => flagConfigurationFetch.mockRejectedValue(new Error('Failed to fetch')),
+      ])
+      failures.push([`an HTTP 500 (${mode})`, mode, () => flagConfigurationFetch.mockResolvedValue(edge500())])
+    }
+    failures.push([
+      'a cut after the initial flags (allFlagsLoaded)',
+      'allFlagsLoaded',
+      cut(header + flag('early-a', 'green') + marker),
+    ])
+
+    describe.each([
+      ['no stored configuration for the new context', false],
+      ['a stored configuration for the new context', true],
+    ])('with %s', (_cache, withCache) => {
+      it.each(failures)('%s', async (_name, mode, fail) => {
+        jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+        const first = streamedResponse()
+        flagConfigurationFetch.mockResolvedValueOnce(first.response)
+        const provider = create({
+          ...startup({ providerReadyWhen: mode }),
+          trackExposures: true,
+          initialFetchTimeoutMs: 0,
+        })
+        first.write(header + flag('early-a', 'red') + marker + flag('early-a', 'red') + flag('later-b', 'blue') + end)
+        first.close()
+        await OpenFeature.setContext(context)
+        await OpenFeature.setProviderAndWait(provider)
+        await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
+        if (withCache) {
+          const stored = cachedFlags()
+          new IndexedDBFlagsCache(options.clientToken).set(
+            {
+              precomputed: {
+                ...(stored.precomputed as NonNullable<FlagsConfiguration['precomputed']>),
+                context: other,
+              },
+            },
+            other
+          )
+          await tick(30)
+        }
+        const errors: Array<string | undefined> = []
+        OpenFeature.addHandler(ProviderEvents.Error, (details) => errors.push(details?.message))
+        fakeTimers(Date.now())
+        fail()
+        const changing = OpenFeature.setContext(other).catch(() => undefined)
+        await jest.advanceTimersByTimeAsync(100)
+        await changing
+
+        const client = OpenFeature.getClient()
+        const old = ['later-b', 'early-a'].map((key) => client.getStringDetails(key, 'default'))
+        for (const details of old) expect(details.value).toBe('default')
+        if (withCache) {
+          expect(provider.status).toBe(ProviderStatus.STALE)
+          expect(client.getStringDetails('string-flag', 'default').value).toBe('red')
+          expect(errors).toEqual([])
+          for (const details of old) expect(details.errorCode).toBe('FLAG_NOT_FOUND')
+        } else {
+          expect(provider.status).toBe(ProviderStatus.ERROR)
+          for (const details of old)
+            expect(details).toEqual(expect.objectContaining({ reason: 'ERROR', errorCode: 'GENERAL' }))
+          expect(errors).toHaveLength(1)
+        }
+        await jest.advanceTimersByTimeAsync(31_000)
+        const bodies = exposureCalls().map(([, init]) => String(init.body))
+        expect(bodies.filter((body) => body.includes('later-b') || body.includes('early-a'))).toEqual([])
+      })
+    })
+  })
+
   describe('review findings', () => {
     it('loads the rest of the stream after a same-context update is coalesced', async () => {
       const stream = streamedResponse()

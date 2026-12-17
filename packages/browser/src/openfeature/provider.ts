@@ -1180,6 +1180,23 @@ export class DatadogProvider extends DatadogProviderBase {
         this.requestedEvaluationContext
       )
     }
+    // A failed context change must not serve the previous context's values: they belong to another subject.
+    if (
+      this.configuration?.progressive &&
+      this.status === ProviderStatus.ERROR &&
+      this.flagsConfiguration &&
+      !this.canUseConfiguration(this.flagsConfiguration, this.requestedEvaluationContext)
+    )
+      return bindEvaluationTelemetryResult(
+        {
+          value: defaultValue,
+          reason: 'ERROR',
+          errorCode: ErrorCode.GENERAL,
+          errorMessage: 'configuration incomplete',
+        },
+        this.telemetryPolicy,
+        this.requestedEvaluationContext
+      )
     if (this.signalExpired())
       return bindEvaluationTelemetryResult(
         withEnvironmentIdentity<ResolutionDetails<FlagTypeToValue<T>>>(
