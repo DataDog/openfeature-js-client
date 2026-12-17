@@ -1343,28 +1343,26 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
     it.each([
       ['initialFlagsLoaded', initialFlagsLoaded],
       ['allFlagsLoaded', startup()],
-    ])(
-      'keeps the stored flags, settles partial and emits only STALE when the late stream is cut (%s)',
-      async (_name, mode) => {
-        const stream = streamedResponse()
-        flagConfigurationFetch.mockResolvedValue(stream.response)
-        const provider = withCache(mode)
-        const seen = track(provider)
-        await provider.initialize(context)
-        expect(provider.status).toBe(ProviderStatus.READY)
-        const afterCache = seen.changed
+    ])('keeps the stored flags and emits only STALE when the late stream is cut (%s)', async (name, mode) => {
+      const stream = streamedResponse()
+      flagConfigurationFetch.mockResolvedValue(stream.response)
+      const provider = withCache(mode)
+      const seen = track(provider)
+      await provider.initialize(context)
+      expect(provider.status).toBe(ProviderStatus.READY)
+      const afterCache = seen.changed
 
-        stream.write(header + flag('early-a', 'green') + marker)
-        stream.close()
-        await waitFor(() => seen.stale === 1)
-        await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
-        await tick()
-        expect(provider.status).toBe(ProviderStatus.STALE)
-        expect(evaluate(provider, 'string-flag').value).toBe('red')
-        expect(evaluate(provider, 'early-a').value).not.toBe('green')
-        expect(seen).toEqual(expect.objectContaining({ ready: 0, stale: 1, error: 0, changed: afterCache }))
-      }
-    )
+      stream.write(header + flag('early-a', 'green') + marker)
+      stream.close()
+      await waitFor(() => seen.stale === 1)
+      // Under allFlagsLoaded nothing complete replaced the stored flags: they stay, 'cached', with reason CACHED.
+      await expect(provider.allFlagsLoaded()).resolves.toBe(name === 'allFlagsLoaded' ? 'cached' : 'partial')
+      await tick()
+      expect(provider.status).toBe(ProviderStatus.STALE)
+      expect(evaluate(provider, 'string-flag').value).toBe('red')
+      expect(evaluate(provider, 'early-a').value).not.toBe('green')
+      expect(seen).toEqual(expect.objectContaining({ ready: 0, stale: 1, error: 0, changed: afterCache }))
+    })
 
     it('does not serve stored flags that are past expireAfter', async () => {
       const stream = streamedResponse()
@@ -1540,7 +1538,7 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
     })
 
     describe('allFlagsLoaded', () => {
-      it('serves the stored flags as STALE and settles partial when the first stream is cut', async () => {
+      it('serves the stored flags as STALE and settles cached when the first stream is cut', async () => {
         jest.spyOn(display, 'warn').mockImplementation(() => undefined)
         await stored()
         const stream = streamedResponse()
@@ -1556,7 +1554,7 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
         expect(seen.error).toBe(0)
         expect(evaluate(provider, 'string-flag')).toEqual(expect.objectContaining({ value: 'red' }))
         expect(evaluate(provider, 'early-a').value).not.toBe('green')
-        await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+        await expect(provider.allFlagsLoaded()).resolves.toBe('cached')
       })
 
       it('still fails initialize when there is no stored configuration', async () => {
@@ -2033,6 +2031,176 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
       })
     })
   })
+  // Mark, Dec 17, fault-matrix decisions.
+  describe('fault-matrix decisions', () => {
+    const fakeTimers = (now?: number) =>
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'], ...(now ? { now } : {}) })
+    const flush = async () => {
+      for (let step = 0; step < 10; step++) await new Promise((resolve) => realSetImmediate(resolve))
+    }
+    const full = header + flag('early-a', 'red') + marker + flag('early-a', 'red') + flag('later-b', 'blue') + end
+    const loadedProvider = async (mode: 'initialFlagsLoaded' | 'allFlagsLoaded') => {
+      const first = streamedResponse()
+      flagConfigurationFetch.mockResolvedValueOnce(first.response)
+      const provider = create(startup({ providerReadyWhen: mode }))
+      const seen = track(provider)
+      first.write(full)
+      first.close()
+      await OpenFeature.setContext(context)
+      await OpenFeature.setProviderAndWait(provider)
+      await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
+      await flush()
+      return { provider, seen }
+    }
+
+    describe('1. a protocol break after the initial flags is a cut', () => {
+      it('on a first load under initialFlagsLoaded: STALE and partial', async () => {
+        jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+        const stream = streamedResponse()
+        flagConfigurationFetch.mockResolvedValueOnce(stream.response)
+        const provider = create(startup({ providerReadyWhen: 'initialFlagsLoaded' }))
+        const seen = track(provider)
+        stream.write(header + flag('early-a', 'red') + marker + header)
+        await provider.initialize(context)
+        await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+
+        expect(provider.status).toBe(ProviderStatus.STALE)
+        expect(seen).toEqual(expect.objectContaining({ stale: 1, error: 0, ready: 0 }))
+        expect(evaluate(provider, 'early-a').value).toBe('red')
+        expect(evaluate(provider, 'later-b').errorMessage).toBe('configuration incomplete')
+      })
+
+      it.each(['initialFlagsLoaded', 'allFlagsLoaded'] as const)(
+        'on a refresh (%s): keeps the complete configuration with STALE',
+        async (mode) => {
+          const { provider, seen } = await loadedProvider(mode)
+          jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+          const second = streamedResponse()
+          flagConfigurationFetch.mockResolvedValueOnce(second.response)
+          second.write(header + flag('early-a', 'green') + marker + header)
+          await OpenFeature.setContext({ ...context }).catch(() => undefined)
+          await tick(50)
+
+          expect(provider.status).toBe(ProviderStatus.STALE)
+          expect(seen.stale).toBeGreaterThan(0)
+          expect(seen.error).toBe(0)
+          expect(evaluate(provider, 'later-b')).toEqual(expect.objectContaining({ value: 'blue' }))
+          expect(evaluate(provider, 'early-a').value).toBe('red')
+          await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+        }
+      )
+    })
+
+    describe('2. a context change under initialFlagsLoaded completes at its initial flags', () => {
+      it('fires CONTEXT_CHANGED once they are installed, and a later cut gives STALE and partial', async () => {
+        const { provider } = await loadedProvider('initialFlagsLoaded')
+        const events: string[] = []
+        for (const event of [
+          ProviderEvents.ConfigurationChanged,
+          ProviderEvents.ContextChanged,
+          ProviderEvents.Error,
+          ProviderEvents.Ready,
+          ProviderEvents.Reconciling,
+          ProviderEvents.Stale,
+        ])
+          OpenFeature.addHandler(event, () => events.push(event))
+        events.length = 0
+        const second = streamedResponse()
+        flagConfigurationFetch.mockResolvedValueOnce(second.response)
+        second.write(header + flag('early-a', 'green') + marker)
+        await OpenFeature.setContext({ targetingKey: 'user-2' })
+        await tick(30)
+
+        // The SDK and the provider each emit RECONCILING.
+        expect([...new Set(events)]).toEqual([ProviderEvents.Reconciling, ProviderEvents.ContextChanged])
+        expect(provider.status).toBe(ProviderStatus.READY)
+        expect(evaluate(provider, 'early-a').value).toBe('green')
+        expect(evaluate(provider, 'later-b').value).not.toBe('blue')
+
+        second.close()
+        await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+        await tick(30)
+        expect(provider.status).toBe(ProviderStatus.STALE)
+        expect(evaluate(provider, 'early-a').value).toBe('green')
+        expect(evaluate(provider, 'later-b')).toEqual(
+          expect.objectContaining({ reason: 'ERROR', errorCode: 'GENERAL', errorMessage: 'configuration incomplete' })
+        )
+        expect(events).not.toContain(ProviderEvents.Ready)
+        expect(events).not.toContain(ProviderEvents.Error)
+      })
+    })
+
+    describe('3. allFlagsLoaded with an exact-context stored configuration, cut after the initial flags', () => {
+      it.each([
+        ['before the first fetch timeout', 0],
+        ['after the first fetch timeout', 40],
+      ])('the cache rule wins: STALE, cached, reason CACHED (%s)', async (_name, initialFetchTimeoutMs) => {
+        jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+        const config = cachedFlags()
+        new IndexedDBFlagsCache(options.clientToken).set(config, context)
+        await tick(30)
+        const stream = streamedResponse()
+        flagConfigurationFetch.mockResolvedValue(stream.response)
+        const provider = create({ initialFetchTimeoutMs })
+        const seen = track(provider)
+        stream.write(header + flag('early-a', 'green') + marker)
+        const initializing = provider.initialize(context)
+        if (initialFetchTimeoutMs) await tick(80)
+        stream.close()
+        await initializing
+        await tick(30)
+
+        expect(provider.status).toBe(ProviderStatus.STALE)
+        expect(seen.error).toBe(0)
+        expect(evaluate(provider, 'string-flag')).toEqual(expect.objectContaining({ value: 'red', reason: 'CACHED' }))
+        expect(evaluate(provider, 'early-a').value).not.toBe('green')
+        await expect(provider.allFlagsLoaded()).resolves.toBe('cached')
+      })
+    })
+
+    describe('4. a same-context refresh that stalls gives STALE at the 5 s timeout', () => {
+      it.each([
+        ['before the initial flags', ''],
+        ['after the initial flags', header + flag('early-a', 'green') + marker],
+      ])('%s: keeps the complete configuration and keeps reading the stream', async (_name, written) => {
+        const { provider, seen } = await loadedProvider('initialFlagsLoaded')
+        fakeTimers(Date.now())
+        const second = streamedResponse()
+        flagConfigurationFetch.mockResolvedValueOnce(second.response)
+        if (written) second.write(written)
+        const refreshing = OpenFeature.setContext({ ...context }).then(
+          () => undefined,
+          () => undefined
+        )
+        await jest.advanceTimersByTimeAsync(5100)
+        await flush()
+        await refreshing
+
+        expect(provider.status).toBe(ProviderStatus.STALE)
+        expect(seen.error).toBe(0)
+        expect(evaluate(provider, 'later-b')).toEqual(expect.objectContaining({ value: 'blue' }))
+        expect(evaluate(provider, 'early-a').value).toBe('red')
+
+        // Still read: the initial flags arrive after the timeout, and still do not replace the complete configuration.
+        if (!written) {
+          second.write(header + flag('early-a', 'green') + marker)
+          await jest.advanceTimersByTimeAsync(500)
+          await flush()
+          expect(evaluate(provider, 'later-b').value).toBe('blue')
+          expect(evaluate(provider, 'early-a').value).toBe('red')
+        }
+        // The stream finishes before its idle timeout and replaces the configuration.
+        second.write(flag('early-a', 'green') + flag('later-b', 'yellow') + end)
+        second.close()
+        await jest.advanceTimersByTimeAsync(1000)
+        await flush()
+        expect(evaluate(provider, 'later-b').value).toBe('yellow')
+        expect(evaluate(provider, 'early-a').value).toBe('green')
+        expect(provider.status).toBe(ProviderStatus.READY)
+      })
+    })
+  })
+
   describe('review findings', () => {
     it('loads the rest of the stream after a same-context update is coalesced', async () => {
       const stream = streamedResponse()

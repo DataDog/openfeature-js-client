@@ -130,8 +130,8 @@ export function trackProgressiveLoad(
   const { context, signal, assignmentToken, revision, afterInitTimeout, keepsComplete } = update
   const current = () => !signal.aborted && host.contextRevision === revision
   const debug = debugForSignal(signal)
-  const degrade = () => {
-    host.servingCache = false
+  const degrade = (keepsServingCache = false) => {
+    host.servingCache = keepsServingCache && host.servingCache
     host.markDegraded()
     if (host.status !== ProviderStatus.READY) return
     host.status = ProviderStatus.STALE
@@ -173,8 +173,11 @@ export function trackProgressiveLoad(
   }
   const cut = (initial: FlagsConfiguration, late: boolean) => {
     if (late && (keepsComplete || host.flagsConfiguration)) {
-      degrade()
-      tracker.settle('partial')
+      // Cached flags served at the first fetch timeout stay the cache: nothing complete replaced them.
+      const servesCache =
+        !keepsComplete && !afterInitTimeout && host.configuration?.progressive?.readyWhen === 'allFlagsLoaded'
+      degrade(servesCache)
+      tracker.settle(servesCache ? 'cached' : 'partial')
       return
     }
     if (!late && host.flagsConfiguration !== initial) {
@@ -388,7 +391,20 @@ export async function awaitFirstFlags(
   const untilInit = async <T>(promise: Promise<T>): Promise<T> => {
     const settled = await wait(signal, Promise.race([promise, init.expired]))
     if (settled === INIT_TIMEOUT) {
-      continueAfterInitTimeout(host, { ...a, context: host.requestedEvaluationContext }, fetching, revision)
+      const retained = a.retainedConfig
+      const keepsComplete =
+        a.trigger !== 'initialization' &&
+        a.canUse(retained) &&
+        !!retained?.precomputed &&
+        !retained.precomputed.progressive &&
+        !host.expired &&
+        host.expireLeft(retained) > 0
+      continueAfterInitTimeout(
+        host,
+        { ...a, context: host.requestedEvaluationContext, keepsComplete },
+        fetching,
+        revision
+      )
       throw initTimeoutError()
     }
     return settled
@@ -519,10 +535,13 @@ export async function finishStream(
     }
   }
   // Flags that expired while the stream was open are no longer worth keeping over the initial flags.
-  if (keepsCurrent() || (await usableCache(host, signal, cache))) {
+  if (keepsCurrent()) {
     host.loadTracker.settle('partial')
     throw new GeneralError(INCOMPLETE_MESSAGE)
   }
+  // The stored configuration stays in use: the provider settles 'cached' and keeps reason CACHED.
+  if (await usableCache(host, signal, cache))
+    throw Object.assign(new GeneralError(INCOMPLETE_MESSAGE), { servesCache: true })
   // A context change has no flags to fall back on: the cut fails it, and the initial flags are not installed.
   if (trigger !== 'initialization' && !sameContext) {
     host.loadTracker.settle('partial')

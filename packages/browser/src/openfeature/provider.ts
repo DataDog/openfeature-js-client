@@ -526,7 +526,18 @@ export class DatadogProvider extends DatadogProviderBase {
         )
       )
       .then(
-        ({ config, fromCache, source, rejection, streamOutcome, initialStream, cutError, late, deferred }) => {
+        ({
+          config,
+          fromCache,
+          source,
+          rejection,
+          streamOutcome,
+          initialStream,
+          cutError,
+          late,
+          deferred,
+          servesCache,
+        }) => {
           if (signal.aborted) {
             debug.event('configuration.discarded', () => ({
               reason: this.closed ? 'closed' : 'superseded',
@@ -618,7 +629,8 @@ export class DatadogProvider extends DatadogProviderBase {
             : (fromCache && !late) || stale
               ? ProviderStatus.STALE
               : ProviderStatus.READY
-          this.servingCache = !!late && this.status === ProviderStatus.READY
+          this.servingCache =
+            (!!late && this.status === ProviderStatus.READY) || (!!servesCache && this.status === ProviderStatus.STALE)
           if (this.status !== ProviderStatus.READY) this.markDegraded()
           debug.event('configuration.installed', () => ({
             ...configurationDebugFields(config),
@@ -748,6 +760,8 @@ export class DatadogProvider extends DatadogProviderBase {
     late?: Promise<FlagsConfiguration | undefined>
     /** Set when cached flags were served at the init timeout: the stream is still being read and settles the promise. */
     deferred?: boolean
+    /** Set when the stream was cut and the stored flags stay in use, still with reason CACHED. */
+    servesCache?: boolean
   }> {
     if (!this.configuration) {
       throw new Error('Invalid configuration')
@@ -929,6 +943,7 @@ export class DatadogProvider extends DatadogProviderBase {
             source: sourceOf(config),
             ...(rejected && { rejection: err }),
             deferred: (err as { deferred?: boolean } | undefined)?.deferred,
+            servesCache: (err as { servesCache?: boolean } | undefined)?.servesCache,
           }
         }
       } catch (cacheError) {
