@@ -803,6 +803,81 @@ describe.each(CHUNKINGS)('body delivered %s', (_name, makeSplitter) => {
         }
       )
 
+      // Mark, Dec 17, fault-matrix decisions: a protocol break after the initial flags behaves exactly like a cut.
+      describe('a protocol break after the initial flags behaves like a cut', () => {
+        const breaks: Array<[string, () => Uint8Array]> = [
+          ['a repeated initial_flags record', () => initialFrame(false)],
+          ['an undecodable record', () => frame(1, new Uint8Array([0x0a, 0x05, 0x01]))],
+          ['an oversized record length', () => new Uint8Array(varint(2 ** 30))],
+        ]
+        const sent = (broken: () => Uint8Array) => new Uint8Array([...initialFrame(false), ...broken()])
+
+        it.each(breaks)(
+          'initialFlagsLoaded, first load, %s: STALE, partial, flags outside the initial set report configuration incomplete',
+          async (_name, broken) => {
+            const c = controlled()
+            const provider = new DatadogCoreProvider()
+            const seen = named(provider)
+            const done = provider.loadProgressively({
+              ...ioptions('initialFlagsLoaded', 20),
+              fetch: respond(STREAM, c.stream),
+            })
+            done.catch(() => undefined)
+            const initialized = provider.initialize(context)
+            c.push(sent(broken))
+            await initialized
+            await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+            expect(seen).toEqual([ProviderEvents.Stale])
+            expect(reasonOf(provider)).toMatchObject({
+              reason: 'ERROR',
+              errorCode: 'GENERAL',
+              errorMessage: 'configuration incomplete',
+            })
+          }
+        )
+
+        it.each(breaks)(
+          'allFlagsLoaded, first load, %s: initialize rejects, partial, flags outside the initial set report configuration incomplete',
+          async (_name, broken) => {
+            const c = controlled()
+            const provider = new DatadogCoreProvider()
+            const done = provider.loadProgressively({
+              ...ioptions('allFlagsLoaded', 20),
+              fetch: respond(STREAM, c.stream),
+            })
+            done.catch(() => undefined)
+            const initialized = provider.initialize(context)
+            initialized.catch(() => undefined)
+            c.push(sent(broken))
+            await expect(initialized).rejects.toThrow()
+            await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+            expect(reasonOf(provider)).toMatchObject({
+              reason: 'ERROR',
+              errorCode: 'GENERAL',
+              errorMessage: 'configuration incomplete',
+            })
+          }
+        )
+
+        describe.each(['initialFlagsLoaded', 'allFlagsLoaded'] as const)('%s, refresh', (mode) => {
+          it.each(breaks)('%s: keeps the complete configuration and emits STALE', async (_name, broken) => {
+            const c = controlled()
+            const provider = new DatadogCoreProvider()
+            const earlier = configurationFromRulesBinary(config('earlier', true))
+            provider.setConfiguration(earlier)
+            await provider.initialize(context)
+            const seen = named(provider)
+            const done = provider.loadProgressively({ ...ioptions(mode, 20), fetch: respond(STREAM, c.stream) })
+            done.catch(() => undefined)
+            c.push(sent(broken))
+            await settle()
+            await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+            expect(seen).toEqual([ProviderEvents.Stale])
+            expect(provider.getConfiguration()).toBe(earlier)
+          })
+        })
+      })
+
       describe('a 5xx on the progressive request', () => {
         it.each(['initialFlagsLoaded', 'allFlagsLoaded'] as const)(
           '%s: a withRetry-wrapped fetch retries a 503 before the first byte, then streams and reaches Ready',
