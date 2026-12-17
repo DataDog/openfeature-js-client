@@ -111,10 +111,6 @@ const startup = (startupOptions: ProgressiveLoadingOptions['startupOptions'] = {
 const initialFlagsLoaded = startup({ providerReadyWhen: 'initialFlagsLoaded' })
 
 describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)', (_name, plan) => {
-  beforeEach(() => {
-    chunking = plan
-  })
-
   let providers: DatadogProvider[]
   let flagConfigurationFetch: jest.Mock
   let originalFetch: typeof global.fetch
@@ -156,6 +152,7 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
   })
 
   beforeEach(() => {
+    chunking = plan
     // Lifecycle telemetry goes through the global fetch; keep it off the network.
     global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 202, headers: new Headers(), text: async () => '' })
     globalThis.indexedDB = new IDBFactory()
