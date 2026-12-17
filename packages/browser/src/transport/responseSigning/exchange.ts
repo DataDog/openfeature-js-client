@@ -120,7 +120,8 @@ export async function readSignedResponse(
   response: Response,
   request: SignedRequest,
   { mode, trust, failure }: ExchangeOptions,
-  logger: DebugLogger
+  logger: DebugLogger,
+  bodyReceived?: () => void
 ): Promise<{ json: unknown; proof?: VerifiedProof }> {
   // Response bodies are application bytes: fetch has already decompressed HTTP content-encoding.
   let bytes: Uint8Array
@@ -135,6 +136,7 @@ export async function readSignedResponse(
         length += result.value.length
         if (length > MAX_SIGNED_RESPONSE) {
           void reader.cancel().catch(() => undefined)
+          bodyReceived?.()
           failure(new ResponseVerificationError('response-too-large', 'response-size'), logger)
         }
         chunks.push(result.value)
@@ -149,6 +151,7 @@ export async function readSignedResponse(
       offset += chunk.length
     }
   } else bytes = new Uint8Array(await response.arrayBuffer())
+  bodyReceived?.()
   let proof: VerifiedProof | undefined
   const now = Date.now() / 1000
   try {

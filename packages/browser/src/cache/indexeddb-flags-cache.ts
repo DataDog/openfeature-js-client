@@ -10,6 +10,11 @@ import { configurationDebugFields, type DebugLogger, NO_DEBUG } from '../debug'
 import { signingContextKey } from '../transport/responseSigning/controller'
 import { openDB, STORE_NAME } from './indexeddb-store'
 
+export type CacheReadObservation = {
+  status: 'hit' | 'miss' | 'failure' | 'skip' | 'invalid'
+  loadEndedAt: number
+}
+
 type CacheVersion = 'v2' | 'v3' | 'v4'
 
 function configKeyPrefix(clientToken: string): string {
@@ -60,20 +65,31 @@ export class IndexedDBFlagsCache {
   async get(
     context: EvaluationContext,
     optedOut: ExperimentationOptOutPolicy = false,
-    logger = this.debug
+    logger = this.debug,
+    observer?: (result: CacheReadObservation) => void
   ): Promise<FlagsConfiguration | undefined> {
     const debug = logger.child({ cacheOperationId: ++this.operationSequence })
     const started = performance.now()
+    let loadEndedAt: number | undefined
+    const report = (status: CacheReadObservation['status']) => {
+      try {
+        observer?.({ status, loadEndedAt: loadEndedAt ?? performance.now() })
+      } catch {
+        /* Observers cannot affect storage. */
+      }
+    }
     debug.event('cache.read_started', () => ({ cache: 'assignments', backend: 'indexeddb', context, optedOut }))
     try {
       const legacyKey = buildConfigKey(this.clientToken, context)
       const signingNamespace = await this.signingNamespace?.()
       if (this.signingNamespace && !signingNamespace) {
+        loadEndedAt = performance.now()
         debug.event('cache.read_completed', () => ({
           cache: 'assignments',
           outcome: 'skipped',
           reason: 'signing_namespace_unavailable',
         }))
+        report('skip')
         return undefined
       }
       const configKeys: string[] = []
@@ -85,9 +101,12 @@ export class IndexedDBFlagsCache {
         )
       }
       const db = await openDB()
+      let policySkipped = false
+      let invalidLegacy = false
       try {
         const config = await new Promise<FlagsConfiguration | undefined>((resolve, reject) => {
           const tx = db.transaction(STORE_NAME, 'readonly')
+          tx.onabort = tx.onerror = () => reject(tx.error)
           const store = tx.objectStore(STORE_NAME)
           const readNext = (index: number) => {
             if (index < configKeys.length) {
@@ -110,17 +129,26 @@ export class IndexedDBFlagsCache {
             legacy.onsuccess = () => {
               const config = legacy.result as FlagsConfiguration | undefined
               const attributes = config?.precomputed?.response?.data?.attributes
+              invalidLegacy = config !== undefined && !attributes
+              policySkipped =
+                config !== undefined &&
+                !!attributes &&
+                ((attributes.obfuscated !== undefined && attributes.obfuscated !== false) ||
+                  attributes.obfuscation !== undefined)
               resolve(
                 attributes &&
                   (attributes.obfuscated === undefined || attributes.obfuscated === false) &&
                   attributes.obfuscation === undefined
                   ? config
-                  : undefined
+                  : policySkipped
+                    ? undefined
+                    : config
               )
             }
           }
           readNext(0)
         })
+        loadEndedAt = performance.now()
         debug.event('cache.read_completed', () => ({
           cache: 'assignments',
           backend: 'indexeddb',
@@ -129,14 +157,20 @@ export class IndexedDBFlagsCache {
           durationMs: performance.now() - started,
           ...configurationDebugFields(config),
         }))
-        if (!config || typeof config !== 'object') {
-          return undefined
-        }
-        return config.precomputed ? config : undefined
+        const status = policySkipped
+          ? 'skip'
+          : config === undefined
+            ? 'miss'
+            : !config || typeof config !== 'object' || !config.precomputed || invalidLegacy
+              ? 'invalid'
+              : 'hit'
+        report(status)
+        return status === 'hit' ? config : undefined
       } finally {
         db.close()
       }
     } catch (error) {
+      report('failure')
       debug.event('cache.read_failed', () => ({
         cache: 'assignments',
         context,

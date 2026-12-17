@@ -1,4 +1,5 @@
 import type { FlaggingConfiguration } from '../domain/configuration'
+import type { ConfigurationLoadRecord } from '../transport/configurationLoad'
 import { createFlagEvaluationTransport, type FlagEvaluationTransport } from './flagEvaluationTransport'
 
 // Keep these limits aligned with the backend schema in test/data/sdkdiagnostic-v1.json.
@@ -41,10 +42,19 @@ type Diagnostic =
     }
   | { event_type: 'provider_error'; error_code: 'CONFIG_FETCH_FAILED' }
 
+/** Internal hook for phase 2 serialization; never added to outbound diagnostics in phase 1. */
+export interface ConfigurationLoadReport {
+  records: readonly ConfigurationLoadRecord[]
+  /** The installed record that made the first initialization ready or cached-fallback. */
+  initializationLoad?: ConfigurationLoadRecord
+}
+export type ConfigurationLoadObserver = (report: ConfigurationLoadReport) => void
+
 /** One initialization attempt and at most one later fetch error, using the evaluation transport. */
 export function createLifecycleTelemetry(
   configuration: FlaggingConfiguration,
-  sharedTransport?: FlagEvaluationTransport
+  sharedTransport?: FlagEvaluationTransport,
+  onConfigurationLoads?: ConfigurationLoadObserver
 ) {
   const startedAt = Date.now()
   const monotonicStart = performance.now()
@@ -53,6 +63,20 @@ export function createLifecycleTelemetry(
   let settled = false
   let providerErrorSent = false
   let stopped = false
+  let pendingLoads: ConfigurationLoadRecord[] = []
+  let initializationLoad: ConfigurationLoadRecord | undefined
+  function notifyLoads(completedInitialization = false) {
+    const records = pendingLoads
+    pendingLoads = []
+    const completing = completedInitialization ? initializationLoad : undefined
+    initializationLoad = undefined
+    if (!records.length) return
+    try {
+      onConfigurationLoads?.({ records, ...(completing && { initializationLoad: completing }) })
+    } catch {
+      // Measurement observers must never affect readiness, installation or evaluation.
+    }
+  }
   const transport = sharedTransport ?? createFlagEvaluationTransport(configuration)
   const batch = transport.batch
   const pageSubscription = batch.flushController.preparePageExitFlushObservable.subscribe(() => {
@@ -127,6 +151,7 @@ export function createLifecycleTelemetry(
       duration_ms: elapsed(),
       final: true as const,
     }
+    notifyLoads(outcome === 'ready' || outcome === 'cached_fallback')
     if (outcome === 'ready' && configurationReceived) {
       emit({
         event_type: 'sdk_initialization',
@@ -159,6 +184,12 @@ export function createLifecycleTelemetry(
   }
 
   return {
+    configurationLoadsCompleted(records: readonly ConfigurationLoadRecord[], installed?: ConfigurationLoadRecord) {
+      if (stopped) return
+      pendingLoads.push(...records)
+      initializationLoad = installed
+      if (settled) notifyLoads()
+    },
     configurationReceived() {
       if (!stopped && !settled) configurationReceived = { elapsed_ms: elapsed() }
     },
@@ -172,6 +203,8 @@ export function createLifecycleTelemetry(
       if (stopped) return
       snapshot('provider_closed')
       stopped = true
+      pendingLoads = []
+      initializationLoad = undefined
 
       try {
         if (!sharedTransport) transport.stop()

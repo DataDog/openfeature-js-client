@@ -35,7 +35,9 @@ import {
   getExperimentationOptOutMode,
 } from '../openfeature/experimentation-opt-out'
 import { buildConfigurationUrl } from './configurationEndpoint'
+import { configurationLoadFor, isTimeout } from './configurationLoad'
 import { debugFetch } from './debugFetch'
+import { fetchBodyReceived, fetchHeadersReceived, startFetchMeasurement } from './fetch'
 
 import {
   reportDroppedFlagSelection,
@@ -257,6 +259,8 @@ async function requestPrecomputedConfiguration(
     flagSelection,
     capabilities: capabilitiesHeader,
   }))
+  const load = configurationLoadFor(options.signal)
+  startFetchMeasurement(fetchImplementation, options.signal)
   let response: Response
   try {
     response = await debugFetch(
@@ -273,11 +277,15 @@ async function requestPrecomputedConfiguration(
       debugEndpointSource(url)
     )
   } catch (error) {
+    if (load && isTimeout(error)) load.fetch.request_timeout_exhausted = true
+    load?.fail(isTimeout(error) ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR', 'load')
     if (assignmentToken === undefined) throw error
     // Custom transports can include request headers in their message, stack,
     // cause or extra properties. Never forward the original error object.
     throw redactAssignmentError(error, new Error('Failed to fetch flag configuration: transport error'))
   }
+  fetchHeadersReceived(options.signal)
+  if (!response.ok) load?.fail('HTTP_ERROR', 'load')
   if (await isAssignmentAuthorizationRejection(response)) {
     debug.event('authorization.rejected', () => ({
       httpStatus: response.status,
@@ -296,9 +304,27 @@ async function requestPrecomputedConfiguration(
   let signedResponse: Awaited<ReturnType<ResponseSigningController['read']>> | undefined
   let responseBody: unknown
   try {
-    signedResponse = signing ? await signing.read(response, signingRequest, debug) : undefined
-    responseBody = signedResponse ? signedResponse.json : parsePrecomputedConfigurationJson(await response.text())
+    const bodyReceived = () => {
+      fetchBodyReceived(options.signal)
+      load?.begin('parse')
+    }
+    if (signing) {
+      signedResponse = await signing.read(response, signingRequest, debug, bodyReceived)
+      responseBody = signedResponse.json
+    } else {
+      const text = await response.text()
+      bodyReceived()
+      responseBody = parsePrecomputedConfigurationJson(text)
+    }
   } catch (error) {
+    if (load?.phase === 'load') fetchBodyReceived(options.signal)
+    load?.fail(
+      load.phase === 'parse' || error instanceof ResponseVerificationError
+        ? 'PARSE_ERROR'
+        : isTimeout(error)
+          ? 'REQUEST_TIMEOUT'
+          : 'NETWORK_ERROR'
+    )
     debug.event('configuration.decode_failed', () => ({
       stage: error instanceof ResponseVerificationError ? 'signature_verification' : 'body_read_or_json_decode',
       httpStatus: response.status,
@@ -439,22 +465,33 @@ export function createFlagsConfigurationFetcher(
     context: EvaluationContext,
     { signal, assignmentToken }: { signal?: AbortSignal; assignmentToken?: unknown } = {}
   ): Promise<FlagsConfiguration> => {
-    const configuration = await requestPrecomputedConfiguration(
-      {
-        ...initConfiguration,
-        env: initConfiguration.env || '',
-        context,
-        fetch: initConfiguration.flagConfigurationFetch,
-        signal,
-      },
-      flagSelection,
-      signing,
-      signal ? debugForSignal(signal) : debug,
-      assignmentToken
-    )
-    // Use the provider's existing context-matched cache fallback. Do not replace
-    // a valid snapshot with a malformed response or unsupported encoding.
-    if (configuration.precomputedError) throw new ParseError(configuration.precomputedError)
-    return configuration
+    const load = configurationLoadFor(signal)
+    try {
+      const configuration = await requestPrecomputedConfiguration(
+        {
+          ...initConfiguration,
+          env: initConfiguration.env || '',
+          context,
+          fetch: initConfiguration.flagConfigurationFetch,
+          signal,
+        },
+        flagSelection,
+        signing,
+        signal ? debugForSignal(signal) : debug,
+        assignmentToken
+      )
+      // Use the provider's existing context-matched cache fallback. Do not replace
+      // a valid snapshot with a malformed response or unsupported encoding.
+      if (configuration.precomputedError) throw new ParseError(configuration.precomputedError)
+      load?.configuration(configuration)
+      load?.end()
+      return configuration
+    } catch (error) {
+      if (load?.phase === 'parse' || error instanceof ResponseVerificationError) {
+        if (load?.phase !== 'parse') load?.begin('parse')
+        load?.fail('PARSE_ERROR', 'parse')
+      }
+      throw error
+    }
   }
 }

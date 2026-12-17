@@ -32,7 +32,7 @@ import {
 } from '@openfeature/web-sdk'
 import { clearStoredEntries } from '../cache/clear-cached-data'
 import { hasIndexedDB } from '../cache/helpers'
-import { flagsCacheKeyMatcher, IndexedDBFlagsCache } from '../cache/indexeddb-flags-cache'
+import { type CacheReadObservation, flagsCacheKeyMatcher, IndexedDBFlagsCache } from '../cache/indexeddb-flags-cache'
 import {
   bindDebugSignal,
   configurationDebugFields,
@@ -50,6 +50,12 @@ import {
   type FlaggingInitConfiguration,
   validateAndBuildFlaggingConfiguration,
 } from '../domain/configuration'
+import {
+  bindConfigurationLoad,
+  type ConfigurationLoad,
+  type ConfigurationLoadRecord,
+  createConfigurationLoad,
+} from '../transport/configurationLoad'
 import { createRequestDiagnostics, type FetchTrigger } from '../transport/requestDiagnostics'
 import { cloneSigningContext, signingContextKey } from '../transport/responseSigning/context'
 import { ResponseVerificationError } from '../transport/responseSigning/controller'
@@ -101,6 +107,13 @@ const FRESH_CACHE_READ_TIMEOUT = Symbol('fresh cache read timeout')
  * downloaded with a token for a request without one: that request goes to the server.
  */
 type StoredFlagsConfiguration = FlagsConfiguration & { assignmentAuthorized?: boolean }
+
+type ConfigurationLoadOperation = {
+  records: ConfigurationLoadRecord[]
+  selected?: ConfigurationLoad
+  outcome?: 'ready' | 'cached_fallback' | 'failed'
+  trigger: ConfigurationLoadRecord['trigger']
+}
 
 const EXPIRED_MESSAGE = 'The flags are older than expireAfter'
 const STALE_AFTER_MESSAGE =
@@ -450,6 +463,8 @@ export class DatadogProvider extends DatadogProviderBase {
 
     const signal = this.contextUpdateAbortController.signal
     this.#pendingContext = key === undefined ? undefined : { key, assignmentToken }
+    const loads: ConfigurationLoadOperation = { records: [], trigger }
+    const telemetry = this.lifecycleTelemetry
     this.requestDiagnostics.accept(signal, trigger)
     bindDebugSignal(signal, debug)
     if (debug.enabled)
@@ -473,23 +488,26 @@ export class DatadogProvider extends DatadogProviderBase {
       (resolve, reject) => {
         startFetch = () => {
           if (signal.aborted) reject(signal.reason)
-          else resolve(this.retrieveFlagsConfiguration(evaluationContext, { signal, assignmentToken }))
+          else resolve(this.retrieveFlagsConfiguration(evaluationContext, { signal, assignmentToken }, loads))
         }
       }
     )
     const operation = result
-      .then((result) =>
-        // Preserve the existing timestamp-based reset for experiment reporting.
-        // createdAt is a configuration timestamp, not an experiment revision.
-        this.maybeClearExposureCache(result.config, { signal }).then(
-          () => result,
-          // Ignore exposure cache errors. They should not prevent us from using the latest configuration.
-          (error) => {
-            debug.event('cache.reset_failed', () => ({ cache: 'exposures', error, action: 'use_configuration' }))
-            return result
-          }
+      .then((result) => {
+        loads.selected?.begin('install')
+        return (
+          // Preserve the existing timestamp-based reset for experiment reporting.
+          // createdAt is a configuration timestamp, not an experiment revision.
+          this.maybeClearExposureCache(result.config, { signal }).then(
+            () => result,
+            // Ignore exposure cache errors. They should not prevent us from using the latest configuration.
+            (error) => {
+              debug.event('cache.reset_failed', () => ({ cache: 'exposures', error, action: 'use_configuration' }))
+              return result
+            }
+          )
         )
-      )
+      })
       .then(
         ({ config, fromCache, source, rejection }) => {
           if (signal.aborted) {
@@ -588,7 +606,7 @@ export class DatadogProvider extends DatadogProviderBase {
           }))
           // Report fallback errors only after the update survives cache reconciliation.
           if (fromCache) this.lifecycleTelemetry?.providerError()
-          this.lifecycleTelemetry?.settle(config.precomputed ? (fromCache ? 'cached_fallback' : 'ready') : 'failed')
+          loads.outcome = config.precomputed ? (fromCache ? 'cached_fallback' : 'ready') : 'failed'
           this.events.emit(ProviderEvents.ConfigurationChanged)
           if (recoveredFromExpiry && this.status === ProviderStatus.READY) this.events.emit(ProviderEvents.Ready)
 
@@ -635,6 +653,25 @@ export class DatadogProvider extends DatadogProviderBase {
           }
         }
       )
+      .then(
+        () => {
+          if (signal.aborted || this.closed) return
+          const installed = loads.selected?.finish('installed')
+          if (installed) loads.records.push(installed)
+          telemetry?.configurationLoadsCompleted(loads.records, installed)
+          if (loads.outcome) telemetry?.settle(loads.outcome)
+        },
+        (error) => {
+          if (!signal.aborted && !this.closed) {
+            if (loads.selected) {
+              loads.selected.fail('INSTALL_FAILED', 'install')
+              loads.records.push(loads.selected.finish('failed'))
+            }
+            telemetry?.configurationLoadsCompleted(loads.records)
+          }
+          throw error
+        }
+      )
 
     this.latestContextUpdate = operation
     if (this.status === ProviderStatus.NOT_READY) {
@@ -659,7 +696,8 @@ export class DatadogProvider extends DatadogProviderBase {
    */
   private async retrieveFlagsConfiguration(
     context: EvaluationContext,
-    { signal, assignmentToken }: { signal: AbortSignal; assignmentToken?: unknown }
+    { signal, assignmentToken }: { signal: AbortSignal; assignmentToken?: unknown },
+    loads: ConfigurationLoadOperation
   ): Promise<{ config: FlagsConfiguration; fromCache: boolean; source: string; rejection?: unknown }> {
     if (!this.configuration) {
       throw new Error('Invalid configuration')
@@ -679,11 +717,49 @@ export class DatadogProvider extends DatadogProviderBase {
     const verifiedMemoryEligible =
       signing?.isVerified(this.verifiedConfiguration, context) && canUse(this.verifiedConfiguration)
     const memoryEligible = !verifiedMemoryEligible && canUse(retainedConfig)
-    const cachedConfigPromise = verifiedMemoryEligible
-      ? Promise.resolve(this.verifiedConfiguration)
-      : memoryEligible
-        ? Promise.resolve(retainedConfig)
-        : this.flagsCache?.get(context, optedOut, ...(debug.enabled ? ([debug] as const) : ([] as const)))
+    const cacheLoad = createConfigurationLoad(loads.trigger, 'cache')
+    cacheLoad.begin('load')
+    let cacheObservation: CacheReadObservation | undefined
+    let cacheCandidate: FlagsConfiguration | undefined
+    let cacheRecorded = false
+    const observeCache = (observation: CacheReadObservation) => {
+      cacheObservation = observation
+      cacheLoad.end(observation.loadEndedAt)
+      if (observation.status === 'hit' || observation.status === 'invalid')
+        cacheLoad.begin('parse', observation.loadEndedAt)
+      cacheLoad.end()
+    }
+    const recordCacheFailure = () => {
+      const status = cacheObservation?.status
+      if (cacheRecorded || !status || status === 'hit' || status === 'skip') return
+      cacheLoad.fail(
+        status === 'miss' ? 'CACHE_MISS' : status === 'failure' ? 'CACHE_READ_FAILED' : 'PARSE_ERROR',
+        status === 'invalid' ? 'parse' : 'load'
+      )
+      loads.records.push(cacheLoad.finish('failed'))
+      cacheRecorded = true
+    }
+    const selectCache = (config: FlagsConfiguration) => {
+      // A rejection can newly admit same-subject memory while a speculative IndexedDB read is pending.
+      const selected = config === cacheCandidate ? cacheLoad : createConfigurationLoad(loads.trigger, 'cache')
+      if (config !== cacheCandidate) {
+        selected.begin('load')
+        selected.end()
+      }
+      selected.configuration(config)
+      loads.selected = selected
+    }
+    const cachedConfigPromise = Promise.resolve(
+      verifiedMemoryEligible
+        ? Promise.resolve(this.verifiedConfiguration)
+        : memoryEligible
+          ? Promise.resolve(retainedConfig)
+          : this.flagsCache?.get(context, optedOut, debug, observeCache)
+    ).then((config) => {
+      cacheCandidate = config
+      cacheLoad.end()
+      return config
+    })
     debug.event('cache.eligibility', () => ({
       requestedContext: context,
       ...configurationDebugFields(retainedConfig),
@@ -711,6 +787,7 @@ export class DatadogProvider extends DatadogProviderBase {
         ])
       ).finally(() => clearTimeout(budget))
       const config = read === FRESH_CACHE_READ_TIMEOUT ? undefined : read
+      if (read !== FRESH_CACHE_READ_TIMEOUT) recordCacheFailure()
       const freshMiss = () => {
         if (read === FRESH_CACHE_READ_TIMEOUT) return 'cache_read_timeout'
         if (!config || !canUse(config)) return 'no_eligible_configuration'
@@ -750,11 +827,14 @@ export class DatadogProvider extends DatadogProviderBase {
         }))
         // The app chose this age as fresh: report a usable configuration, not a fetch failure.
         this.lifecycleTelemetry?.configurationReceived()
+        selectCache(config)
         return { config, fromCache: false, source: sourceOf(config) }
       }
       debug.event('cache.fresh_miss', () => ({ reason: miss, ageMs: age, refetchAfterMs: refetchAfter }))
     }
 
+    const networkLoad = createConfigurationLoad(loads.trigger, 'fetch')
+    bindConfigurationLoad(signal, networkLoad)
     try {
       const requestedAt = performance.now()
       const config = await this.configuration.fetchFlagsConfiguration(context, { signal, assignmentToken })
@@ -772,8 +852,11 @@ export class DatadogProvider extends DatadogProviderBase {
       // A response already past expireAfter is not installed, so do not persist it.
       if (this.expireLeft(config) > 0)
         this.flagsCache?.set(stored, context, optedOut, signal, ...(debug.enabled ? ([debug] as const) : ([] as const)))
+      loads.selected = networkLoad
       return { config, fromCache: false, source: 'network' }
     } catch (err) {
+      if (err instanceof ResponseVerificationError) networkLoad.fail('PARSE_ERROR', 'parse')
+      loads.records.push(networkLoad.finish('failed'))
       const rejected = err instanceof GeneralError && err.message === ASSIGNMENT_AUTHORIZATION_FAILED
       if (!signal.aborted && rejected) {
         display.warn(`Assignment download failed: ${ASSIGNMENT_AUTHORIZATION_FAILED}`)
@@ -794,6 +877,7 @@ export class DatadogProvider extends DatadogProviderBase {
               ? retainedConfig
               : cachedConfigPromise
         const config = await waitWithAbort(signal, fallback)
+        recordCacheFailure()
         if (config && canUse(config)) {
           // Unmarked persisted flags may come from a token download by an earlier version: keep them out of reuse.
           if (
@@ -807,6 +891,7 @@ export class DatadogProvider extends DatadogProviderBase {
             ...configurationDebugFields(config),
             source: sourceOf(config),
           }))
+          selectCache(config)
           return {
             config,
             fromCache: true,

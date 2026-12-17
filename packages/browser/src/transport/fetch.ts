@@ -1,4 +1,5 @@
 import { bindDebugRequest, bindDebugSignal, debugForRequest, debugForSignal } from '../debug'
+import { bindConfigurationLoad, type ConfigurationLoad, configurationLoadFor, isTimeout } from './configurationLoad'
 
 const fetchPolicies = new WeakMap<typeof globalThis.fetch, Record<string, unknown>>()
 export function describeFetch(fetch: typeof globalThis.fetch): Record<string, unknown> {
@@ -13,6 +14,57 @@ export function describeFetch(fetch: typeof globalThis.fetch): Record<string, un
 type Fetch = typeof globalThis.fetch
 type FetchInput = Parameters<Fetch>[0]
 type FetchInit = Parameters<Fetch>[1]
+
+type Wrapper = { kind: 'retry' | 'timeout'; inner: Fetch }
+const wrappers = new WeakMap<Fetch, Wrapper>()
+type FetchMeasurement = {
+  retry?: Fetch
+  timeout?: Fetch
+  headersAt?: number
+  buffered?: boolean
+  startedAt?: number
+  native?: boolean
+}
+const measurements = new WeakMap<ConfigurationLoad, FetchMeasurement>()
+
+/** Recognize only an unambiguous SDK retry -> per-attempt timeout composition. */
+export function startFetchMeasurement(implementation: Fetch, signal?: AbortSignal): void {
+  const load = configurationLoadFor(signal)
+  if (!load) return
+  load.begin('load')
+  let inner = implementation
+  const measurement: FetchMeasurement = {}
+  if (wrappers.get(inner)?.kind === 'retry') {
+    measurement.retry = inner
+    inner = wrappers.get(inner)!.inner
+  }
+  if (wrappers.get(inner)?.kind === 'timeout') {
+    measurement.timeout = inner
+    inner = wrappers.get(inner)!.inner
+  }
+  if (wrappers.has(inner)) return // Reversed/nested wrappers: attribution is ambiguous.
+  measurement.startedAt = performance.now()
+  measurement.native = implementation === globalThis.fetch
+  measurements.set(load, measurement)
+  if (!measurement.retry && (measurement.timeout || implementation === globalThis.fetch)) load.fetch.attempt_count = 1
+}
+
+export function fetchHeadersReceived(signal?: AbortSignal): void {
+  const load = configurationLoadFor(signal)
+  const measurement = load && measurements.get(load)
+  if (load && measurement && !measurement.buffered && measurement.headersAt === undefined) {
+    measurement.headersAt = performance.now()
+    if (measurement.native) load.fetch.time_to_headers_ms = measurement.headersAt - measurement.startedAt!
+  }
+}
+export function fetchBodyReceived(signal?: AbortSignal): void {
+  const load = configurationLoadFor(signal)
+  const measurement = load && measurements.get(load)
+  if (load && measurement?.headersAt !== undefined && !measurement.buffered) {
+    load.fetch.body_read_ms = performance.now() - measurement.headersAt
+    measurement.buffered = true
+  }
+}
 
 // Browser timers convert delays to signed 32-bit integers; larger values can fire immediately.
 const MAX_SET_TIMEOUT_DELAY_MS = 2_147_483_647
@@ -65,6 +117,14 @@ export function withTimeout(fetchImplementation: Fetch, timeoutMs: number): Fetc
 
   const wrapped: Fetch = async (input, init) => {
     const controller = new AbortController()
+    const load = configurationLoadFor(getEffectiveSignal(input, init))
+    const measurement = load && measurements.get(load)
+    const measured = measurement?.timeout === wrapped
+    if (load) bindConfigurationLoad(controller.signal, load)
+    if (measured && load) {
+      load.fetch.request_timeout_ms = timeoutMs
+      load.fetch.request_timeout_exhausted ??= false
+    }
     const requestSignal = getEffectiveSignal(input, init)
     const debug = debugForRequest(init).enabled ? debugForRequest(init) : debugForSignal(requestSignal)
     bindDebugSignal(controller.signal, debug)
@@ -82,16 +142,32 @@ export function withTimeout(fetchImplementation: Fetch, timeoutMs: number): Fetc
         ? undefined
         : setTimeout(() => {
             debug.event('fetch.timeout', () => ({ timeoutMs, underlyingTransportMustHonorSignal: true }))
+            if (measured && load) load.fetch.request_timeout_exhausted = true
             controller.abort(new DOMException(`The request timed out after ${timeoutMs} ms`, 'TimeoutError'))
           }, timeoutMs)
 
     try {
       const timedInit = { ...init, signal: controller.signal }
       bindDebugRequest(timedInit, debug)
+      const started = performance.now()
       const response = await fetchImplementation(input, timedInit)
-      await bufferResponseBody(response)
+      const headersAt = performance.now()
+      if (measured && load) load.fetch.time_to_headers_ms = headersAt - started
+      try {
+        await bufferResponseBody(response)
+      } catch (error) {
+        if (!response.ok) load?.fail('HTTP_ERROR', 'load')
+        throw error
+      } finally {
+        if (measured && load) {
+          load.fetch.body_read_ms = performance.now() - headersAt
+          measurement.buffered = true
+        }
+      }
       return response
     } catch (error) {
+      if (measured && load && (isTimeout(error) || isTimeout(controller.signal.reason)))
+        load.fetch.request_timeout_exhausted = true
       if (controller.signal.aborted) {
         throw controller.signal.reason ?? error
       }
@@ -103,6 +179,7 @@ export function withTimeout(fetchImplementation: Fetch, timeoutMs: number): Fetc
       requestSignal?.removeEventListener('abort', abortFromRequest)
     }
   }
+  wrappers.set(wrapped, { kind: 'timeout', inner: fetchImplementation })
   fetchPolicies.set(wrapped, { ...describeFetch(fetchImplementation), networkTimeoutMs: timeoutMs })
   return wrapped
 }
@@ -210,8 +287,26 @@ export function withRetry(fetchImplementation: Fetch, retries: number): Fetch {
       statuses: [408, '5xx'],
       errors: ['TypeError', 'TimeoutError'],
     }))
+    const load = configurationLoadFor(getEffectiveSignal(input, init))
+    const measurement = load && measurements.get(load)
+    const measured = measurement?.retry === wrapped
     if (retries === 0) {
-      return fetchImplementation(input, init)
+      if (measured && load) load.fetch.attempt_count = 1
+      const started = performance.now()
+      const response = await fetchImplementation(input, init)
+      if (measured && load && !measurement.timeout) {
+        measurement.headersAt = performance.now()
+        load.fetch.time_to_headers_ms = measurement.headersAt - started
+      }
+      return response
+    }
+    const wait = async (delay: number, signal?: AbortSignal) => {
+      const started = performance.now()
+      try {
+        await waitForRetry(delay, signal)
+      } finally {
+        if (measured && load) load.fetch.retry_wait_ms = (load.fetch.retry_wait_ms ?? 0) + (performance.now() - started)
+      }
     }
 
     validateReplayableBody(init)
@@ -226,9 +321,23 @@ export function withRetry(fetchImplementation: Fetch, retries: number): Fetch {
       const attemptInput = attempt === 0 || !requestTemplate ? input : requestTemplate.clone()
       debug.event('fetch.attempt', () => ({ attempt: attempt + 1, retries }))
       let response: Response
+      const started = performance.now()
+      load?.clearFailure()
+      if (measured && load) {
+        load.fetch.attempt_count = attempt + 1
+        delete load.fetch.time_to_headers_ms
+        delete load.fetch.body_read_ms
+        measurement.headersAt = undefined
+        measurement.buffered = false
+      }
       try {
         response = await fetchImplementation(attemptInput, init)
+        if (measured && load && !measurement.timeout) {
+          measurement.headersAt = performance.now()
+          load.fetch.time_to_headers_ms = measurement.headersAt - started
+        }
       } catch (error) {
+        if (measured && load && isTimeout(error)) load.fetch.request_timeout_exhausted = true
         if (requestSignal?.aborted || attempt === retries || !isRetryableError(error)) {
           debug.event('fetch.retry_stopped', () => ({
             attempt: attempt + 1,
@@ -240,7 +349,7 @@ export function withRetry(fetchImplementation: Fetch, retries: number): Fetch {
         }
         const delayMs = getBackoffMs(attempt)
         debug.event('fetch.retry_scheduled', () => ({ attempt: attempt + 1, delayMs, error }))
-        await waitForRetry(delayMs, requestSignal)
+        await wait(delayMs, requestSignal)
         continue
       }
 
@@ -271,9 +380,10 @@ export function withRetry(fetchImplementation: Fetch, retries: number): Fetch {
         httpStatus: response.status,
       }))
       discardResponseBody(response)
-      await waitForRetry(delayMs, requestSignal)
+      await wait(delayMs, requestSignal)
     }
   }
+  wrappers.set(wrapped, { kind: 'retry', inner: fetchImplementation })
   fetchPolicies.set(wrapped, { ...describeFetch(fetchImplementation), retries, automaticRetry: retries > 0 })
   return wrapped
 }
