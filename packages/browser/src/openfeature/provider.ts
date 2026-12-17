@@ -53,6 +53,7 @@ import {
   type FlaggingInitConfiguration,
   validateAndBuildFlaggingConfiguration,
 } from '../domain/configuration'
+import { loadProgressiveStream } from '../transport/progressiveStreamLoader'
 import { createRequestDiagnostics, type FetchTrigger } from '../transport/requestDiagnostics'
 import { cloneSigningContext, signingContextKey } from '../transport/responseSigning/context'
 import { ResponseVerificationError } from '../transport/responseSigning/controller'
@@ -869,8 +870,12 @@ export class DatadogProvider extends DatadogProviderBase {
         !!retainedConfig?.precomputed &&
         !retainedConfig.precomputed.progressive
       const fetchAbort = keepsComplete ? new AbortController() : undefined
+      let lastByteAt = requestedAt
       if (fetchAbort) {
         bindDebugSignal(fetchAbort.signal, debug)
+        void loadProgressiveStream().then((m) =>
+          m.onStreamActivity(fetchAbort.signal, () => (lastByteAt = performance.now()))
+        )
         const abortWithUpdate = () => fetchAbort.abort(signal.reason)
         if (signal.aborted) abortWithUpdate()
         else signal.addEventListener('abort', abortWithUpdate, { once: true })
@@ -893,6 +898,7 @@ export class DatadogProvider extends DatadogProviderBase {
             canUse,
             sourceOf,
             abortFetch: fetchAbort && ((reason) => fetchAbort.abort(reason)),
+            lastByteAt: () => lastByteAt,
           })
         )
         if ('result' in first) return first.result

@@ -2199,6 +2199,77 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
       }
     )
 
+    // An idle timeout is the absence of bytes for the idle period, not the time since the request started.
+    describe.each(['initialFlagsLoaded', 'allFlagsLoaded'] as const)(
+      '4c. the idle timeout of a same-context refresh counts from the last byte (%s)',
+      (mode) => {
+        it('does not abort a refresh that keeps receiving bytes before its initial flags complete', async () => {
+          const { provider, seen } = await loadedProvider(mode)
+          fakeTimers(Date.now())
+          const second = streamedResponse()
+          flagConfigurationFetch.mockResolvedValueOnce(second.response)
+          second.write(header)
+          const refreshing = OpenFeature.setContext({ ...context }).then(
+            () => undefined,
+            () => undefined
+          )
+          let settled: string | undefined
+          void provider.allFlagsLoaded().then((outcome) => (settled = outcome))
+          for (const at of [3000, 6000, 9000, 12000]) {
+            await jest.advanceTimersByTimeAsync(3000)
+            await flush()
+            if (at === 6000) expect(provider.status).toBe(ProviderStatus.STALE)
+            second.write(flag('early-a', 'green'))
+          }
+          await jest.advanceTimersByTimeAsync(1000)
+          second.write(marker)
+          await jest.advanceTimersByTimeAsync(500)
+          await flush()
+          expect(settled).toBeUndefined()
+          expect(second.cancelled).toBe(false)
+          expect(evaluate(provider, 'later-b').value).toBe('blue')
+
+          second.write(flag('early-a', 'green') + flag('later-b', 'yellow') + end)
+          second.close()
+          await jest.advanceTimersByTimeAsync(1000)
+          await flush()
+          await refreshing
+          expect(settled).toBe('complete')
+          expect(evaluate(provider, 'later-b').value).toBe('yellow')
+          expect(provider.status).toBe(ProviderStatus.READY)
+          expect(seen.error).toBe(0)
+        })
+
+        it('aborts one idle period after the last byte', async () => {
+          const { provider, seen } = await loadedProvider(mode)
+          fakeTimers(Date.now())
+          const second = streamedResponse()
+          flagConfigurationFetch.mockResolvedValueOnce(second.response)
+          second.write(header)
+          const refreshing = OpenFeature.setContext({ ...context }).then(
+            () => undefined,
+            () => undefined
+          )
+          let settled: string | undefined
+          void provider.allFlagsLoaded().then((outcome) => (settled = outcome))
+          await jest.advanceTimersByTimeAsync(2000)
+          second.write(flag('early-a', 'green'))
+          await jest.advanceTimersByTimeAsync(9500)
+          await flush()
+          expect(settled).toBeUndefined()
+          await jest.advanceTimersByTimeAsync(1000)
+          await flush()
+          await refreshing
+
+          expect(settled).toBe('partial')
+          expect(second.cancelled).toBe(true)
+          expect(provider.status).toBe(ProviderStatus.STALE)
+          expect(seen.error).toBe(0)
+          expect(evaluate(provider, 'later-b').value).toBe('blue')
+        })
+      }
+    )
+
     describe('4. a same-context refresh that stalls gives STALE at the 5 s timeout', () => {
       it.each([
         ['before the initial flags', ''],

@@ -10,6 +10,13 @@ import {
 
 let warnedProtocolViolation = false
 
+const streamActivity = new WeakMap<AbortSignal, () => void>()
+
+/** @internal Calls `onChunk` for each chunk read from the stream of the request that uses `signal`. */
+export function onStreamActivity(signal: AbortSignal, onChunk: () => void): void {
+  streamActivity.set(signal, onChunk)
+}
+
 /** @internal Resets the once-per-page warning, for tests. */
 export function resetProgressiveStreamWarnings(): void {
   warnedProtocolViolation = false
@@ -104,7 +111,17 @@ export async function readProgressivePrecomputed(
   const idle = createIdleTimeout(signal, idleTimeoutMs)
   const { cleanup } = idle
   const chunks = typeof source === 'string' ? textChunks(source) : bodyChunks(source, idle.signal)
-  const events = readPrecomputedNdjson(idle.watch(chunks))
+  const reportChunk = signal && streamActivity.get(signal)
+  const events = readPrecomputedNdjson(
+    reportChunk
+      ? (async function* () {
+          for await (const chunk of idle.watch(chunks)) {
+            reportChunk()
+            yield chunk
+          }
+        })()
+      : idle.watch(chunks)
+  )
 
   let header: Record<string, unknown> = {}
   let initial: PrecomputedFlagsBatch | undefined

@@ -316,6 +316,8 @@ type Pending = {
   keepsComplete?: boolean
   /** Aborts the request this stream belongs to. */
   abortFetch?: (reason: Error) => void
+  /** When the last byte of that request arrived, or the request started. */
+  lastByteAt?: () => number
 }
 
 /** Keeps reading after the init timeout: the flags that make the provider ready move it from ERROR to READY. */
@@ -340,14 +342,19 @@ function continueAfterInitTimeout(
   const idleMs = host.configuration?.progressive?.streamIdleTimeoutMs
   if (a.keepsComplete && a.abortFetch && idleMs !== undefined) {
     let timer: ReturnType<typeof setTimeout> | undefined
+    const lastByteAt = a.lastByteAt ?? (() => a.requestedAt)
     const idle = new Promise<undefined>((resolve) => {
-      timer = setTimeout(
-        () => {
-          a.abortFetch?.(new Error('Configuration stream was idle'))
-          resolve(undefined)
-        },
-        Math.max(0, idleMs - (performance.now() - a.requestedAt))
-      )
+      const arm = () => {
+        timer = setTimeout(
+          () => {
+            if (performance.now() - lastByteAt() < idleMs) return arm()
+            a.abortFetch?.(new Error('Configuration stream was idle'))
+            resolve(undefined)
+          },
+          Math.max(0, idleMs - (performance.now() - lastByteAt()))
+        )
+      }
+      arm()
     })
     late = Promise.race([late, idle]).finally(() => clearTimeout(timer))
   }
@@ -399,6 +406,7 @@ export async function awaitFirstFlags(
     assignmentToken: unknown
     sourceOf: (config: FlagsConfiguration) => string
     abortFetch?: (reason: Error) => void
+    lastByteAt?: () => number
   } & CacheLookup
 ): Promise<{ config: FlagsConfiguration } | { result: RetrievedFlags }> {
   const { fetching, signal } = a
