@@ -1968,6 +1968,41 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
       }
     )
 
+    // RFC, Readiness events: "A context change emits RECONCILING then CONTEXT_CHANGED, or ERROR on failure, and never
+    // READY." State table: allFlagsLoaded, initial_flags, event fired: none.
+    it('installs nothing and fires one PROVIDER_ERROR when a context change is cut after its initial flags (allFlagsLoaded)', async () => {
+      jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+      const first = streamedResponse()
+      flagConfigurationFetch.mockResolvedValueOnce(first.response)
+      const provider = create(startup())
+      first.write(header + flag('early-a', 'red') + marker + flag('early-a', 'red') + flag('later-b', 'blue') + end)
+      first.close()
+      await OpenFeature.setContext(context)
+      await OpenFeature.setProviderAndWait(provider)
+      await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
+
+      const events: string[] = []
+      for (const event of [
+        ProviderEvents.ConfigurationChanged,
+        ProviderEvents.ContextChanged,
+        ProviderEvents.Error,
+        ProviderEvents.Ready,
+        ProviderEvents.Stale,
+      ])
+        OpenFeature.addHandler(event, () => events.push(event))
+      events.length = 0
+      const second = streamedResponse()
+      flagConfigurationFetch.mockResolvedValueOnce(second.response)
+      second.write(header + flag('early-a', 'green') + marker)
+      second.close()
+      await OpenFeature.setContext({ targetingKey: 'user-2' })
+      await tick(50)
+
+      expect(events).toEqual([ProviderEvents.Error])
+      expect(evaluate(provider, 'early-a').value).not.toBe('green')
+      await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+    })
+
     // RFC, Readiness events: "or ERROR on failure"; one PROVIDER_ERROR for each failed initialization or context change.
     describe.each(['initialFlagsLoaded', 'allFlagsLoaded'] as const)('a definitive failure (%s)', (mode) => {
       it('emits one PROVIDER_ERROR when initialization fails', async () => {
