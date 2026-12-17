@@ -74,14 +74,54 @@ describe('readProgressivePrecomputed', () => {
       1000
     )
     const returned = performance.now() - started
+    loaded.progressiveLoad?.start()
     await loaded.progressiveLoad?.done
     const finished = performance.now() - started
     expect(returned).toBeLessThan(finished / 2)
   })
 
+  it('leaves a second, already buffered chunk unread until the consumer starts the rest', async () => {
+    const chunks = [
+      header + marker + line({ type: 'flag', key: 'a', flag: {} }),
+      line({ type: 'flag', key: 'b', flag: {} }) + end,
+    ]
+    let reads = 0
+    const source = {
+      getReader: () => ({
+        read: async () => {
+          const text = chunks[reads++]
+          return text === undefined
+            ? { done: true, value: undefined }
+            : { done: false, value: new TextEncoder().encode(text) }
+        },
+        cancel: async () => undefined,
+      }),
+    } as unknown as globalThis.ReadableStream<Uint8Array>
+    const loaded = await readProgressivePrecomputed(source, undefined, () => config(), 1000)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(reads).toBe(1)
+    loaded.progressiveLoad?.start()
+    await expect(loaded.progressiveLoad?.done).resolves.toEqual(expect.objectContaining({ outcome: 'complete' }))
+    expect(reads).toBeGreaterThanOrEqual(2)
+  })
+
+  it('settles partial without start() when the caller aborts', async () => {
+    jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+    const controller = new AbortController()
+    const loaded = await readProgressivePrecomputed(
+      body(header + marker).stream,
+      controller.signal,
+      () => config(),
+      1000
+    )
+    controller.abort(new Error('caller'))
+    await expect(loaded.progressiveLoad?.done).resolves.toEqual({ outcome: 'partial' })
+  })
+
   it('builds the full configuration without reporting the flag selection again', async () => {
     const build = jest.fn((_envelope: unknown, _report?: boolean) => config())
     const loaded = await readProgressivePrecomputed(body(header + marker + end).stream, undefined, build, 1000)
+    loaded.progressiveLoad?.start()
     await loaded.progressiveLoad?.done
 
     expect(build.mock.calls.map(([, report]) => report)).toEqual([undefined, false])
@@ -89,6 +129,7 @@ describe('readProgressivePrecomputed', () => {
 
   it('reads a whole text body', async () => {
     const loaded = await readProgressivePrecomputed(header + marker + end, undefined, () => config(), 1000)
+    loaded.progressiveLoad?.start()
     await expect(loaded.progressiveLoad?.done).resolves.toEqual(expect.objectContaining({ outcome: 'complete' }))
   })
 
@@ -121,6 +162,7 @@ describe('readProgressivePrecomputed', () => {
 
       write(marker)
       const loaded = await loading
+      loaded.progressiveLoad?.start()
       expect(loaded.precomputed).toBeDefined()
       await jest.advanceTimersByTimeAsync(0)
       expect(jest.getTimerCount()).toBe(1)
@@ -133,6 +175,7 @@ describe('readProgressivePrecomputed', () => {
       const loading = readProgressivePrecomputed(stream, undefined, () => config(), 1000)
       write(header + marker)
       const loaded = await loading
+      loaded.progressiveLoad?.start()
       await jest.advanceTimersByTimeAsync(800)
       write(line({ type: 'flag', key: 'a', flag: {} }))
       await jest.advanceTimersByTimeAsync(800)
@@ -149,6 +192,7 @@ describe('readProgressivePrecomputed', () => {
       const loading = readProgressivePrecomputed(stream, undefined, () => config(), 1000)
       write(header + marker)
       const loaded = await loading
+      loaded.progressiveLoad?.start()
       await jest.advanceTimersByTimeAsync(1001)
       await expect(loaded.progressiveLoad?.done).resolves.toEqual({ outcome: 'partial' })
       expect(cancel).toHaveBeenCalled()
@@ -169,6 +213,7 @@ describe('readProgressivePrecomputed', () => {
 
     it('does not arm a timer for a whole text body', async () => {
       const loaded = await readProgressivePrecomputed(header + marker + end, undefined, () => config(), 1000)
+      loaded.progressiveLoad?.start()
       const done = loaded.progressiveLoad?.done
       await jest.advanceTimersByTimeAsync(0)
       await done

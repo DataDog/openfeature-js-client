@@ -877,7 +877,11 @@ export class DatadogProvider extends DatadogProviderBase {
       if (assignmentToken !== undefined) this.authorizedFlags.add(config)
       if (config.progressiveLoad) {
         return await loadProgressiveLoad().then((m) =>
-          m.finishStream(this as unknown as ProgressiveHost, config, signal, trigger)
+          m.finishStream(this as unknown as ProgressiveHost, config, signal, trigger, {
+            retainedConfig,
+            cachedConfig: cachedConfigPromise,
+            canUse,
+          })
         )
       }
       this.persistFlagsConfiguration(config, context, signal, assignmentToken, debug)

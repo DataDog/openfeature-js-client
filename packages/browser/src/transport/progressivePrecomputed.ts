@@ -133,10 +133,18 @@ export async function readProgressivePrecomputed(
     return config
   }
 
+  let start!: () => void
+  const started = new Promise<void>((resolve) => (start = resolve))
+  if (idle.signal.aborted) start()
+  else idle.signal.addEventListener('abort', start, { once: true })
+
   const done = (async (): Promise<ProgressiveLoadResult> => {
     try {
-      // Parsing the rest of the chunk that held the marker is synchronous: let the caller use the initial flags first.
+      // Parsing the buffered rest of the body is synchronous, so it waits until the consumer has installed the initial
+      // flags (`start()`), and then one more macrotask so READY handlers and the initialize() caller run first.
+      await started
       await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      if (typeof source !== 'string') idle.start()
       let full: PrecomputedFlagsBatch | undefined
       for (;;) {
         const next = await events.next()
@@ -158,6 +166,6 @@ export async function readProgressivePrecomputed(
   return {
     ...config,
     precomputed: { ...config.precomputed, progressive: { state: 'pending' } },
-    progressiveLoad: { done },
+    progressiveLoad: { done, start },
   }
 }

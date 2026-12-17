@@ -44,16 +44,67 @@ export interface ProgressiveHost {
   ): void
 }
 
+function carryOver(host: ProgressiveHost, from: FlagsConfiguration, to: FlagsConfiguration): FlagsConfiguration {
+  const requestedAt = host.requestedAt.get(from)
+  if (requestedAt !== undefined) host.requestedAt.set(to, requestedAt)
+  if (host.authorizedFlags.has(from)) host.authorizedFlags.add(to)
+  return to
+}
+
 /** The initial flags of a stream that was cut: the flags that arrived stay in use, the others will not come. */
 export function markIncomplete(host: ProgressiveHost, config: FlagsConfiguration): FlagsConfiguration {
   const { progressiveLoad: _progressiveLoad, ...rest } = config
-  const incomplete: FlagsConfiguration = config.precomputed
-    ? { ...rest, precomputed: { ...config.precomputed, progressive: { state: 'incomplete' } } }
-    : rest
-  const requestedAt = host.requestedAt.get(config)
-  if (requestedAt !== undefined) host.requestedAt.set(incomplete, requestedAt)
-  if (host.authorizedFlags.has(config)) host.authorizedFlags.add(incomplete)
-  return incomplete
+  return carryOver(
+    host,
+    config,
+    config.precomputed
+      ? { ...rest, precomputed: { ...config.precomputed, progressive: { state: 'incomplete' } } }
+      : rest
+  )
+}
+
+function withoutKeys<T>(
+  map: Record<string, T> | undefined,
+  replaced: (Record<string, unknown> | undefined)[],
+  mark?: (value: T) => T
+): Record<string, T> {
+  const kept: Record<string, T> = {}
+  for (const key of Object.keys(map ?? {})) {
+    if (!replaced.some((r) => r && key in r))
+      kept[key] = mark ? mark((map as Record<string, T>)[key]) : (map as Record<string, T>)[key]
+  }
+  return kept
+}
+
+/**
+ * The initial flags from the network over a usable cached configuration: flags outside the initial set keep their
+ * cached values, with reason CACHED, until the full set replaces everything. Keys of a cache with another obfuscation
+ * salt do not match, so such a cache is ignored.
+ */
+function overlayCached(host: ProgressiveHost, cached: FlagsConfiguration, initial: FlagsConfiguration) {
+  const network = initial.precomputed
+  const stored = cached.precomputed
+  if (!network || !stored) return initial
+  const a = network.response.data.attributes
+  const c = stored.response.data.attributes
+  if (!!a.obfuscated !== !!c.obfuscated || JSON.stringify(a.obfuscation) !== JSON.stringify(c.obfuscation))
+    return initial
+  const own = [a.flags, a.flagEvaluationErrors, network.flagErrors]
+  const kept = withoutKeys(c.flags, own, (flag) => ({ ...flag, reason: 'CACHED' }))
+  const attributes = {
+    ...a,
+    flags: { ...kept, ...a.flags },
+    flagEvaluationErrors: { ...withoutKeys(c.flagEvaluationErrors, own), ...a.flagEvaluationErrors },
+  }
+  return carryOver(host, initial, {
+    ...initial,
+    precomputed: {
+      ...network,
+      response: { data: { ...network.response.data, attributes } },
+      flagErrors: { ...withoutKeys(stored.flagErrors, own), ...network.flagErrors },
+      invalidNumericSources: { ...withoutKeys(stored.invalidNumericSources, own), ...network.invalidNumericSources },
+    },
+  })
 }
 
 /**
@@ -140,6 +191,7 @@ export function trackProgressiveLoad(
     tracker.settle('partial')
   }
   const loadRest = async (initial: FlagsConfiguration, late: boolean): Promise<void> => {
+    initial.progressiveLoad?.start()
     const loaded = await initial.progressiveLoad?.done
     if (!loaded) return
     if (!current()) {
@@ -278,6 +330,29 @@ function continueAfterInitTimeout(
   })
 }
 
+export type CacheLookup = {
+  retainedConfig: FlagsConfiguration | undefined
+  cachedConfig: Promise<FlagsConfiguration | undefined> | undefined
+  canUse: (config: FlagsConfiguration | undefined) => boolean
+}
+
+/** The complete configuration that can be served now: the one in use, or else the persisted one. */
+async function usableCache(
+  host: ProgressiveHost,
+  signal: AbortSignal,
+  lookup: CacheLookup
+): Promise<FlagsConfiguration | undefined> {
+  const found = await wait(
+    signal,
+    lookup.canUse(lookup.retainedConfig) ? lookup.retainedConfig : lookup.cachedConfig
+  ).catch((error) => {
+    if (signal.aborted) throw error
+  })
+  return found && lookup.canUse(found) && !found.precomputed?.progressive && host.expireLeft(found) > 0 && !host.expired
+    ? found
+    : undefined
+}
+
 /**
  * Waits for the first flags of an initialization. When they take longer than `initialFetchTimeoutMs`, serves usable
  * cached flags and hands the slow fetch back as `late`. When READY has not happened after `INIT_TIMEOUT_MS`, throws
@@ -291,16 +366,13 @@ export async function awaitFirstFlags(
     signal: AbortSignal
     requestedAt: number
     assignmentToken: unknown
-    retainedConfig: FlagsConfiguration | undefined
-    cachedConfig: Promise<FlagsConfiguration | undefined> | undefined
-    canUse: (config: FlagsConfiguration | undefined) => boolean
     sourceOf: (config: FlagsConfiguration) => string
-  }
+  } & CacheLookup
 ): Promise<{ config: FlagsConfiguration } | { result: RetrievedFlags }> {
   const { fetching, signal } = a
   const debug = debugForSignal(signal)
   const progressive = host.configuration?.progressive
-  if (!(a.trigger === 'initialization' && progressive)) return { config: await fetching }
+  if (!progressive) return { config: await fetching }
   const init = startInitTimeout(signal)
   const revision = host.contextRevision
   const untilInit = async <T>(promise: Promise<T>): Promise<T> => {
@@ -311,13 +383,23 @@ export async function awaitFirstFlags(
     }
     return settled
   }
+  // The first-fetch timeout serves a cache only on a first initialization, and runs until the mode's READY condition.
+  const servesCacheEarly = a.trigger === 'initialization' && progressive.initialFetchTimeoutMs > 0
+  const untilReady =
+    servesCacheEarly && progressive.readyWhen === 'allFlagsLoaded'
+      ? fetching.then(async (config) => {
+          config.progressiveLoad?.start()
+          await config.progressiveLoad?.done
+          return config
+        })
+      : fetching
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     const first = await untilInit(
       Promise.race([
-        fetching,
+        untilReady,
         new Promise<typeof INITIAL_FETCH_TIMEOUT>((resolve) => {
-          if (progressive.initialFetchTimeoutMs > 0)
+          if (servesCacheEarly)
             timer = setTimeout(() => resolve(INITIAL_FETCH_TIMEOUT), progressive.initialFetchTimeoutMs)
         }),
       ])
@@ -326,14 +408,8 @@ export async function awaitFirstFlags(
       if (!first.progressiveLoad) init.clear()
       return { config: first }
     }
-    const fallback = await wait(signal, a.canUse(a.retainedConfig) ? a.retainedConfig : a.cachedConfig)
-    if (
-      fallback &&
-      a.canUse(fallback) &&
-      !fallback.precomputed?.progressive &&
-      host.expireLeft(fallback) > 0 &&
-      !host.expired
-    ) {
+    const fallback = await usableCache(host, signal, a)
+    if (fallback) {
       if (
         a.sourceOf(fallback) === 'indexeddb' &&
         (fallback as { assignmentAuthorized?: boolean }).assignmentAuthorized !== false
@@ -373,7 +449,8 @@ export async function finishStream(
   host: ProgressiveHost,
   config: FlagsConfiguration,
   signal: AbortSignal,
-  trigger: string
+  trigger: string,
+  cache: CacheLookup
 ): Promise<RetrievedFlags> {
   const init = initTimeouts.get(signal)
   // A cut never replaces a complete, usable configuration for the same context. A refresh also waits for the full
@@ -388,8 +465,10 @@ export async function finishStream(
   // The initial flags are not persisted: the cache only ever holds a full configuration.
   if (!refresh && host.configuration?.progressive?.readyWhen === 'initialFlagsLoaded') {
     init?.clear()
-    return { config, fromCache: false, source: 'network' }
+    const cached = await usableCache(host, signal, cache)
+    return { config: cached ? overlayCached(host, cached, config) : config, fromCache: false, source: 'network' }
   }
+  config.progressiveLoad?.start()
   const revision = host.contextRevision
   const done = config.progressiveLoad?.done as Promise<ProgressiveLoadResult>
   const requestedAt = host.requestedAt.get(config) as number
@@ -424,7 +503,7 @@ export async function finishStream(
       streamOutcome: 'complete',
     }
   }
-  if (keepsCurrent) {
+  if (keepsCurrent || (await usableCache(host, signal, cache))) {
     host.loadTracker.settle('partial')
     throw new GeneralError(INCOMPLETE_MESSAGE)
   }

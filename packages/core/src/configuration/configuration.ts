@@ -17,8 +17,11 @@ export type FlagsConfiguration = {
   rules?: RulesConfiguration
   /** The rules capability could not be decoded; a valid precomputed capability remains usable. @internal */
   rulesError?: string
-  /** Set on the initial set of a progressive response: settles once the rest of the stream was read. @internal */
-  progressiveLoad?: { done: Promise<ProgressiveLoadResult> }
+  /**
+   * Set on the initial set of a progressive response: `done` settles once the rest of the stream was read. The rest is
+   * not read until `start()` (or an abort), so the consumer can install the initial flags first. @internal
+   */
+  progressiveLoad?: { done: Promise<ProgressiveLoadResult>; start(): void }
 }
 
 /** @internal */
