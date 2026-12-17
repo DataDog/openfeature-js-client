@@ -36,6 +36,33 @@ const marker = line({ type: 'initial_flags_complete' })
 const end = line({ type: 'all_flags_complete' })
 const NDJSON = 'application/x-ndjson'
 
+type Chunking = 'single' | 'bytewise' | number
+// Deterministic split offsets, so a failing split can be replayed from its seed.
+function seededSizes(seed: number): () => number {
+  let state = seed
+  return () => {
+    state = (state * 1664525 + 1013904223) % 4294967296
+    return 1 + (state % 23)
+  }
+}
+let chunking: Chunking = 'single'
+function chunksOf(bytes: Uint8Array): Uint8Array[] {
+  const next =
+    chunking === 'single' ? () => bytes.length || 1 : chunking === 'bytewise' ? () => 1 : seededSizes(chunking)
+  const out: Uint8Array[] = []
+  for (let at = 0; at < bytes.length;) {
+    const step = next()
+    out.push(bytes.subarray(at, at + step))
+    at += step
+  }
+  return out
+}
+const CHUNKINGS: Array<[string, Chunking]> = [
+  ['one chunk', 'single'],
+  ['one byte per chunk', 'bytewise'],
+  ['seeded split', 1],
+]
+
 /** A response whose body is written by the test, one chunk at a time. */
 function streamedResponse(contentType = NDJSON) {
   let controller!: ReadableStreamDefaultController<Uint8Array>
@@ -50,7 +77,9 @@ function streamedResponse(contentType = NDJSON) {
   })
   return {
     response: { ok: true, status: 200, headers: new Headers({ 'content-type': contentType }), body },
-    write: (text: string) => controller.enqueue(encoder.encode(text)),
+    write: (text: string) => {
+      for (const chunk of chunksOf(encoder.encode(text))) controller.enqueue(chunk)
+    },
     close: () => controller.close(),
     get cancelled() {
       return cancelled
@@ -81,7 +110,11 @@ const startup = (startupOptions: ProgressiveLoadingOptions['startupOptions'] = {
 })
 const initialFlagsLoaded = startup({ providerReadyWhen: 'initialFlagsLoaded' })
 
-describe('DatadogProvider progressive precomputed loading', () => {
+describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)', (_name, plan) => {
+  beforeEach(() => {
+    chunking = plan
+  })
+
   let providers: DatadogProvider[]
   let flagConfigurationFetch: jest.Mock
   let originalFetch: typeof global.fetch
@@ -390,6 +423,23 @@ describe('DatadogProvider progressive precomputed loading', () => {
       expect(evaluate(next, 'later-b').value).toBe('blue')
       await expect(next.allFlagsLoaded()).resolves.toBe('cached')
     })
+  })
+
+  it('is ready before the end record of a chunk that holds the marker is processed', async () => {
+    const stream = streamedResponse()
+    flagConfigurationFetch.mockResolvedValueOnce(stream.response)
+    const provider = create(initialFlagsLoaded)
+    const seen = track(provider)
+    const many = Array.from({ length: 200 }, (_, index) => flag(`later-${index}`, 'x')).join('')
+    stream.write(header + flag('early-a', 'red') + marker + flag('early-a', 'red') + many + end)
+    stream.close()
+    await provider.initialize(context)
+
+    expect(evaluate(provider, 'early-a').value).toBe('red')
+    expect(seen.changed).toBe(0)
+    await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
+    await tick(20)
+    expect(seen.changed).toBe(1)
   })
 
   describe('a refresh for the same context in initialFlagsLoaded mode', () => {

@@ -62,6 +62,23 @@ describe('readProgressivePrecomputed', () => {
     warn.mockRestore()
   })
 
+  it('returns the initial flags before the rest of the chunk that held the marker is parsed', async () => {
+    const flags = Array.from({ length: 30_000 }, (_, index) => line({ type: 'flag', key: `f${index}`, flag: {} })).join(
+      ''
+    )
+    const started = performance.now()
+    const loaded = await readProgressivePrecomputed(
+      body(header + marker + flags + end).stream,
+      undefined,
+      () => config(),
+      1000
+    )
+    const returned = performance.now() - started
+    await loaded.progressiveLoad?.done
+    const finished = performance.now() - started
+    expect(returned).toBeLessThan(finished / 2)
+  })
+
   it('builds the full configuration without reporting the flag selection again', async () => {
     const build = jest.fn((_envelope: unknown, _report?: boolean) => config())
     const loaded = await readProgressivePrecomputed(body(header + marker + end).stream, undefined, build, 1000)
@@ -105,6 +122,7 @@ describe('readProgressivePrecomputed', () => {
       write(marker)
       const loaded = await loading
       expect(loaded.precomputed).toBeDefined()
+      await jest.advanceTimersByTimeAsync(0)
       expect(jest.getTimerCount()).toBe(1)
       write(end)
       await loaded.progressiveLoad?.done
@@ -151,7 +169,9 @@ describe('readProgressivePrecomputed', () => {
 
     it('does not arm a timer for a whole text body', async () => {
       const loaded = await readProgressivePrecomputed(header + marker + end, undefined, () => config(), 1000)
-      await loaded.progressiveLoad?.done
+      const done = loaded.progressiveLoad?.done
+      await jest.advanceTimersByTimeAsync(0)
+      await done
       expect(jest.getTimerCount()).toBe(0)
     })
   })

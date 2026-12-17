@@ -135,6 +135,8 @@ export async function readProgressivePrecomputed(
 
   const done = (async (): Promise<ProgressiveLoadResult> => {
     try {
+      // Parsing the rest of the chunk that held the marker is synchronous: let the caller use the initial flags first.
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
       let full: PrecomputedFlagsBatch | undefined
       for (;;) {
         const next = await events.next()
