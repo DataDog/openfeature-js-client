@@ -155,6 +155,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
    */
   setConfiguration(configuration: FlagsConfiguration): void {
     this.supersedeProgressiveLoad()
+    this.progressiveFailure = undefined
     this.installConfiguration(configuration)
   }
 
@@ -185,9 +186,11 @@ export class DatadogCoreProvider extends DatadogProviderBase {
       return
     }
 
-    if (!hadEvaluatableConfiguration) {
+    // A configuration that recovers from a progressive STALE or ERROR reports READY too.
+    if (!hadEvaluatableConfiguration || this.progressiveRecoveryPending) {
       this.events.emit(ProviderEvents.Ready)
     }
+    this.progressiveRecoveryPending = false
     this.events.emit(ProviderEvents.ConfigurationChanged)
   }
 
@@ -209,12 +212,18 @@ export class DatadogCoreProvider extends DatadogProviderBase {
   loadProgressively(options: ProgressiveRulesConfigurationFetchOptions): Promise<void> {
     const controller = new AbortController()
     const callerSignal = options.signal
-    if (callerSignal?.aborted) controller.abort(callerSignal.reason)
-    else callerSignal?.addEventListener('abort', () => controller.abort(callerSignal.reason), { once: true })
-    return this.startProgressiveLoad(
-      fetchRulesConfigurationProgressively({ ...options, signal: controller.signal }),
-      () => controller.abort(REPLACED_LOAD)
-    )
+    const abortWithCaller = () => controller.abort(callerSignal?.reason)
+    if (callerSignal?.aborted) abortWithCaller()
+    else callerSignal?.addEventListener('abort', abortWithCaller, { once: true })
+    const loading = fetchRulesConfigurationProgressively({ ...options, signal: controller.signal })
+    const stopListening = () => callerSignal?.removeEventListener('abort', abortWithCaller)
+    void loading
+      .then(
+        (load) => load.outcome,
+        () => undefined
+      )
+      .then(stopListening)
+    return this.startProgressiveLoad(loading, () => controller.abort(REPLACED_LOAD))
   }
 
   /**
@@ -279,6 +288,11 @@ export class DatadogCoreProvider extends DatadogProviderBase {
       // A replaced load that was still waiting for its flags is not an error of the newer one.
       if (tracker.outcome === 'superseded') return
       this.progressiveRecoveryPending = true
+      // A complete configuration keeps serving evaluations: a failed or cut refresh is STALE, not an error.
+      if (this.hasCompleteConfiguration()) {
+        if (this.context !== undefined) this.events.emit(ProviderEvents.Stale)
+        throw error
+      }
       this.progressiveFailure = { error, configuration: this.flagsConfiguration }
       // While `initialize()` waits, OpenFeature reports the rejection as the error status itself.
       if (!this.awaitingProgressiveReady && this.context !== undefined) {
@@ -303,12 +317,8 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     const hadEvaluatableConfiguration = this.canEvaluateCurrentContext()
     // A refresh keeps a complete configuration until its own full set arrives, instead of replacing it with the
     // initial flags: flags outside the initial frame would otherwise evaluate as pending.
-    const keepsComplete =
-      readyWhen === 'initialFlagsLoaded' &&
-      !cut &&
-      hadEvaluatableConfiguration &&
-      this.flagsConfiguration !== undefined &&
-      !this.incompleteConfigurations.has(this.flagsConfiguration)
+    // Only an initial frame or a cut stream is partial; a full set always installs.
+    const keepsComplete = (readyWhen === 'initialFlagsLoaded' || cut) && this.hasCompleteConfiguration()
     if (!keepsComplete) {
       if (readyWhen === 'initialFlagsLoaded' || cut) this.incompleteConfigurations.add(configuration)
       this.flagsConfiguration = configuration
@@ -338,6 +348,10 @@ export class DatadogCoreProvider extends DatadogProviderBase {
       if (!hadEvaluatableConfiguration || this.progressiveRecoveryPending) this.events.emit(ProviderEvents.Ready)
       this.progressiveRecoveryPending = false
     }
+  }
+
+  private hasCompleteConfiguration(): boolean {
+    return this.flagsConfiguration !== undefined && !this.incompleteConfigurations.has(this.flagsConfiguration)
   }
 
   private toInitializeError(loadError: unknown): Error {

@@ -669,7 +669,7 @@ describe('provider behaviour pinned for the design discussion', () => {
       })
     })
 
-    it('allFlagsLoaded: a cut after the initial flags emits Error when initialize is not waiting', async () => {
+    it('allFlagsLoaded: a cut refresh keeps the earlier complete configuration and emits Stale', async () => {
       const c = controlled()
       const provider = new DatadogCoreProvider()
       provider.setConfiguration(configurationFromRulesBinary(config('earlier', true)))
@@ -679,7 +679,93 @@ describe('provider behaviour pinned for the design discussion', () => {
       c.push(initialFrame(false))
       c.end()
       await expect(done).rejects.toThrow()
-      expect(seen).toEqual([ProviderEvents.Error])
+      expect(seen).toEqual([ProviderEvents.Stale])
+    })
+
+    it('a bootstrap installed before initialize survives a failed load, which does not fail initialize', async () => {
+      const provider = new DatadogCoreProvider()
+      const earlier = configurationFromRulesBinary(config('earlier', true))
+      provider.setConfiguration(earlier)
+      const failing = provider.loadProgressively({
+        ...ioptions('allFlagsLoaded'),
+        fetch: jest.fn().mockRejectedValue(new Error('network down')),
+      })
+      await expect(failing).rejects.toThrow()
+      await expect(provider.initialize(context)).resolves.toBeUndefined()
+      expect(provider.getConfiguration()).toBe(earlier)
+      const seen = named(provider)
+      const c = controlled()
+      const again = provider.loadProgressively({ ...ioptions('allFlagsLoaded', 20), fetch: respond(STREAM, c.stream) })
+      c.push(initialFrame(false))
+      c.end()
+      await expect(again).rejects.toThrow()
+      expect(seen).toEqual([ProviderEvents.Stale])
+      expect(provider.getConfiguration()).toBe(earlier)
+    })
+
+    it('setConfiguration after Stale emits Ready then ConfigurationChanged', async () => {
+      const c = controlled()
+      const provider = new DatadogCoreProvider()
+      provider.setConfiguration(configurationFromRulesBinary(config('earlier', true)))
+      await provider.initialize(context)
+      const done = provider.loadProgressively({ ...ioptions('allFlagsLoaded', 20), fetch: respond(STREAM, c.stream) })
+      c.push(initialFrame(false))
+      c.end()
+      await expect(done).rejects.toThrow()
+      const seen = named(provider)
+      provider.setConfiguration(configurationFromRulesBinary(config('app', true)))
+      expect(seen).toEqual([ProviderEvents.Ready, ProviderEvents.ConfigurationChanged])
+    })
+
+    it('aborts a plain body that never ends when the caller signal aborts', async () => {
+      const caller = new AbortController()
+      let requestSignal: AbortSignal | undefined
+      const fetch = jest.fn().mockImplementation(async (_url: string, init: { signal: AbortSignal }) => {
+        requestSignal = init.signal
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'application/x-protobuf' }),
+          body: null,
+          arrayBuffer: () =>
+            new Promise<ArrayBuffer>((_, reject) => {
+              init.signal.addEventListener('abort', () => reject(init.signal.reason))
+            }),
+        }
+      })
+      const loading = fetchRulesConfigurationProgressively({
+        ...ioptions('allFlagsLoaded'),
+        signal: caller.signal,
+        fetch,
+      })
+      loading.catch(() => undefined)
+      await settle()
+      caller.abort(new Error('stop'))
+      await expect(loading).rejects.toThrow('stop')
+      expect(requestSignal?.aborted).toBe(true)
+    })
+
+    it('removes the caller abort listener once the load ends', async () => {
+      const provider = new DatadogCoreProvider()
+      await provider.initialize(context).catch(() => undefined)
+      const caller = new AbortController()
+      const add = jest.spyOn(caller.signal, 'addEventListener')
+      const remove = jest.spyOn(caller.signal, 'removeEventListener')
+      for (let n = 0; n < 5; n++) {
+        const c = controlled()
+        const done = provider.loadProgressively({
+          ...ioptions('allFlagsLoaded'),
+          signal: caller.signal,
+          fetch: respond(STREAM, c.stream),
+        })
+        c.push(initialFrame(false))
+        c.push(fullFrame())
+        c.end()
+        await done
+        await settle()
+      }
+      expect(add).toHaveBeenCalledTimes(5)
+      expect(remove).toHaveBeenCalledTimes(5)
     })
 
     const withFakeTimers = (body: () => Promise<void>) => async () => {

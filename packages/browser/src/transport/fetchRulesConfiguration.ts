@@ -113,8 +113,8 @@ export async function fetchRulesConfigurationProgressively(
       cancel: () => controller.abort(REPLACED_LOAD),
     }
   }
-  stopListening()
   if (contentType === RULES_STREAM_CONTENT_TYPE) {
+    stopListening()
     throw new Error(
       request.initialSent
         ? 'Flag configuration response is a stream without a body'
@@ -133,6 +133,9 @@ export async function fetchRulesConfigurationProgressively(
       action: 'reject_response',
     }))
     throw decodeError
+  } finally {
+    // Kept until the body is read, so a superseded load still aborts a slow body.
+    stopListening()
   }
   debug.event('configuration.decoded', () => ({ configuration }))
   if (configuration.rules) configuration.rules.fetchedAt = fetchedAt
