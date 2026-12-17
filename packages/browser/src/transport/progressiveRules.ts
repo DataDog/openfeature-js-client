@@ -110,7 +110,11 @@ async function run(
       } else if (event.type === 'initial_flags_complete' && frame) {
         initial = stamped(configurationFromRulesFrame(frame, 'pending'), options.fetchedAt)
         idleGuard.arm()
-        if (options.providerReadyWhen === 'initialFlagsLoaded') resolveReady(initial)
+        if (options.providerReadyWhen === 'initialFlagsLoaded') {
+          resolveReady(initial)
+          // Frames that arrived in the same chunk would otherwise decode before the app sees READY.
+          await nextMacrotask()
+        }
       } else if (event.type === 'all_flags_complete' && frame) {
         full = stamped(configurationFromRulesFrame(frame), options.fetchedAt)
       }
@@ -147,6 +151,23 @@ async function run(
   tracker.settle('failed')
   rejectReady(streamError ?? options.signal?.reason ?? new Error('Configuration stream ended before the initial flags'))
   return undefined
+}
+
+function nextMacrotask(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof setImmediate === 'function') {
+      setImmediate(resolve)
+    } else if (typeof MessageChannel === 'function') {
+      const { port1, port2 } = new MessageChannel()
+      port1.onmessage = () => {
+        port1.close()
+        resolve()
+      }
+      port2.postMessage(undefined)
+    } else {
+      setTimeout(resolve, 0)
+    }
+  })
 }
 
 let warnedProtocolError = false

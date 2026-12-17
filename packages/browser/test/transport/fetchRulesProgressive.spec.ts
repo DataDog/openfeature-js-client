@@ -607,6 +607,22 @@ describe('provider behaviour pinned for the design discussion', () => {
       return { provider, seen, done }
     }
 
+    it('initialFlagsLoaded: Ready goes out before the later frames of the same chunk are decoded', async () => {
+      const c = controlled()
+      const { provider, done } = start('initialFlagsLoaded', c)
+      const order: string[] = []
+      provider.events.addHandler(ProviderEvents.ConfigurationChanged, () => order.push('full set'))
+      const initialized = provider.initialize(context).then(() => order.push('ready'))
+      setTimeout(() => order.push('macrotask'), 0)
+      const chunk = new Uint8Array([...initialFrame(false), ...fullFrame()])
+      c.push(chunk)
+      c.end()
+      await initialized
+      await done
+      await provider.allFlagsLoaded()
+      expect(order).toEqual(['ready', 'macrotask', 'full set'])
+    })
+
     it('initialFlagsLoaded: initialize resolves at the initial flags, then one ConfigurationChanged at the full set', async () => {
       const c = controlled()
       const { provider, seen, done } = start('initialFlagsLoaded', c)
