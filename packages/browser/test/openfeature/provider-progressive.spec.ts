@@ -1908,6 +1908,66 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
       })
     })
 
+    // RFC, Failure modes: "On a refresh, a cut keeps the complete configuration and emits PROVIDER_STALE in both
+    // modes. allFlagsLoaded() resolves 'partial'." The two installs that follow the 5 s init timeout both wait for the
+    // exposure cache, so either can land first.
+    describe.each(['initialFlagsLoaded', 'allFlagsLoaded'] as const)(
+      'a same-context refresh that stalls after its initial flags (%s)',
+      (mode) => {
+        it.each([
+          ['at the marker, the fallback installs first', '', [0, 20]],
+          ['at the marker, the late flags install first', '', [20, 0]],
+          ['inside the rest, the fallback installs first', flag('early-a', 'green') + flag('later-b', 'yel'), [0, 20]],
+          ['inside the rest, the late flags install first', flag('early-a', 'green') + flag('later-b', 'yel'), [20, 0]],
+        ])('keeps the complete configuration and ends STALE %s', async (_name, rest, delays) => {
+          const first = streamedResponse()
+          flagConfigurationFetch.mockResolvedValueOnce(first.response)
+          const provider = create(startup({ providerReadyWhen: mode }))
+          const seen = track(provider)
+          first.write(header + flag('early-a', 'red') + marker + flag('early-a', 'red') + flag('later-b', 'blue') + end)
+          first.close()
+          await OpenFeature.setContext(context)
+          await OpenFeature.setProviderAndWait(provider)
+          await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
+          await flush()
+
+          fakeTimers(Date.now())
+          jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+          const clear = DatadogProvider.prototype as never as {
+            maybeClearExposureCache(...args: unknown[]): Promise<void>
+          }
+          const real = clear.maybeClearExposureCache
+          let calls = 0
+          jest.spyOn(clear, 'maybeClearExposureCache').mockImplementation(async function (this: unknown, ...args) {
+            const steps = delays[calls++] ?? 0
+            for (let step = 0; step < steps; step++) await new Promise((resolve) => realSetImmediate(resolve))
+            return real.apply(this, args)
+          })
+          const second = streamedResponse()
+          flagConfigurationFetch.mockResolvedValueOnce(second.response)
+          second.write(header + flag('early-a', 'green') + marker + rest)
+          const refreshing = OpenFeature.setContext({ ...context }).then(
+            () => undefined,
+            () => undefined
+          )
+          const seenLater: string[] = []
+          for (let elapsed = 0; elapsed < 12_000; elapsed += 500) {
+            await jest.advanceTimersByTimeAsync(500)
+            await flush()
+            const later = evaluate(provider, 'later-b')
+            seenLater.push(`${later.value}/${later.reason}`)
+          }
+          await refreshing
+
+          expect([...new Set(seenLater)]).toEqual(['blue/TARGETING_MATCH'])
+          expect(evaluate(provider, 'early-a').value).toBe('red')
+          expect(provider.status).toBe(ProviderStatus.STALE)
+          expect(seen.error).toBe(0)
+          await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+        })
+      }
+    )
+
     // RFC, Readiness events: "or ERROR on failure"; one PROVIDER_ERROR for each failed initialization or context change.
     describe.each(['initialFlagsLoaded', 'allFlagsLoaded'] as const)('a definitive failure (%s)', (mode) => {
       it('emits one PROVIDER_ERROR when initialization fails', async () => {

@@ -123,9 +123,11 @@ export function trackProgressiveLoad(
     assignmentToken: unknown
     revision: number
     afterInitTimeout?: boolean
+    /** A complete configuration for this context is in use, so a partial load never replaces it. */
+    keepsComplete?: boolean
   }
 ): void {
-  const { context, signal, assignmentToken, revision, afterInitTimeout } = update
+  const { context, signal, assignmentToken, revision, afterInitTimeout, keepsComplete } = update
   const current = () => !signal.aborted && host.contextRevision === revision
   const debug = debugForSignal(signal)
   const degrade = () => {
@@ -170,7 +172,7 @@ export function trackProgressiveLoad(
     return true
   }
   const cut = (initial: FlagsConfiguration, late: boolean) => {
-    if (late && host.flagsConfiguration) {
+    if (late && (keepsComplete || host.flagsConfiguration)) {
       degrade()
       tracker.settle('partial')
       return
@@ -231,7 +233,7 @@ export function trackProgressiveLoad(
         }
         tracker.settle(afterInitTimeout && !host.flagsConfiguration ? 'failed' : 'cached')
       } else if (lateConfig.progressiveLoad) {
-        if (afterInitTimeout && host.configuration?.progressive?.readyWhen === 'initialFlagsLoaded') {
+        if (afterInitTimeout && !keepsComplete && host.configuration?.progressive?.readyWhen === 'initialFlagsLoaded') {
           if (await adopt(lateConfig, false)) await loadRest(lateConfig, false)
           else tracker.settle('failed')
         } else await loadRest(lateConfig, true)
@@ -271,6 +273,12 @@ const INIT_TIMEOUT = Symbol('init timeout')
 /** Fixed, not an option. Covers both `providerReadyWhen` modes, from the request of the first initialization. */
 export const INIT_TIMEOUT_MS = 5000
 
+/**
+ * A same-context refresh that stalls after its initial flags goes STALE when the init timeout fires (true), or only when
+ * the idle timeout aborts the stream (false).
+ */
+const REFRESH_STALE_AT_INIT_TIMEOUT = true
+
 type InitTimeout = { expired: Promise<typeof INIT_TIMEOUT>; clear(): void }
 const initTimeouts = new WeakMap<AbortSignal, InitTimeout>()
 
@@ -302,6 +310,7 @@ type Pending = {
   signal: AbortSignal
   requestedAt: number
   assignmentToken: unknown
+  keepsComplete?: boolean
 }
 
 /** Keeps reading after the init timeout: the flags that make the provider ready move it from ERROR to READY. */
@@ -327,6 +336,7 @@ function continueAfterInitTimeout(
     assignmentToken: a.assignmentToken,
     revision,
     afterInitTimeout: true,
+    keepsComplete: a.keepsComplete,
   })
 }
 
@@ -477,11 +487,14 @@ export async function finishStream(
   const context = host.requestedEvaluationContext
   let loaded: ProgressiveLoadResult
   try {
-    const settled = await wait(signal, init ? Promise.race([done, init.expired]) : done)
+    const settled = await wait(
+      signal,
+      init && (!refresh || REFRESH_STALE_AT_INIT_TIMEOUT) ? Promise.race([done, init.expired]) : done
+    )
     if (settled === INIT_TIMEOUT) {
       continueAfterInitTimeout(
         host,
-        { context, signal, requestedAt, assignmentToken },
+        { context, signal, requestedAt, assignmentToken, keepsComplete: refresh },
         Promise.resolve(config),
         revision
       )
