@@ -1,15 +1,32 @@
 import type { FlaggingConfiguration } from '../domain/configuration'
-import type { ConfigurationLoadRecord } from '../transport/configurationLoad'
+import type {
+  ConfigurationLoadFetch,
+  ConfigurationLoadPhase,
+  ConfigurationLoadRecord,
+} from '../transport/configurationLoad'
+import {
+  type ConfigurationLoadDiagnostic,
+  configurationLoadDetails,
+  configurationLoadDiagnostic,
+  type LoadConfiguration,
+  MAX_DIAGNOSTIC_DURATION_MS,
+} from './configurationLoadDiagnostic'
 import { createFlagEvaluationTransport, type FlagEvaluationTransport } from './flagEvaluationTransport'
+import type { InitializationDeadline } from './initializationDeadline'
 
 // Keep these limits aligned with the backend schema in test/data/sdkdiagnostic-v1.json.
 const MAX_APPLICATION_ID_LENGTH = 128
 const MAX_SERVICE_ID_LENGTH = 200
 const MAX_ENVIRONMENT_LENGTH = 200
-const MAX_INITIALIZATION_DURATION_MS = 86_400_000
+const MAX_INITIALIZATION_DURATION_MS = MAX_DIAGNOSTIC_DURATION_MS
 
 type Milestone = { elapsed_ms: number }
-type InitializationTiming = { started_at_ms: number; duration_ms: number }
+type InitializationTiming = {
+  started_at_ms: number
+  duration_ms: number
+  configuration?: LoadConfiguration
+  timeout_budget: { limit_ms?: number; exhausted: boolean }
+}
 type FinalTiming = InitializationTiming & { final: true }
 type Diagnostic =
   | {
@@ -18,6 +35,15 @@ type Diagnostic =
       initialization: FinalTiming & {
         outcome: 'ready'
         milestones: { configuration_received: Milestone; provider_ready: Milestone }
+        fetch?: ConfigurationLoadFetch
+      }
+    }
+  | {
+      event_type: 'sdk_initialization'
+      initialization: FinalTiming & {
+        outcome: 'ready'
+        configuration: LoadConfiguration & { source: 'cache' }
+        milestones: { provider_ready: Milestone }
       }
     }
   | {
@@ -36,13 +62,15 @@ type Diagnostic =
       initialization: InitializationTiming & {
         outcome: 'incomplete'
         final: false
-        reason: 'page_exit' | 'provider_closed'
+        reason: 'page_exit' | 'provider_closed' | 'timeout_budget_exhausted'
+        phase_reached?: ConfigurationLoadPhase
         milestones: { configuration_received?: Milestone }
       }
     }
   | { event_type: 'provider_error'; error_code: 'CONFIG_FETCH_FAILED' }
+  | ConfigurationLoadDiagnostic
 
-/** Internal hook for phase 2 serialization; never added to outbound diagnostics in phase 1. */
+/** Internal observation of the same completed records used by wire serialization. */
 export interface ConfigurationLoadReport {
   records: readonly ConfigurationLoadRecord[]
   /** The installed record that made the first initialization ready or cached-fallback. */
@@ -54,12 +82,14 @@ export type ConfigurationLoadObserver = (report: ConfigurationLoadReport) => voi
 export function createLifecycleTelemetry(
   configuration: FlaggingConfiguration,
   sharedTransport?: FlagEvaluationTransport,
-  onConfigurationLoads?: ConfigurationLoadObserver
+  onConfigurationLoads?: ConfigurationLoadObserver,
+  deadline?: InitializationDeadline
 ) {
-  const startedAt = Date.now()
-  const monotonicStart = performance.now()
+  let startedAt = deadline?.startedAt ?? Date.now()
+  let monotonicStart = deadline?.monotonicStart ?? performance.now()
   let configurationReceived: Milestone | undefined
   let snapshotSent = false
+  let timeoutSnapshotSent = false
   let settled = false
   let providerErrorSent = false
   let stopped = false
@@ -70,6 +100,11 @@ export function createLifecycleTelemetry(
     pendingLoads = []
     const completing = completedInitialization ? initializationLoad : undefined
     initializationLoad = undefined
+    for (const record of records) {
+      if (record === completing) continue
+      const diagnostic = configurationLoadDiagnostic(record)
+      if (diagnostic) emit(diagnostic)
+    }
     if (!records.length) return
     try {
       void Promise.resolve(
@@ -124,10 +159,22 @@ export function createLifecycleTelemetry(
     }
   }
 
-  function snapshot(reason: 'page_exit' | 'provider_closed') {
-    if (stopped || settled || snapshotSent) return
+  function timeoutBudget() {
+    const limit = deadline?.limitMs ?? configuration.initializationTimeoutMs
+    return {
+      ...(limit <= MAX_DIAGNOSTIC_DURATION_MS && { limit_ms: limit }),
+      exhausted: deadline?.exhausted ?? false,
+    }
+  }
+
+  function snapshot(reason: 'page_exit' | 'provider_closed' | 'timeout_budget_exhausted') {
+    deadline?.check()
+    const timeout = reason === 'timeout_budget_exhausted'
+    if (stopped || settled || (timeout ? timeoutSnapshotSent : snapshotSent)) return
+    if (timeout && !deadline?.exhausted) return
     const duration = elapsed()
-    snapshotSent = true
+    if (timeout) timeoutSnapshotSent = true
+    else snapshotSent = true
 
     emit({
       event_type: 'sdk_initialization',
@@ -137,6 +184,8 @@ export function createLifecycleTelemetry(
         duration_ms: duration,
         final: false,
         reason,
+        timeout_budget: timeoutBudget(),
+        ...(deadline?.phaseReached && { phase_reached: deadline.phaseReached }),
         milestones: configurationReceived ? { configuration_received: configurationReceived } : {},
       },
     })
@@ -144,22 +193,37 @@ export function createLifecycleTelemetry(
 
   function settle(outcome: 'ready' | 'failed' | 'cached_fallback') {
     if (stopped || settled) return
+    deadline?.check()
     // Readiness requires evidence of a fresh, usable configuration.
-    if (outcome === 'ready' && !configurationReceived) return
+    if (outcome === 'ready' && !configurationReceived && initializationLoad?.source !== 'cache') return
     settled = true
 
     const timing = {
       started_at_ms: startedAt,
       duration_ms: elapsed(),
       final: true as const,
+      timeout_budget: timeoutBudget(),
     }
+    const installed = initializationLoad
+    const details = installed && configurationLoadDetails(installed, timing.duration_ms)
     notifyLoads(outcome === 'ready' || outcome === 'cached_fallback')
-    if (outcome === 'ready' && configurationReceived) {
+    if (outcome === 'ready' && details?.configuration.source === 'cache') {
       emit({
         event_type: 'sdk_initialization',
         initialization: {
           ...timing,
           outcome,
+          configuration: { ...details.configuration, source: 'cache' },
+          milestones: { provider_ready: { elapsed_ms: timing.duration_ms } },
+        },
+      })
+    } else if (outcome === 'ready' && configurationReceived) {
+      emit({
+        event_type: 'sdk_initialization',
+        initialization: {
+          ...timing,
+          outcome,
+          ...details,
           milestones: {
             configuration_received: configurationReceived,
             provider_ready: { elapsed_ms: timing.duration_ms },
@@ -180,12 +244,30 @@ export function createLifecycleTelemetry(
       emit({
         event_type: 'sdk_initialization',
         error_code: 'CONFIG_FETCH_FAILED',
-        initialization: { ...timing, outcome, milestones: {} },
+        initialization: {
+          ...timing,
+          outcome,
+          ...(details && { configuration: details.configuration }),
+          milestones: {},
+        },
       })
     }
   }
 
   return {
+    restartDeadline(next: InitializationDeadline) {
+      if (stopped || settled || deadline === next) return
+      deadline = next
+      startedAt = next.startedAt
+      monotonicStart = next.monotonicStart
+      configurationReceived = undefined
+      pendingLoads = []
+      initializationLoad = undefined
+      timeoutSnapshotSent = false
+    },
+    timeoutExhausted() {
+      snapshot('timeout_budget_exhausted')
+    },
     configurationLoadsCompleted(records: readonly ConfigurationLoadRecord[], installed?: ConfigurationLoadRecord) {
       if (stopped) return
       pendingLoads.push(...records)

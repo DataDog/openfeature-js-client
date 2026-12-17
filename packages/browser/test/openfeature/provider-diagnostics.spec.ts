@@ -30,10 +30,14 @@ const baseOptions: FlaggingInitConfiguration = {
   enableRumFeatureFlagTracking: false,
 }
 
+// These assertions cover lifecycle limits; configuration-load emission is covered separately.
+const lifecycleRecords = (data: string) =>
+  diagnosticRecords(data).filter((record) => record.payload.event_type !== 'configuration_load')
+
 async function eventTypes(provider: DatadogProvider): Promise<string[]> {
   await provider.onClose()
   return mockSend.mock.calls.flatMap(([request]) =>
-    diagnosticRecords(request.data).map((record) => record.payload.initialization?.outcome ?? record.payload.event_type)
+    lifecycleRecords(request.data).map((record) => record.payload.initialization?.outcome ?? record.payload.event_type)
   )
 }
 
@@ -92,7 +96,7 @@ describe('provider diagnostics', () => {
         const diagnostics = mockSend.mock.calls.flatMap(([request]) =>
           request.data
             .split('\n')
-            .flatMap((line: string) => (JSON.parse(line).type === 'sdk_diagnostic' ? diagnosticRecords(line) : []))
+            .flatMap((line: string) => (JSON.parse(line).type === 'sdk_diagnostic' ? lifecycleRecords(line) : []))
         )
         expect(diagnostics.map((record) => record.payload.initialization?.outcome)).toEqual(Array(run).fill('ready'))
         expect(jest.getTimerCount()).toBe(0)
@@ -116,7 +120,7 @@ describe('provider diagnostics', () => {
       await provider.initialize()
     }
     expect(await eventTypes(provider)).toEqual(['ready', outcome])
-    const diagnostics = mockSend.mock.calls.flatMap(([request]) => diagnosticRecords(request.data))
+    const diagnostics = mockSend.mock.calls.flatMap(([request]) => lifecycleRecords(request.data))
     expect(diagnostics[1].payload.initialization.started_at_ms).toBe(restartedAt)
   })
 
@@ -151,14 +155,14 @@ describe('provider diagnostics', () => {
             finishSecond = resolve
           })
       )
-    const provider = new DatadogProvider({ ...options, flagConfigurationFetch: fetch })
+    const provider = new DatadogProvider({ ...options, initializationTimeoutMs: 0, flagConfigurationFetch: fetch })
     const first = provider.initialize()
     await provider.onClose()
     const second = provider.initialize()
     if (result === 'success') finishFirst(await success())
     else failFirst(new Error('old request failed'))
     await jest.advanceTimersByTimeAsync(30_000)
-    const diagnostics = mockSend.mock.calls.flatMap(([request]) => diagnosticRecords(request.data))
+    const diagnostics = mockSend.mock.calls.flatMap(([request]) => lifecycleRecords(request.data))
     expect(diagnostics.map((record) => record.payload.initialization?.outcome)).toEqual(['incomplete'])
 
     finishSecond(await success())
@@ -231,7 +235,7 @@ describe('provider diagnostics', () => {
     await provider.onContextChange({}, { targetingKey: 'current' })
     await superseded
     await jest.advanceTimersByTimeAsync(30_000)
-    expect(mockSend.mock.calls.flatMap(([request]) => diagnosticRecords(request.data))).toHaveLength(1)
+    expect(mockSend.mock.calls.flatMap(([request]) => lifecycleRecords(request.data))).toHaveLength(1)
 
     // A later genuine failure must still report, even when the current configuration is usable.
     await provider.onContextChange({}, { targetingKey: 'current' })
@@ -285,7 +289,7 @@ describe('provider diagnostics', () => {
     finishClear()
     await jest.advanceTimersByTimeAsync(30_000)
     const prematureErrors = mockSend.mock.calls
-      .flatMap(([request]) => diagnosticRecords(request.data))
+      .flatMap(([request]) => lifecycleRecords(request.data))
       .filter((record) => record.payload.event_type === 'provider_error').length
     mockSend.mockClear()
     await provider.onContextChange({}, { targetingKey: 'current' })
@@ -327,13 +331,13 @@ describe('provider diagnostics', () => {
     expect(await eventTypes(provider)).toEqual(['failed'])
   })
 
-  it('waits for a slow successful initialization without a timed report', async () => {
+  it('waits for a slow successful initialization with the initialization timeout disabled', async () => {
     let finish: ((response: Response) => void) | undefined
     const fetch: typeof globalThis.fetch = () =>
       new Promise((resolve) => {
         finish = resolve
       })
-    const provider = new DatadogProvider({ ...options, flagConfigurationFetch: fetch })
+    const provider = new DatadogProvider({ ...options, initializationTimeoutMs: 0, flagConfigurationFetch: fetch })
     const initializing = provider.initialize()
     await jest.advanceTimersByTimeAsync(31_000)
     expect(mockSend).not.toHaveBeenCalled()

@@ -11,6 +11,7 @@ import {
   registerDebugEndpoint,
 } from '../debug'
 import type { ExperimentationOptOutConfiguration } from '../openfeature/experimentation-opt-out'
+import { DEFAULT_INITIALIZATION_TIMEOUT_MS } from '../openfeature/initializationDeadline'
 import type { DDRum } from '../openfeature/rumIntegration'
 import { createFlagsConfigurationFetcher } from '../transport/fetchConfiguration'
 import type { ResponseSigningConfiguration, ResponseSigningController } from '../transport/responseSigning/controller'
@@ -145,6 +146,11 @@ export interface FlaggingInitConfiguration
    */
   flagConfigurationFetch?: typeof globalThis.fetch
 
+  /** Whole initialization readiness budget in milliseconds. Default: 30,000; 0 disables it.
+   * Expiry rejects initialize(), but loading continues and a late installation recovers the provider.
+   */
+  initializationTimeoutMs?: number
+
   /**
    * Load only the flags that match these tags or key patterns. Tags match exactly, and key patterns are whole-key
    * globs where only `*` is special. Fixed at initialization. A selection over a limit is not sent, and the full
@@ -208,6 +214,7 @@ export interface FlaggingTrackingConfiguration extends Configuration {
 }
 
 export interface FlaggingConfiguration extends FlaggingTrackingConfiguration {
+  initializationTimeoutMs: number
   responseSigning?: ResponseSigningController
   /** Milliseconds, at least 0. undefined: no limit. */
   staleAfter?: number
@@ -336,6 +343,12 @@ export function validateAndBuildFlaggingConfiguration(
   initConfiguration: FlaggingInitConfiguration,
   debug = createDebugLogger(initConfiguration.debugMode)
 ): FlaggingConfiguration | undefined {
+  const initializationTimeoutMs =
+    initConfiguration.initializationTimeoutMs === undefined
+      ? DEFAULT_INITIALIZATION_TIMEOUT_MS
+      : initConfiguration.initializationTimeoutMs
+  if (!Number.isInteger(initializationTimeoutMs) || initializationTimeoutMs < 0)
+    throw new RangeError('initializationTimeoutMs must be a non-negative integer')
   const staleAfter = normalizeAgeLimit(initConfiguration.staleAfter)
   const expireAfter = normalizeAgeLimit(initConfiguration.expireAfter)
   const refetchAfter = normalizeRefetchAfter(initConfiguration.refetchAfter)
@@ -364,6 +377,7 @@ export function validateAndBuildFlaggingConfiguration(
     ? createResponseSigningController(signingOptions, { ...initConfiguration }, debug)
     : undefined
   return {
+    initializationTimeoutMs,
     staleAfter,
     expireAfter,
     refetchAfter,

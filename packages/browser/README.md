@@ -31,12 +31,40 @@ const client = OpenFeature.getClient()
 const flagValue = await client.getBooleanValue('my-flag', false)
 ```
 
+## Initialization readiness timeout
+
+`DatadogProvider` bounds `initialize()` (including `OpenFeature.setProviderAndWait`) with
+`initializationTimeoutMs`. The provisional default is **30,000 ms**. Set it to a non-negative integer in
+milliseconds; `0` disables the deadline. Negative, fractional, NaN and infinite values are rejected.
+
+```typescript
+const provider = new DatadogProvider({
+  clientToken: '<CLIENT_TOKEN>',
+  applicationId: '<APPLICATION_ID>',
+  env: 'production',
+  initializationTimeoutMs: 10_000,
+})
+await OpenFeature.setProviderAndWait(provider)
+```
+
+The monotonic deadline starts at `initialize()` and covers the entire readiness wait: cache access, requests,
+retries and retry waits, response signing, parsing, and installation/reconciliation. On expiry, `initialize()`
+rejects with a `TimeoutError` and OpenFeature marks the provider `ERROR`. **Loading continues in the background.**
+A late usable configuration emits a Ready event and can be evaluated. A cached fallback retains the usual
+`STALE` status and evaluation semantics; existing eligible bootstrap/cache values are not discarded by the timeout.
+A late load failure leaves the provider in error. Closing the provider or clearing its cached data still cancels
+pending work, and initializing a closed provider starts a fresh readiness budget.
+
+This budget applies to initialization, not later context updates, and it does not cancel individual fetch attempts.
+Use the [fetch wrappers](#request-timeouts-and-retries-for-npm-consumers) to bound those requests as well.
+The option does not apply to `DatadogCoreProvider` or standalone fetch helpers.
+
 ## Context updates
 
 `OpenFeature.setContext()` compares the context after RUM user enrichment and the normalized assignment
 token (`dd_assignment_token`). An equivalent update joins a pending assignment download and can remain
-pending if the same transport request stalls. The SDK relies on the transport's timeout behavior by
-default. For npm installations, see
+pending if the same transport request stalls. After initialization, context updates rely on the transport's
+timeout behavior. For npm installations, see
 [how to bound each request attempt with `withTimeout`](https://docs.datadoghq.com/feature_flags/client/javascript/#set-a-timeout-and-retries-for-flag-configuration-requests).
 
 After the pending request completes, even an equivalent update starts a new download, unless `refetchAfter` lets
@@ -1062,17 +1090,37 @@ To exclude one of these integrations, omit that hook factory from both the impor
 
 ## SDK lifecycle telemetry
 
-`DatadogProvider` sends SDK initialization and configuration-fetch error diagnostics through the same
-`/api/v2/flagevaluation` JSONL transport as flag evaluations. No RUM initialization or flag evaluation is required.
-Diagnostics are independent of the evaluation, exposure, and RUM tracking options.
+`DatadogProvider` sends `sdk_initialization`, `configuration_load`, and `provider_error` diagnostics through the
+same `/api/v2/flagevaluation` transport as flag evaluations (`text/plain` JSONL). No RUM initialization or flag
+evaluation is required. Diagnostics are always enabled, independently of evaluation, exposure, and RUM options.
 
-An initialization report records `ready`, `failed`, `cached_fallback`, or `incomplete`, with elapsed timings.
-Pending initialization produces an incomplete observation on page exit or provider close, at most once.
-There is no initialization timeout observation. A resumed page can later report its settled result.
-After initialization settles, at most one configuration-fetch error is reported before the provider closes.
-Initializing a closed provider starts a new diagnostic lifecycle, including new timings and error limits.
-Each initialize-to-close lifecycle produces at most three diagnostic records. Transport batching can delay delivery, and page-exit delivery
-is best effort. No diagnostic events does not establish whether the SDK is healthy.
+The installed configuration that completes initialization is folded into the final `sdk_initialization`, rather
+than emitted again as a `configuration_load`. It includes `configuration.source` (`fetch` or `cache`), the original
+valid string `created_at` when available, and non-overlapping `load_ms`, `parse_ms`, and `install_ms` timings.
+Fetched readiness has both `configuration_received` and `provider_ready` milestones and may include fetch details.
+Proactive cache readiness has only `provider_ready`; cached fallback has no readiness milestones. Neither cache
+variant includes `fetch`.
+
+Every other completed logical load is a `configuration_load`, with `trigger` (`initialization` or `context_change`),
+`outcome` (`installed` or `failed`), duration, configuration details, and a bounded `{code, phase}` failure when failed.
+Retries belong to one logical load. Observable fetch details include attempt count, per-attempt timeout policy,
+sticky timeout exhaustion, final-attempt header/body timing, and actual retry waits. Those components are already
+part of `load_ms`. Unknown transport details are omitted; TCP and first-byte milestone timings remain unpopulated.
+Superseded, cancelled, closed, coalesced duplicate operations and unused speculative cache hits do not produce records.
+An empty proactive cache lookup is normal and produces no `CACHE_MISS`; a miss needed after a failed fetch does.
+Consulted cache read errors are reported as `CACHE_READ_FAILED`.
+
+Initialization reports include `timeout_budget` with the effective limit and whether it was exhausted. Disabled
+budgets report `{limit_ms: 0, exhausted: false}`; limits above 86,400,000 ms are omitted from diagnostics.
+Expiry emits `incomplete`, `final: false`, with reason `timeout_budget_exhausted`. Background completion still emits
+the final `ready`, `cached_fallback`, or `failed` report, retaining `exhausted: true`. Pending page-exit and
+provider-close snapshots are deduplicated together, independently of the timeout snapshot. Every incomplete report
+includes `phase_reached` when a phase has begun: the furthest of `load`, `parse`, and `install` entered so far.
+
+Completed load records are queued before the initialization or provider-error report they lead to. After
+initialization settles, at most one `provider_error` is reported per lifecycle; configuration-load records continue
+for later loads. Initializing a closed provider resets the lifecycle. Transport batching can delay delivery, and
+page-exit delivery is best effort. Missing diagnostic events do not establish whether the SDK is healthy.
 
 Reports require `env` and either `applicationId` or `service`; `applicationId` takes precedence when both are provided.
 They contain SDK name/version, application or service identity, environment, timings, and bounded error codes.

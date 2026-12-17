@@ -460,7 +460,8 @@ describe('DatadogProvider refetchAfter', () => {
         event_type: 'sdk_initialization',
         initialization: expect.objectContaining({
           outcome: 'ready',
-          milestones: expect.objectContaining({ configuration_received: expect.any(Object) }),
+          configuration: expect.objectContaining({ source: 'cache' }),
+          milestones: { provider_ready: expect.any(Object) },
         }),
       }),
     ])
@@ -534,7 +535,7 @@ describe('DatadogProvider refetchAfter', () => {
     const provider = create({ refetchAfter: REFETCH_AFTER })
     await expect(provider.initialize(context)).rejects.toThrow()
     expect(read).toHaveBeenCalledTimes(1)
-    expect(observed.records().map((record) => record.failure?.code)).toEqual(['CACHE_MISS', 'NETWORK_ERROR'])
+    expect(observed.records().map((record) => record.failure?.code)).toEqual(['NETWORK_ERROR', 'CACHE_MISS'])
     observed.records().forEach(expectLoadArithmetic)
   })
 

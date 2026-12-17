@@ -6,7 +6,9 @@ export function observeConfigurationLoads() {
   const observer = jest.fn<void, [lifecycle.ConfigurationLoadReport]>()
   jest
     .spyOn(lifecycle, 'createLifecycleTelemetry')
-    .mockImplementation((configuration, transport) => factory(configuration, transport, observer))
+    .mockImplementation((configuration, transport, _observer, deadline) =>
+      factory(configuration, transport, observer, deadline)
+    )
   return {
     observer,
     records: () => observer.mock.calls.flatMap(([report]) => report.records),

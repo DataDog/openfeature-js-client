@@ -522,7 +522,7 @@ describe('DatadogProvider age limits', () => {
     })
 
     it('rejects a network response whose stored fetch time is at least expireAfter old', async () => {
-      const provider = create({ expireAfter: LIMIT })
+      const provider = create({ expireAfter: LIMIT, initializationTimeoutMs: 0 })
       let release: () => void = () => undefined
       const gate = new Promise<void>((r) => {
         release = r
@@ -717,7 +717,7 @@ describe('DatadogProvider age limits', () => {
     })
 
     it('A7, L1: a response that arrives in the soft window installs with STALE and no provider READY', async () => {
-      const provider = create({ staleAfter: SOFT, expireAfter: LIMIT })
+      const provider = create({ staleAfter: SOFT, expireAfter: LIMIT, initializationTimeoutMs: 0 })
       const set = jest.spyOn(IndexedDBFlagsCache.prototype, 'set')
       const events = track(provider)
       const release = gatedFetch(response)

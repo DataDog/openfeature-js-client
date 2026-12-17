@@ -10,7 +10,7 @@ export type ConfigurationLoadFailureCode =
   | 'PARSE_ERROR'
   | 'INSTALL_FAILED'
   | 'UNKNOWN'
-export interface ConfigurationLoadFetch {
+export type ConfigurationLoadFetch = {
   attempt_count?: number
   request_timeout_ms?: number
   request_timeout_exhausted?: boolean
@@ -46,7 +46,8 @@ const validDuration = (value: number | undefined): value is number =>
 /** One monotonic timeline per load. No credentials, context, response bodies or exceptions are retained. */
 export function createConfigurationLoad(
   trigger: ConfigurationLoadRecord['trigger'],
-  source: ConfigurationLoadRecord['source']
+  source: ConfigurationLoadRecord['source'],
+  onPhase?: (phase: ConfigurationLoadPhase) => void
 ) {
   const start = performance.now()
   let phase: ConfigurationLoadPhase = 'load'
@@ -68,6 +69,7 @@ export function createConfigurationLoad(
       return phase
     },
     begin(next: ConfigurationLoadPhase, now = performance.now()) {
+      onPhase?.(next)
       end(now)
       phase = next
       phaseStart = now
