@@ -1,7 +1,7 @@
 # Response signing fixtures
 
 The v1 profile corpus comes from the `../../ffe-response-signing-v1-data` submodule,
-pinned to DataDog/ffe-system-test-data#95 at `1cbbae5732df4fd954378079471ac0bc0ac02f53`.
+pinned to DataDog/ffe-system-test-data#95 merge commit `4d8f2153aa83fe380380cbc393c0181692bda9e2`.
 Initialize it with `git submodule update --init packages/browser/test/ffe-response-signing-v1-data`
 from the repository root.
 
@@ -10,8 +10,6 @@ from the repository root.
 - `chain/featureFlagsV1Chain.spec.ts` runs all 718 cases of
   `response-signing/rc-detached/feature-flags-v1/` (456 chain cases and 262 Wycheproof leaf signature
   cases) and pins the hash and the case count of each case file.
-
-After #95 merges, move the pin to its merge commit.
 
 These files are test inputs and are not included in the published SDK. Loading
 them adds no runtime network requests, certificate fetches or trust anchors.
