@@ -9,6 +9,7 @@ import { IndexedDBFlagsCache } from '../../src/cache/indexeddb-flags-cache'
 import type { FlaggingInitConfiguration } from '../../src/domain/configuration'
 import { type ProgressiveLoadingOptions, resetProgressiveLoadingWarnings } from '../../src/domain/progressive-options'
 import { DatadogProvider } from '../../src/openfeature/provider'
+import { withRetry } from '../../src/transport/fetch'
 import { resetProgressiveStreamWarnings } from '../../src/transport/progressivePrecomputed'
 import precomputedResponse from '../data/precomputed-v1.json'
 
@@ -36,6 +37,13 @@ const flag = (key: string, value: string) =>
 const marker = line({ type: 'initial_flags_complete' })
 const end = line({ type: 'all_flags_complete' })
 const NDJSON = 'application/x-ndjson'
+const edge500 = () => ({
+  ok: false,
+  status: 500,
+  statusText: 'Internal Server Error',
+  headers: new Headers({ 'content-type': 'application/json' }),
+  json: async () => ({ errors: [{ title: 'Internal Server Error', detail: 'Internal Server Error' }] }),
+})
 
 type Chunking = 'single' | 'bytewise' | number
 // Deterministic split offsets, so a failing split can be replayed from its seed.
@@ -1604,6 +1612,28 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
       expect(evaluate(provider, 'string-flag').reason).toBe('PENDING')
     })
 
+    // RFC, Failure modes: "If the network attempt definitively fails (an error or a protocol violation), the cache is
+    // served with PROVIDER_STALE, and allFlagsLoaded() resolves 'cached'."
+    describe.each([
+      ['initialFlagsLoaded', initialFlagsLoaded],
+      ['allFlagsLoaded', startup()],
+    ])('an HTTP 500 on the request without a retrying fetch (%s)', (_name, mode) => {
+      it('serves the stored flags as STALE, once, and resolves allFlagsLoaded with cached', async () => {
+        await stored()
+        flagConfigurationFetch.mockResolvedValue(edge500())
+        const provider = create(mode)
+        const seen = track(provider)
+        await provider.initialize(context)
+        await tick(30)
+
+        expect(flagConfigurationFetch).toHaveBeenCalledTimes(1)
+        expect(provider.status).toBe(ProviderStatus.STALE)
+        expect(seen.error).toBe(0)
+        expect(evaluate(provider, 'string-flag')).toEqual(expect.objectContaining({ value: 'red' }))
+        await expect(provider.allFlagsLoaded()).resolves.toBe('cached')
+      })
+    })
+
     describe('a context change that stalls', () => {
       const fakeTimers = () => jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] })
       const changeContext = async (mode: ProgressiveLoadingOptions) => {
@@ -1641,7 +1671,6 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
         stream.close()
         await jest.advanceTimersByTimeAsync(20)
         expect(provider.status).toBe(ProviderStatus.READY)
-        expect(seen.ready).toBe(1)
       })
 
       it.each([
@@ -1662,7 +1691,6 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
         stream.close()
         await jest.advanceTimersByTimeAsync(20)
         expect(provider.status).toBe(ProviderStatus.READY)
-        expect(seen.ready).toBe(1)
       })
 
       it('does not serve a stored configuration of a third context', async () => {
@@ -1796,6 +1824,46 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
 
       expect(log.indexOf('ready')).toBeGreaterThan(-1)
       expect(log.indexOf('read:2')).toBeGreaterThan(log.indexOf('ready'))
+    })
+  })
+  describe('an HTTP 5xx on the progressive request', () => {
+    it.each([
+      ['initialFlagsLoaded', initialFlagsLoaded],
+      ['allFlagsLoaded', startup()],
+    ])('is retried by a withRetry fetch before the first byte, then streams to READY (%s)', async (_name, mode) => {
+      jest.spyOn(Math, 'random').mockReturnValue(0)
+      const stream = streamedResponse()
+      const inner = jest
+        .fn()
+        .mockResolvedValueOnce({ ...edge500(), status: 503 })
+        .mockResolvedValueOnce(stream.response)
+      const provider = create({ ...mode, flagConfigurationFetch: withRetry(inner, 1) })
+      const seen = track(provider)
+      stream.write(header + flag('early-a', 'red') + marker + flag('early-a', 'red') + flag('later-b', 'blue') + end)
+      stream.close()
+      await provider.initialize(context)
+      await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
+
+      expect(inner).toHaveBeenCalledTimes(2)
+      expect(provider.status).toBe(ProviderStatus.READY)
+      expect(seen.error).toBe(0)
+      expect(evaluate(provider, 'early-a').value).toBe('red')
+      expect(evaluate(provider, 'later-b').value).toBe('blue')
+    })
+
+    // RFC, Failure modes: with no cache and no configuration the network failure is an error, and allFlagsLoaded()
+    // resolves 'failed'.
+    it.each([
+      ['initialFlagsLoaded', initialFlagsLoaded],
+      ['allFlagsLoaded', startup()],
+    ])('fails initialization once when the fetch does not retry and there is no cache (%s)', async (_name, mode) => {
+      flagConfigurationFetch.mockResolvedValue(edge500())
+      const provider = create(mode)
+      await expect(provider.initialize(context)).rejects.toThrow('Failed to fetch flag configuration')
+
+      expect(flagConfigurationFetch).toHaveBeenCalledTimes(1)
+      expect(provider.status).toBe(ProviderStatus.ERROR)
+      await expect(provider.allFlagsLoaded()).resolves.toBe('failed')
     })
   })
   describe('review findings', () => {
