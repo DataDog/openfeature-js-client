@@ -43,6 +43,7 @@ describe('online provider tracking context', () => {
       }
       const provider = new DatadogProvider({
         ...options,
+        initializationTimeoutMs: 0, // This test intentionally keeps startup pending across a telemetry flush.
         enableRumFeatureFlagTracking: rumEnabled,
         flagConfigurationFetch: jest.fn().mockReturnValue(pending.promise),
       })

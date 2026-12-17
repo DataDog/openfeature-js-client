@@ -236,7 +236,8 @@ export function createResponseSigningController(
     async read(
       response: Response,
       request: SigningRequest | undefined,
-      logger = debug
+      logger = debug,
+      bodyReceived?: () => void
     ): Promise<{ json: unknown; proof?: VerifiedProof }> {
       // A custom fetch may ignore redirect: 'error'. Redirects are transport failures, even in observe mode.
       if (response.redirected) {
@@ -248,13 +249,18 @@ export function createResponseSigningController(
         }))
         throw new Error('Flag configuration redirects are not supported with response signing')
       }
-      if (!request) return { json: parsePrecomputedConfigurationJson(await response.text()) }
+      if (!request) {
+        const text = await response.text()
+        bodyReceived?.()
+        return { json: parsePrecomputedConfigurationJson(text) }
+      }
       // A request is signed only after the chunk loaded and with trust, so neither fails here.
       return (await loadExchange()).readSignedResponse(
         response,
         request as SignedRequest,
         { mode, trust: trust!, failure },
-        logger
+        logger,
+        bodyReceived
       )
     },
     admit(

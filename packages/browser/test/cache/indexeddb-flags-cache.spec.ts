@@ -10,6 +10,7 @@ import {
 import type { TimeStamp } from '@datadog/js-core/time'
 import { IDBFactory } from 'fake-indexeddb'
 import { IndexedDBFlagsCache } from '../../src/cache/indexeddb-flags-cache'
+import { openDB, STORE_NAME } from '../../src/cache/indexeddb-store'
 
 const testConfig: FlagsConfiguration = {
   precomputed: {
@@ -88,6 +89,82 @@ describe('IndexedDBFlagsCache', () => {
   })
 
   describe('get', () => {
+    it.each(['sync', 'async'])(
+      'reports a real miss and isolates %s observer failure from public reads',
+      async (kind) => {
+        const observe = jest.fn(() => {
+          if (kind === 'async') return Promise.reject(new Error('observer failed'))
+          throw new Error('observer failed')
+        })
+        await expect(cache.get(context, false, undefined, observe)).resolves.toBeUndefined()
+        expect(observe).toHaveBeenCalledTimes(1)
+        expect(observe).toHaveBeenCalledWith({ status: 'miss', loadEndedAt: expect.any(Number) })
+      }
+    )
+
+    it('distinguishes an IndexedDB open failure from a missing entry', async () => {
+      const observe = jest.fn()
+      const open = jest.spyOn(globalThis.indexedDB, 'open').mockImplementation(() => {
+        throw new Error('open failed')
+      })
+      try {
+        await expect(cache.get(context, false, undefined, observe)).resolves.toBeUndefined()
+        expect(observe).toHaveBeenCalledWith({ status: 'failure', loadEndedAt: expect.any(Number) })
+      } finally {
+        open.mockRestore()
+      }
+    })
+
+    it('distinguishes an IndexedDB transaction failure from a missing entry', async () => {
+      const db = await openDB()
+      const observe = jest.fn()
+      const transaction = jest.spyOn(Object.getPrototypeOf(db), 'transaction').mockImplementation(() => {
+        throw new Error('read failed')
+      })
+      try {
+        await expect(cache.get(context, false, undefined, observe)).resolves.toBeUndefined()
+        expect(observe).toHaveBeenCalledWith({ status: 'failure', loadEndedAt: expect.any(Number) })
+      } finally {
+        transaction.mockRestore()
+        db.close()
+      }
+    })
+
+    it('reports signing namespace policy skip without opening IndexedDB', async () => {
+      const observe = jest.fn()
+      const scoped = new IndexedDBFlagsCache('test-client-token', undefined, async () => undefined)
+      const open = jest.spyOn(globalThis.indexedDB, 'open')
+      try {
+        await expect(scoped.get(context, false, undefined, observe)).resolves.toBeUndefined()
+        expect(observe).toHaveBeenCalledWith({ status: 'skip', loadEndedAt: expect.any(Number) })
+        expect(open).not.toHaveBeenCalled()
+      } finally {
+        open.mockRestore()
+      }
+    })
+
+    it.each(['hit', 'invalid', 'skip'] as const)(
+      'distinguishes stored %s from an actual missing entry',
+      async (status) => {
+        const db = await openDB()
+        await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, 'readwrite')
+          tx.objectStore(STORE_NAME).put(
+            status === 'invalid' ? {} : status === 'skip' ? encodedConfig : testConfig,
+            status === 'skip' ? legacyKey : currentKey
+          )
+          tx.oncomplete = () => resolve()
+          tx.onerror = () => reject(tx.error)
+        })
+        db.close()
+        const observe = jest.fn()
+        const result = await cache.get(context, false, undefined, observe)
+        expect(observe).toHaveBeenCalledWith({ status, loadEndedAt: expect.any(Number) })
+        if (status === 'hit') expect(result).toEqual(testConfig)
+        else expect(result).toBeUndefined()
+      }
+    )
+
     it('should return undefined when DB is empty', async () => {
       const result = await cache.get(context)
       expect(result).toBeUndefined()

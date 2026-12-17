@@ -1,7 +1,9 @@
 import { TextEncoder } from 'node:util'
 import { createHttpRequest, Observable, type PageMayExitEvent } from '@datadog/browser-core'
 import { validateAndBuildFlaggingConfiguration } from '../../src/domain/configuration'
+import { createInitializationDeadline } from '../../src/openfeature/initializationDeadline'
 import { createLifecycleTelemetry } from '../../src/openfeature/lifecycleTelemetry'
+import { createConfigurationLoad } from '../../src/transport/configurationLoad'
 import { diagnosticRecords } from './diagnostic-contract'
 
 const mockSend = jest.fn()
@@ -66,6 +68,7 @@ describe('lifecycle diagnostic transport', () => {
           started_at_ms: Date.now() - 110,
           duration_ms: 110,
           final: true,
+          timeout_budget: { limit_ms: 30_000, exhausted: false },
           milestones:
             outcome === 'ready'
               ? {
@@ -229,5 +232,99 @@ describe('lifecycle diagnostic transport', () => {
     telemetry.stop()
     expect(records()).toHaveLength(1)
     expect(console.log).not.toHaveBeenCalled()
+  })
+  it.each(['ready', 'cached_fallback', 'failed'] as const)(
+    'exposes initialization and other loads at finalization: %s',
+    (outcome) => {
+      const observer = jest.fn()
+      const telemetry = createLifecycleTelemetry(configuration(), undefined, observer)
+      const failed = createConfigurationLoad('initialization', 'fetch').finish('failed')
+      const installed = createConfigurationLoad('initialization', 'cache').finish('installed')
+      const completed = outcome === 'failed' ? [failed] : [failed, installed]
+      telemetry.configurationLoadsCompleted(completed, outcome === 'failed' ? undefined : installed)
+      expect(observer).not.toHaveBeenCalled()
+      if (outcome === 'ready') telemetry.configurationReceived()
+      telemetry.settle(outcome)
+      expect(observer).toHaveBeenCalledWith({
+        records: completed,
+        ...(outcome !== 'failed' && { initializationLoad: installed }),
+      })
+      const later = createConfigurationLoad('context_change', 'fetch').finish('installed')
+      telemetry.configurationLoadsCompleted([later], later)
+      expect(observer).toHaveBeenLastCalledWith({ records: [later] })
+      telemetry.stop()
+      expect(records().map((record) => record.payload.event_type)).toEqual([
+        'configuration_load',
+        'sdk_initialization',
+        'configuration_load',
+      ])
+      expect(records()[1].payload.initialization.configuration?.source).toBe(outcome === 'failed' ? undefined : 'cache')
+      if (outcome !== 'failed') expect(records()[1].payload.initialization).not.toHaveProperty('fetch')
+    }
+  )
+
+  it('drops unpublished load records on stop and isolates observer failures', () => {
+    const observer = jest.fn(() => {
+      throw new Error('observer')
+    })
+    const telemetry = createLifecycleTelemetry(configuration(), undefined, observer)
+    const load = createConfigurationLoad('initialization', 'fetch').finish('installed')
+    telemetry.configurationLoadsCompleted([load], load)
+    telemetry.configurationReceived()
+    expect(() => telemetry.settle('ready')).not.toThrow()
+    telemetry.configurationLoadsCompleted([load], load)
+    expect(observer).toHaveBeenCalledTimes(2)
+    telemetry.stop()
+    telemetry.configurationLoadsCompleted([load], load)
+    expect(observer).toHaveBeenCalledTimes(2)
+    expect(records().map((event) => event.payload.initialization?.outcome ?? event.payload.event_type)).toEqual([
+      'ready',
+      'configuration_load',
+    ])
+  })
+  describe.each(['page_exit', 'provider_closed'] as const)('%s snapshot phase', (reason) => {
+    it.each([undefined, 'load', 'parse', 'install'] as const)('reports %s only if entered', (phase) => {
+      const deadline = createInitializationDeadline(10, () => telemetry.timeoutExhausted())
+      const telemetry = createLifecycleTelemetry(configuration(), undefined, undefined, deadline)
+      deadline.start()
+      if (phase) deadline.enterPhase(phase)
+      if (reason === 'page_exit') mockExit.notify({ reason: 'page_hide' })
+      else telemetry.stop()
+      const sent = reason === 'page_exit' ? diagnosticRecords(mockSendOnExit.mock.calls[0][0].data) : records()
+      expect(sent[0].payload.initialization.timeout_budget).toEqual({ limit_ms: 10, exhausted: false })
+      if (phase) expect(sent[0].payload.initialization.phase_reached).toBe(phase)
+      else expect(sent[0].payload.initialization).not.toHaveProperty('phase_reached')
+      deadline.stop()
+      telemetry.stop()
+      expect(records().length + mockSendOnExit.mock.calls.length).toBe(1)
+    })
+  })
+
+  it('keeps timeout and exit observations separate, deduplicates page exit/close, and still finalizes', () => {
+    const deadline = createInitializationDeadline(10, () => telemetry.timeoutExhausted())
+    const telemetry = createLifecycleTelemetry(configuration(), undefined, undefined, deadline)
+    deadline.start()
+    deadline.enterPhase('parse')
+    jest.advanceTimersByTime(10)
+    mockExit.notify({ reason: 'page_hide' })
+    const sent = diagnosticRecords(mockSendOnExit.mock.calls[0][0].data)
+    expect(sent.map((event) => event.payload.initialization.reason)).toEqual(['timeout_budget_exhausted', 'page_exit'])
+    for (const event of sent)
+      expect(event.payload.initialization).toMatchObject({
+        phase_reached: 'parse',
+        timeout_budget: { limit_ms: 10, exhausted: true },
+      })
+    const installed = createConfigurationLoad('initialization', 'cache').finish('installed')
+    telemetry.configurationLoadsCompleted([installed], installed)
+    deadline.finish()
+    telemetry.settle('ready')
+    telemetry.stop()
+    expect(records()).toHaveLength(1)
+    expect(records()[0].payload.initialization).toMatchObject({
+      outcome: 'ready',
+      configuration: { source: 'cache' },
+      timeout_budget: { limit_ms: 10, exhausted: true },
+      milestones: { provider_ready: { elapsed_ms: 10 } },
+    })
   })
 })

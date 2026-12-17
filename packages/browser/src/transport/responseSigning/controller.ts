@@ -145,7 +145,8 @@ export interface ResponseSigningController {
   read(
     response: Response,
     request: SigningRequest | undefined,
-    logger?: DebugLogger
+    logger?: DebugLogger,
+    bodyReceived?: () => void
   ): Promise<{ json: unknown; proof?: VerifiedResponse }>
   /** Record the proof of a configuration for a context, after the fetch has parsed it. */
   admit(

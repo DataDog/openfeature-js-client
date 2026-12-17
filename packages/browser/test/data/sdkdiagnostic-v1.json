@@ -14,24 +14,27 @@
       "title": "SDKDiagnostic",
       "oneOf": [
         {
-          "$ref": "#/definitions/ReadyInitializationDiagnostic"
+          "$ref": "#/$defs/ReadyInitializationDiagnostic"
         },
         {
-          "$ref": "#/definitions/FailedInitializationDiagnostic"
+          "$ref": "#/$defs/FailedInitializationDiagnostic"
         },
         {
-          "$ref": "#/definitions/CachedFallbackInitializationDiagnostic"
+          "$ref": "#/$defs/CachedFallbackInitializationDiagnostic"
         },
         {
-          "$ref": "#/definitions/IncompleteInitializationDiagnostic"
+          "$ref": "#/$defs/IncompleteInitializationDiagnostic"
         },
         {
-          "$ref": "#/definitions/ProviderErrorDiagnostic"
+          "$ref": "#/$defs/ProviderErrorDiagnostic"
+        },
+        {
+          "$ref": "#/$defs/ConfigurationLoadDiagnostic"
         }
       ]
     }
   },
-  "definitions": {
+  "$defs": {
     "ConfigurationReceived": {
       "type": "object",
       "additionalProperties": false,
@@ -57,13 +60,19 @@
     "ReadyInitialization": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["outcome", "started_at_ms", "duration_ms", "final", "milestones"],
+      "required": [
+        "outcome",
+        "started_at_ms",
+        "duration_ms",
+        "final",
+        "milestones"
+      ],
       "properties": {
         "outcome": {
           "const": "ready"
         },
         "started_at_ms": {
-          "$ref": "#/definitions/DiagnosticTimestamp"
+          "$ref": "#/$defs/DiagnosticTimestamp"
         },
         "duration_ms": {
           "type": "number",
@@ -79,7 +88,7 @@
           "required": ["configuration_received", "provider_ready"],
           "properties": {
             "configuration_received": {
-              "$ref": "#/definitions/ConfigurationReceived"
+              "$ref": "#/$defs/ConfigurationReceived"
             },
             "provider_ready": {
               "type": "object",
@@ -94,19 +103,50 @@
               }
             }
           }
+        },
+        "configuration": {
+          "$ref": "#/$defs/ConfigurationDetails"
+        },
+        "timeout_budget": {
+          "$ref": "#/$defs/InitializationTimeoutBudget"
+        },
+        "fetch": {
+          "$ref": "#/$defs/ConfigurationFetchDetails"
+        }
+      },
+      "if": {
+        "required": ["fetch"]
+      },
+      "then": {
+        "required": ["configuration"],
+        "properties": {
+          "configuration": {
+            "required": ["source"],
+            "properties": {
+              "source": {
+                "const": "fetch"
+              }
+            }
+          }
         }
       }
     },
     "FailedInitialization": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["outcome", "started_at_ms", "duration_ms", "final", "milestones"],
+      "required": [
+        "outcome",
+        "started_at_ms",
+        "duration_ms",
+        "final",
+        "milestones"
+      ],
       "properties": {
         "outcome": {
           "const": "failed"
         },
         "started_at_ms": {
-          "$ref": "#/definitions/DiagnosticTimestamp"
+          "$ref": "#/$defs/DiagnosticTimestamp"
         },
         "duration_ms": {
           "type": "number",
@@ -122,22 +162,34 @@
           "required": [],
           "properties": {
             "configuration_received": {
-              "$ref": "#/definitions/ConfigurationReceived"
+              "$ref": "#/$defs/ConfigurationReceived"
             }
           }
+        },
+        "configuration": {
+          "$ref": "#/$defs/ConfigurationDetails"
+        },
+        "timeout_budget": {
+          "$ref": "#/$defs/InitializationTimeoutBudget"
         }
       }
     },
     "CachedFallbackInitialization": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["outcome", "started_at_ms", "duration_ms", "final", "milestones"],
+      "required": [
+        "outcome",
+        "started_at_ms",
+        "duration_ms",
+        "final",
+        "milestones"
+      ],
       "properties": {
         "outcome": {
           "const": "cached_fallback"
         },
         "started_at_ms": {
-          "$ref": "#/definitions/DiagnosticTimestamp"
+          "$ref": "#/$defs/DiagnosticTimestamp"
         },
         "duration_ms": {
           "type": "number",
@@ -152,19 +204,32 @@
           "additionalProperties": false,
           "required": [],
           "properties": {}
+        },
+        "configuration": {
+          "$ref": "#/$defs/ConfigurationDetails"
+        },
+        "timeout_budget": {
+          "$ref": "#/$defs/InitializationTimeoutBudget"
         }
       }
     },
     "IncompleteInitialization": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["outcome", "started_at_ms", "duration_ms", "final", "milestones", "reason"],
+      "required": [
+        "outcome",
+        "started_at_ms",
+        "duration_ms",
+        "final",
+        "milestones",
+        "reason"
+      ],
       "properties": {
         "outcome": {
           "const": "incomplete"
         },
         "started_at_ms": {
-          "$ref": "#/definitions/DiagnosticTimestamp"
+          "$ref": "#/$defs/DiagnosticTimestamp"
         },
         "duration_ms": {
           "type": "number",
@@ -180,12 +245,46 @@
           "required": [],
           "properties": {
             "configuration_received": {
-              "$ref": "#/definitions/ConfigurationReceived"
+              "$ref": "#/$defs/ConfigurationReceived"
             }
           }
         },
         "reason": {
-          "enum": ["page_exit", "provider_closed"]
+          "enum": ["page_exit", "provider_closed", "timeout_budget_exhausted"]
+        },
+        "phase_reached": {
+          "enum": ["load", "parse", "install"],
+          "description": "Furthest configuration phase entered when this incomplete snapshot was taken. Omitted when unknown or when no phase had started."
+        },
+        "configuration": {
+          "$ref": "#/$defs/ConfigurationDetails"
+        },
+        "timeout_budget": {
+          "$ref": "#/$defs/InitializationTimeoutBudget"
+        }
+      },
+      "if": {
+        "required": ["reason"],
+        "properties": {
+          "reason": {
+            "const": "timeout_budget_exhausted"
+          }
+        }
+      },
+      "then": {
+        "required": ["timeout_budget"],
+        "properties": {
+          "timeout_budget": {
+            "required": ["exhausted"],
+            "properties": {
+              "limit_ms": {
+                "exclusiveMinimum": 0
+              },
+              "exhausted": {
+                "const": true
+              }
+            }
+          }
         }
       }
     },
@@ -222,62 +321,84 @@
     },
     "ReadyInitializationDiagnostic": {
       "type": "object",
-      "required": ["timestamp", "sdk_name", "sdk_version", "environment", "event_type", "initialization"],
+      "required": [
+        "timestamp",
+        "sdk_name",
+        "sdk_version",
+        "environment",
+        "event_type",
+        "initialization"
+      ],
       "properties": {
         "timestamp": {
-          "$ref": "#/definitions/DiagnosticTimestamp"
+          "$ref": "#/$defs/DiagnosticTimestamp"
         },
         "sdk_name": {
-          "$ref": "#/definitions/SDKName"
+          "$ref": "#/$defs/SDKName"
         },
         "sdk_version": {
-          "$ref": "#/definitions/SDKVersion"
+          "$ref": "#/$defs/SDKVersion"
         },
         "application_id": {
-          "$ref": "#/definitions/ApplicationID"
+          "$ref": "#/$defs/ApplicationID"
         },
         "service_id": {
-          "$ref": "#/definitions/ServiceID"
+          "$ref": "#/$defs/ServiceID"
         },
         "environment": {
-          "$ref": "#/definitions/Environment"
+          "$ref": "#/$defs/Environment"
         },
         "event_type": {
           "const": "sdk_initialization"
         },
         "initialization": {
-          "$ref": "#/definitions/ReadyInitialization"
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ReadyInitialization"
+            },
+            {
+              "$ref": "#/$defs/CacheReadyInitialization"
+            }
+          ]
         }
       },
       "additionalProperties": false
     },
     "FailedInitializationDiagnostic": {
       "type": "object",
-      "required": ["timestamp", "sdk_name", "sdk_version", "environment", "event_type", "initialization", "error_code"],
+      "required": [
+        "timestamp",
+        "sdk_name",
+        "sdk_version",
+        "environment",
+        "event_type",
+        "initialization",
+        "error_code"
+      ],
       "properties": {
         "timestamp": {
-          "$ref": "#/definitions/DiagnosticTimestamp"
+          "$ref": "#/$defs/DiagnosticTimestamp"
         },
         "sdk_name": {
-          "$ref": "#/definitions/SDKName"
+          "$ref": "#/$defs/SDKName"
         },
         "sdk_version": {
-          "$ref": "#/definitions/SDKVersion"
+          "$ref": "#/$defs/SDKVersion"
         },
         "application_id": {
-          "$ref": "#/definitions/ApplicationID"
+          "$ref": "#/$defs/ApplicationID"
         },
         "service_id": {
-          "$ref": "#/definitions/ServiceID"
+          "$ref": "#/$defs/ServiceID"
         },
         "environment": {
-          "$ref": "#/definitions/Environment"
+          "$ref": "#/$defs/Environment"
         },
         "event_type": {
           "const": "sdk_initialization"
         },
         "initialization": {
-          "$ref": "#/definitions/FailedInitialization"
+          "$ref": "#/$defs/FailedInitialization"
         },
         "error_code": {
           "const": "INIT_FAILED"
@@ -287,31 +408,39 @@
     },
     "CachedFallbackInitializationDiagnostic": {
       "type": "object",
-      "required": ["timestamp", "sdk_name", "sdk_version", "environment", "event_type", "initialization", "error_code"],
+      "required": [
+        "timestamp",
+        "sdk_name",
+        "sdk_version",
+        "environment",
+        "event_type",
+        "initialization",
+        "error_code"
+      ],
       "properties": {
         "timestamp": {
-          "$ref": "#/definitions/DiagnosticTimestamp"
+          "$ref": "#/$defs/DiagnosticTimestamp"
         },
         "sdk_name": {
-          "$ref": "#/definitions/SDKName"
+          "$ref": "#/$defs/SDKName"
         },
         "sdk_version": {
-          "$ref": "#/definitions/SDKVersion"
+          "$ref": "#/$defs/SDKVersion"
         },
         "application_id": {
-          "$ref": "#/definitions/ApplicationID"
+          "$ref": "#/$defs/ApplicationID"
         },
         "service_id": {
-          "$ref": "#/definitions/ServiceID"
+          "$ref": "#/$defs/ServiceID"
         },
         "environment": {
-          "$ref": "#/definitions/Environment"
+          "$ref": "#/$defs/Environment"
         },
         "event_type": {
           "const": "sdk_initialization"
         },
         "initialization": {
-          "$ref": "#/definitions/CachedFallbackInitialization"
+          "$ref": "#/$defs/CachedFallbackInitialization"
         },
         "error_code": {
           "const": "CONFIG_FETCH_FAILED"
@@ -321,62 +450,439 @@
     },
     "IncompleteInitializationDiagnostic": {
       "type": "object",
-      "required": ["timestamp", "sdk_name", "sdk_version", "environment", "event_type", "initialization"],
+      "required": [
+        "timestamp",
+        "sdk_name",
+        "sdk_version",
+        "environment",
+        "event_type",
+        "initialization"
+      ],
       "properties": {
         "timestamp": {
-          "$ref": "#/definitions/DiagnosticTimestamp"
+          "$ref": "#/$defs/DiagnosticTimestamp"
         },
         "sdk_name": {
-          "$ref": "#/definitions/SDKName"
+          "$ref": "#/$defs/SDKName"
         },
         "sdk_version": {
-          "$ref": "#/definitions/SDKVersion"
+          "$ref": "#/$defs/SDKVersion"
         },
         "application_id": {
-          "$ref": "#/definitions/ApplicationID"
+          "$ref": "#/$defs/ApplicationID"
         },
         "service_id": {
-          "$ref": "#/definitions/ServiceID"
+          "$ref": "#/$defs/ServiceID"
         },
         "environment": {
-          "$ref": "#/definitions/Environment"
+          "$ref": "#/$defs/Environment"
         },
         "event_type": {
           "const": "sdk_initialization"
         },
         "initialization": {
-          "$ref": "#/definitions/IncompleteInitialization"
+          "$ref": "#/$defs/IncompleteInitialization"
         }
       },
       "additionalProperties": false
     },
     "ProviderErrorDiagnostic": {
       "type": "object",
-      "required": ["timestamp", "sdk_name", "sdk_version", "environment", "event_type", "error_code"],
+      "required": [
+        "timestamp",
+        "sdk_name",
+        "sdk_version",
+        "environment",
+        "event_type",
+        "error_code"
+      ],
       "properties": {
         "timestamp": {
-          "$ref": "#/definitions/DiagnosticTimestamp"
+          "$ref": "#/$defs/DiagnosticTimestamp"
         },
         "sdk_name": {
-          "$ref": "#/definitions/SDKName"
+          "$ref": "#/$defs/SDKName"
         },
         "sdk_version": {
-          "$ref": "#/definitions/SDKVersion"
+          "$ref": "#/$defs/SDKVersion"
         },
         "application_id": {
-          "$ref": "#/definitions/ApplicationID"
+          "$ref": "#/$defs/ApplicationID"
         },
         "service_id": {
-          "$ref": "#/definitions/ServiceID"
+          "$ref": "#/$defs/ServiceID"
         },
         "environment": {
-          "$ref": "#/definitions/Environment"
+          "$ref": "#/$defs/Environment"
         },
         "event_type": {
           "const": "provider_error"
         },
         "error_code": {
           "const": "CONFIG_FETCH_FAILED"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DiagnosticDuration": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 86400000
+    },
+    "ConfigurationTimings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "load_ms": {
+          "$ref": "#/$defs/DiagnosticDuration",
+          "description": "Storage read or remote request through complete body receipt. Includes retries and retry waits for a logical fetch."
+        },
+        "parse_ms": {
+          "$ref": "#/$defs/DiagnosticDuration",
+          "description": "JSON decoding, validation and conversion into usable configuration. Omitted when parsing did not start."
+        },
+        "install_ms": {
+          "$ref": "#/$defs/DiagnosticDuration",
+          "description": "Configuration installation and required reconciliation. Omitted when installation did not start."
+        }
+      }
+    },
+    "ConfigurationDetails": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "source": {
+          "enum": ["fetch", "cache"],
+          "description": "Source of this configuration. Absence means unknown."
+        },
+        "created_at": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Original configuration createdAt string, preserved when cached. Omitted when unavailable; never replaced with the load time or a previous configuration timestamp."
+        },
+        "timings": {
+          "$ref": "#/$defs/ConfigurationTimings"
+        }
+      }
+    },
+    "InitializationTimeoutBudget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "limit_ms": {
+          "$ref": "#/$defs/DiagnosticDuration",
+          "description": "Effective initialisation readiness budget in milliseconds after SDK defaults and normalisation, separate from any per-request timeout. Report the resolved value whether it came from an SDK default or caller configuration; omit when the effective value is unset. Zero disables the deadline."
+        },
+        "exhausted": {
+          "type": "boolean",
+          "description": "Whether the readiness deadline was reached before readiness. Remains true after late readiness; absence means unknown. Background fetch time after readiness does not exhaust this budget."
+        }
+      },
+      "if": {
+        "required": ["limit_ms"],
+        "properties": {
+          "limit_ms": {
+            "const": 0
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "exhausted": {
+            "const": false
+          }
+        }
+      }
+    },
+    "CacheReadyInitialization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "outcome",
+        "started_at_ms",
+        "duration_ms",
+        "final",
+        "milestones",
+        "configuration"
+      ],
+      "properties": {
+        "outcome": {
+          "const": "ready"
+        },
+        "started_at_ms": {
+          "$ref": "#/$defs/DiagnosticTimestamp"
+        },
+        "duration_ms": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 86400000
+        },
+        "final": {
+          "const": true
+        },
+        "milestones": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["provider_ready"],
+          "properties": {
+            "provider_ready": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["elapsed_ms"],
+              "properties": {
+                "elapsed_ms": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 86400000
+                }
+              }
+            }
+          }
+        },
+        "configuration": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/ConfigurationDetails"
+            },
+            {
+              "type": "object",
+              "required": ["source"],
+              "properties": {
+                "source": {
+                  "const": "cache"
+                }
+              }
+            }
+          ]
+        },
+        "timeout_budget": {
+          "$ref": "#/$defs/InitializationTimeoutBudget"
+        }
+      },
+      "description": "Proactive cache readiness, without claiming a fresh remote configuration_received milestone or a fetch failure."
+    },
+    "ConfigurationFetchDetails": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "attempt_count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "request_timeout_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2147483647,
+          "description": "Per-attempt transport timeout. Zero disables the timer."
+        },
+        "request_timeout_exhausted": {
+          "type": "boolean",
+          "description": "Whether a transport attempt exhausted its request timeout. Absence means unknown."
+        },
+        "time_to_headers_ms": {
+          "$ref": "#/$defs/DiagnosticDuration",
+          "description": "Time to response headers on the final attempt; included in load_ms."
+        },
+        "body_read_ms": {
+          "$ref": "#/$defs/DiagnosticDuration",
+          "description": "Response body read time on the final attempt; included in load_ms."
+        },
+        "retry_wait_ms": {
+          "$ref": "#/$defs/DiagnosticDuration",
+          "description": "Total retry wait across the logical fetch; included in load_ms."
+        }
+      },
+      "if": {
+        "required": ["request_timeout_ms"],
+        "properties": {
+          "request_timeout_ms": {
+            "const": 0
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "request_timeout_exhausted": {
+            "const": false
+          }
+        }
+      }
+    },
+    "ConfigurationLoadFailure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "phase"],
+      "properties": {
+        "code": {
+          "enum": [
+            "REQUEST_TIMEOUT",
+            "NETWORK_ERROR",
+            "HTTP_ERROR",
+            "CACHE_MISS",
+            "CACHE_READ_FAILED",
+            "PARSE_ERROR",
+            "INSTALL_FAILED",
+            "UNKNOWN"
+          ]
+        },
+        "phase": {
+          "enum": ["load", "parse", "install"]
+        }
+      }
+    },
+    "InstalledConfigurationLoad": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["trigger", "outcome", "duration_ms", "configuration"],
+      "properties": {
+        "trigger": {
+          "enum": ["initialization", "context_change", "refresh"]
+        },
+        "outcome": {
+          "const": "installed"
+        },
+        "duration_ms": {
+          "$ref": "#/$defs/DiagnosticDuration"
+        },
+        "configuration": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/ConfigurationDetails"
+            },
+            {
+              "type": "object",
+              "required": ["source"],
+              "properties": {
+                "source": {
+                  "enum": ["fetch", "cache"]
+                }
+              }
+            }
+          ]
+        },
+        "fetch": {
+          "$ref": "#/$defs/ConfigurationFetchDetails"
+        }
+      }
+    },
+    "FailedConfigurationLoad": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "trigger",
+        "outcome",
+        "duration_ms",
+        "configuration",
+        "failure"
+      ],
+      "properties": {
+        "trigger": {
+          "enum": ["initialization", "context_change", "refresh"]
+        },
+        "outcome": {
+          "const": "failed"
+        },
+        "duration_ms": {
+          "$ref": "#/$defs/DiagnosticDuration"
+        },
+        "configuration": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/ConfigurationDetails"
+            },
+            {
+              "type": "object",
+              "required": ["source"],
+              "properties": {
+                "source": {
+                  "enum": ["fetch", "cache"]
+                }
+              }
+            }
+          ]
+        },
+        "fetch": {
+          "$ref": "#/$defs/ConfigurationFetchDetails"
+        },
+        "failure": {
+          "$ref": "#/$defs/ConfigurationLoadFailure"
+        }
+      },
+      "if": {
+        "required": ["failure"],
+        "properties": {
+          "failure": {
+            "required": ["code"],
+            "properties": {
+              "code": {
+                "const": "REQUEST_TIMEOUT"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "fetch": {
+            "properties": {
+              "request_timeout_ms": {
+                "exclusiveMinimum": 0
+              },
+              "request_timeout_exhausted": {
+                "const": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "ConfigurationLoadDiagnostic": {
+      "type": "object",
+      "required": [
+        "timestamp",
+        "sdk_name",
+        "sdk_version",
+        "environment",
+        "event_type",
+        "configuration_load"
+      ],
+      "properties": {
+        "timestamp": {
+          "$ref": "#/$defs/DiagnosticTimestamp"
+        },
+        "sdk_name": {
+          "$ref": "#/$defs/SDKName"
+        },
+        "sdk_version": {
+          "$ref": "#/$defs/SDKVersion"
+        },
+        "application_id": {
+          "$ref": "#/$defs/ApplicationID"
+        },
+        "service_id": {
+          "$ref": "#/$defs/ServiceID"
+        },
+        "environment": {
+          "$ref": "#/$defs/Environment"
+        },
+        "event_type": {
+          "const": "configuration_load"
+        },
+        "configuration_load": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/InstalledConfigurationLoad"
+            },
+            {
+              "$ref": "#/$defs/FailedConfigurationLoad"
+            }
+          ]
         }
       },
       "additionalProperties": false

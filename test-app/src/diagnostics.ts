@@ -1,5 +1,5 @@
 import { DatadogProvider } from '@datadog/openfeature-browser'
-import { OpenFeature } from '@openfeature/web-sdk'
+import { OpenFeature, ProviderEvents } from '@openfeature/web-sdk'
 
 function input(id: string): HTMLInputElement {
   const element = document.getElementById(id)
@@ -41,6 +41,8 @@ async function initialize() {
       clientToken: input('token').value,
       applicationId: input('application').value || undefined,
       env: input('environment').value,
+      initializationTimeoutMs: Number(input('initialization-timeout').value),
+      refetchAfter: input('reuse-cache').checked ? 60_000 : 0,
       site: 'datad0g.com',
       enableFlagEvaluationTracking: input('evaluations').checked,
       trackExposures: false,
@@ -51,6 +53,9 @@ async function initialize() {
         return nativeFetch(url, options)
       },
     })
+    provider.events.addHandler(ProviderEvents.Ready, () =>
+      show(`Provider recovered. Provider status: ${provider?.status}.`)
+    )
     await OpenFeature.setProviderAndWait(provider)
     show(`Initialization completed. Provider status: ${provider.status}. Check remote evidence separately.`)
   } catch {

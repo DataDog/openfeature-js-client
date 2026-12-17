@@ -23,8 +23,10 @@ const BASE_GZIP_BYTES = 50132
 // cache read (569 B measured), so it has 650 B. clearCachedData() and clearAllCachedData() add the cache key matchers,
 // the store deletion and the in-memory reset to the main file (466 B measured), so they have 500 B. Environment identity
 // carries the evaluated environment through evaluation results and flag evaluation telemetry (403 B measured), so it has
-// 450 B. Raise this budget only in a reviewed change.
-const GZIP_BUDGET_BYTES = BASE_GZIP_BYTES + 5500 + 250 + 100 + 650 + 500 + 450
+// 450 B. Configuration-load measurement, diagnostic serialization and the initialization readiness deadline add
+// 3047 B gzip in same-path base/head builds (9a491eb -> ecc9c10, Node 24, same lockfile), so they have 3100 B.
+// Raise this budget only in a reviewed change.
+const GZIP_BUDGET_BYTES = BASE_GZIP_BYTES + 5500 + 250 + 100 + 650 + 500 + 450 + 3100
 // Fingerprints of the verifier code and of the bundled root certificate. They detect the usual leaks into the main file,
 // not every leak.
 const R1_CERTIFICATE = require('../packages/browser/src/transport/responseSigning/chain/root.json').certificateDerBase64
