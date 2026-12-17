@@ -15,7 +15,6 @@ import {
 import {
   type AllFlagsLoadedOutcome,
   type AllFlagsLoadedTracker,
-  configurationToString,
   createAllFlagsLoadedTracker,
 } from '@datadog/flagging-core/rules-based'
 import type {
