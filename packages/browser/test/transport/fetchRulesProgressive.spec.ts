@@ -754,6 +754,54 @@ describe.each(CHUNKINGS)('body delivered %s', (_name, makeSplitter) => {
         expect(seen).toEqual([ProviderEvents.Stale])
       })
 
+      it.each(['initialFlagsLoaded', 'allFlagsLoaded'] as const)(
+        '%s: a context change leaves the open load running and allFlagsLoaded still resolves complete',
+        async (mode) => {
+          const c = controlled()
+          const provider = new DatadogCoreProvider()
+          provider.setConfiguration(configurationFromRulesBinary(config('earlier', true)))
+          await provider.initialize(context)
+          const seen = named(provider)
+          const fetch = respond(STREAM, c.stream)
+          const loading = provider.loadProgressively({ ...ioptions(mode, 20), fetch })
+          c.push(initialFrame(false))
+          await settle()
+          provider.onContextChange(context, { targetingKey: 'user-2' })
+          await settle()
+          expect(fetch).toHaveBeenCalledTimes(1)
+          expect(fetch.mock.calls[0][1].signal.aborted).toBe(false)
+
+          c.push(fullFrame())
+          c.end()
+          await loading
+          await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
+          expect(fetch).toHaveBeenCalledTimes(1)
+          expect(seen).not.toContain(ProviderEvents.Error)
+          expect(reasonOf(provider)).toMatchObject({ reason: 'SPLIT' })
+        }
+      )
+
+      describe.each(['initialFlagsLoaded', 'allFlagsLoaded'] as const)(
+        '%s: a refresh that fails before the initial flags while a complete configuration serves',
+        (mode) => {
+          const failures: Array<[string, () => jest.Mock]> = [
+            ['the stream ends before the initial frame', () => respond(STREAM, streamOf([]))],
+            ['the request fails', () => jest.fn().mockRejectedValue(new Error('network down'))],
+          ]
+          it.each(failures)('%s: STALE on the last good values, no Error, no Ready', async (_name, makeFetch) => {
+            const provider = new DatadogCoreProvider()
+            const earlier = configurationFromRulesBinary(config('earlier', true))
+            provider.setConfiguration(earlier)
+            await provider.initialize(context)
+            const seen = named(provider)
+            await expect(provider.loadProgressively({ ...ioptions(mode, 20), fetch: makeFetch() })).rejects.toThrow()
+            expect(seen).toEqual([ProviderEvents.Stale])
+            expect(provider.getConfiguration()).toBe(earlier)
+            expect(reasonOf(provider)).not.toMatchObject({ reason: 'ERROR' })
+          })
+        }
+      )
+
       it('a bootstrap installed before initialize survives a failed load, which does not fail initialize', async () => {
         const provider = new DatadogCoreProvider()
         const earlier = configurationFromRulesBinary(config('earlier', true))
