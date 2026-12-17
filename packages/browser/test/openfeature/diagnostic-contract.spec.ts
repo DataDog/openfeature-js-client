@@ -42,7 +42,7 @@ function ready(): any {
 }
 const encode = (record: unknown) => JSON.stringify(record)
 
-describe('diagnostic contract at dd-source#242347 / 5eb025d', () => {
+describe('diagnostic contract at dd-source#242347 / 94ffe39613b0f658412bcf2526f830da84e17eab', () => {
   it.each(['x', 'original value', 'a\u2028b'])('preserves valid created_at strings verbatim: %p', (createdAt) => {
     const record = ready()
     record.payload.initialization.configuration.created_at = createdAt
@@ -102,12 +102,6 @@ describe('diagnostic contract at dd-source#242347 / 5eb025d', () => {
     },
     (r: any) => {
       r.payload.initialization.configuration.created_at = 123
-    },
-    (r: any) => {
-      r.payload.initialization.configuration.created_at = ' padded'
-    },
-    (r: any) => {
-      r.payload.initialization.configuration.created_at = 'control\u0085value'
     },
     (r: any) => {
       r.payload.initialization.timeout_budget.limit_ms = 0
@@ -191,10 +185,93 @@ describe('diagnostic contract at dd-source#242347 / 5eb025d', () => {
     delete payload.configuration_load.failure
     expect(validate(record)).toBe(true)
     payload.configuration_load.fetch = { attempt_count: 1 }
-    expect(validate(record)).toBe(false)
+    // The canonical schema permits this combination; browser emission policy still excludes cache fetch details.
+    expect(validate(record)).toBe(true)
   })
 
-  it('omits optional timing values that cannot fit instead of clamping them', () => {
+  it.each([' padded', 'control\u0085value'])('does not impose extra intake created_at restrictions: %p', (value) => {
+    const record = ready()
+    record.payload.initialization.configuration.created_at = value
+    expect(() => diagnosticRecords(encode(record))).not.toThrow()
+    // The browser independently omits these values when collecting a load record.
+  })
+
+  it.each(['application_id', 'service_id', 'environment', 'sdk_name', 'sdk_version'])(
+    'rejects whitespace and control characters in %s',
+    (key) => {
+      for (const value of [' padded', 'padded ', 'control\u0085value']) {
+        const record = ready()
+        if (key === 'service_id') delete record.payload.application_id
+        record.payload[key] = value
+        expect(() => diagnosticRecords(encode(record))).toThrow()
+      }
+    }
+  )
+
+  it.each(['tcp_connect_ms', 'time_to_first_byte_ms'])('bounds %s by configuration_received', (key) => {
+    const record = ready()
+    record.payload.initialization.milestones.configuration_received[key] = 15
+    expect(() => diagnosticRecords(encode(record))).not.toThrow()
+    record.payload.initialization.milestones.configuration_received[key] = 16
+    expect(() => diagnosticRecords(encode(record))).toThrow()
+  })
+
+  it('uses fetch components as load duration when load_ms is absent', () => {
+    const record = ready()
+    delete record.payload.initialization.configuration.timings.load_ms
+    expect(() => diagnosticRecords(encode(record))).not.toThrow()
+    record.payload.initialization.fetch.retry_wait_ms = 6
+    expect(() => diagnosticRecords(encode(record))).toThrow()
+  })
+
+  it('allows fractional rounding on both timing inequalities, but rejects larger excess', () => {
+    const record = ready()
+    const report = record.payload.initialization
+    report.duration_ms = 0.6
+    report.timeout_budget = { limit_ms: 0, exhausted: false }
+    report.milestones = { configuration_received: { elapsed_ms: 0.4 }, provider_ready: { elapsed_ms: 0.6 } }
+    report.configuration.timings = { load_ms: 0.3, parse_ms: 0.1, install_ms: 0.2 }
+    report.fetch = { time_to_headers_ms: 0.1, body_read_ms: 0.1, retry_wait_ms: 0.1 }
+    expect(() => diagnosticRecords(encode(record))).not.toThrow()
+    report.fetch.retry_wait_ms = 0.1 + Number.EPSILON * 8
+    expect(() => diagnosticRecords(encode(record))).toThrow()
+    report.fetch.retry_wait_ms = 0.1
+    report.configuration.timings.install_ms = 0.2 + Number.EPSILON * 8
+    expect(() => diagnosticRecords(encode(record))).toThrow()
+  })
+
+  it.each([undefined, false, true])('validates disabled-request-timeout evidence: %p', (exhausted) => {
+    const record = ready()
+    record.payload.initialization.fetch = {
+      request_timeout_ms: 0,
+      ...(exhausted !== undefined && { request_timeout_exhausted: exhausted }),
+    }
+    expect(validate(record)).toBe(exhausted !== true)
+  })
+
+  it.each([
+    [undefined, true],
+    [{}, true],
+    [{ request_timeout_ms: 1, request_timeout_exhausted: true }, true],
+    [{ request_timeout_ms: 0 }, false],
+    [{ request_timeout_exhausted: false }, false],
+    [{ request_timeout_exhausted: true }, true],
+  ])('validates REQUEST_TIMEOUT evidence %p', (fetch, valid) => {
+    const record = ready()
+    delete record.payload.initialization
+    record.payload.event_type = 'configuration_load'
+    record.payload.configuration_load = {
+      trigger: 'initialization',
+      outcome: 'failed',
+      duration_ms: 20,
+      configuration: { source: 'fetch' },
+      failure: { code: 'REQUEST_TIMEOUT', phase: 'load' },
+      ...(fetch !== undefined && { fetch }),
+    }
+    expect(validate(record)).toBe(valid)
+  })
+
+  it('retains fractional evidence within tolerance and the maximum request timeout without clamping', () => {
     const record: ConfigurationLoadRecord = {
       trigger: 'initialization',
       source: 'fetch',
@@ -205,6 +282,59 @@ describe('diagnostic contract at dd-source#242347 / 5eb025d', () => {
     }
     const details = configurationLoadDetails(record, 0.4)
     expect(details.configuration.timings).toEqual({ load_ms: 0.3, parse_ms: 0.1 })
-    expect(details.fetch).toEqual({ time_to_headers_ms: 0.1, body_read_ms: 0.1 })
+    expect(details.fetch).toEqual({
+      time_to_headers_ms: 0.1,
+      body_read_ms: 0.1,
+      retry_wait_ms: 0.1,
+      request_timeout_ms: 2_147_483_647,
+    })
+    expect(configurationLoadDetails(record, 0.6).configuration.timings).toEqual(record.timings)
+  })
+
+  it.each([1, 86_400_001, 2_147_483_647])('retains valid fetch integers %s', (value) => {
+    const details = configurationLoadDetails(
+      {
+        trigger: 'context_change',
+        source: 'fetch',
+        outcome: 'installed',
+        duration_ms: 0,
+        timings: {},
+        fetch: { attempt_count: value, request_timeout_ms: value },
+      },
+      0
+    )
+    expect(details.fetch).toEqual({ attempt_count: value, request_timeout_ms: value })
+  })
+
+  it.each([-1, 0.5, NaN, Infinity, 2_147_483_648])('omits invalid fetch integers %s', (value) => {
+    expect(
+      configurationLoadDetails(
+        {
+          trigger: 'context_change',
+          source: 'fetch',
+          outcome: 'installed',
+          duration_ms: 0,
+          timings: {},
+          fetch: { attempt_count: value, request_timeout_ms: value },
+        },
+        0
+      )
+    ).not.toHaveProperty('fetch')
+  })
+
+  it('retains a disabled request timeout while rejecting a zero attempt count', () => {
+    expect(
+      configurationLoadDetails(
+        {
+          trigger: 'context_change',
+          source: 'fetch',
+          outcome: 'installed',
+          duration_ms: 0,
+          timings: {},
+          fetch: { attempt_count: 0, request_timeout_ms: 0 },
+        },
+        0
+      ).fetch
+    ).toEqual({ request_timeout_ms: 0 })
   })
 })

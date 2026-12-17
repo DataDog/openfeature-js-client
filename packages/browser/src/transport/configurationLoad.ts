@@ -43,6 +43,9 @@ export function isTimeout(error: unknown): boolean {
 const validDuration = (value: number | undefined): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0
 
+/** Match intake arithmetic while retaining fractional measurements without rounding. */
+export const configurationLoadTolerance = (duration: number) => Number.EPSILON * Math.max(1, duration) * 4
+
 /** One monotonic timeline per load. No credentials, context, response bodies or exceptions are retained. */
 export function createConfigurationLoad(
   trigger: ConfigurationLoadRecord['trigger'],
@@ -98,12 +101,13 @@ export function createConfigurationLoad(
       const now = performance.now()
       end(now)
       const duration = now - start
-      // Reject invalid optional measurements, including floating-point sums just outside their enclosing interval.
+      // Allow only the intake's floating-point tolerance around enclosing intervals.
+      const tolerance = configurationLoadTolerance(duration)
       let sum = 0
       for (const name of ['load_ms', 'parse_ms', 'install_ms'] as const) {
         const value = timings[name]
         if (value !== undefined) {
-          if (!validDuration(value) || sum + value > duration) delete timings[name]
+          if (!validDuration(value) || sum + value > duration + tolerance) delete timings[name]
           else sum += value
         }
       }
@@ -117,7 +121,11 @@ export function createConfigurationLoad(
       let components = 0
       for (const name of ['time_to_headers_ms', 'body_read_ms', 'retry_wait_ms'] as const) {
         const value = fetch[name]
-        if (validDuration(value) && timings.load_ms !== undefined && components + value <= timings.load_ms) {
+        if (
+          validDuration(value) &&
+          timings.load_ms !== undefined &&
+          components + value <= timings.load_ms + tolerance
+        ) {
           measuredFetch[name] = value
           components += value
         }

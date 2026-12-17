@@ -247,6 +247,39 @@ describe('configuration-load wire diagnostics and initialization deadline', () =
     expect(records()[0].initialization.timeout_budget).toEqual({ exhausted: false })
   })
 
+  it.each([86_400_001, 2_147_483_647])('emits a valid per-request timeout above one day: %s', async (timeout) => {
+    await create({ flagConfigurationFetch: withTimeout(async () => response(), timeout) }).initialize()
+    expect(records()[0].initialization.fetch).toMatchObject({
+      attempt_count: 1,
+      request_timeout_ms: timeout,
+      request_timeout_exhausted: false,
+    })
+  })
+
+  it.each([86_400_000, 86_400_001])(
+    'an out-of-wire-range limit cannot exhaust in a reportable duration: %s',
+    async (elapsed) => {
+      let now = 0
+      jest.spyOn(performance, 'now').mockImplementation(() => now)
+      const gate = createDeferred<Response>()
+      const provider = create({ initializationTimeoutMs: 86_400_001, flagConfigurationFetch: () => gate.promise })
+      const waiting = provider.initialize().catch((error) => error)
+      await jest.advanceTimersByTimeAsync(0)
+      now = elapsed
+      gate.resolve(response())
+      const result = await waiting
+      if (elapsed === 86_400_000) {
+        expect(result).toBeUndefined()
+        expect(records()).toHaveLength(1)
+        expect(records()[0].initialization.timeout_budget).toEqual({ exhausted: false })
+      } else {
+        expect(result).toMatchObject({ name: 'TimeoutError' })
+        // The effective deadline still expires, but neither snapshot nor final report fits the wire duration bound.
+        expect(records()).toEqual([])
+      }
+    }
+  )
+
   it.each([-1, 0.5, NaN, Infinity, -Infinity, '10', null])('rejects invalid initializationTimeoutMs %p', (value) => {
     expect(() =>
       validateAndBuildFlaggingConfiguration({ ...options, initializationTimeoutMs: value as number })

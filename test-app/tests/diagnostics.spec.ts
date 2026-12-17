@@ -8,10 +8,13 @@ function assertDiagnostic(record: any) {
   expect(validateDiagnostic(record) ? [] : validateDiagnostic.errors).toEqual([])
   const report = record.payload.initialization ?? record.payload.configuration_load
   if (!report) return
-  const { load_ms = 0, parse_ms = 0, install_ms = 0 } = report.configuration?.timings ?? {}
+  const { load_ms, parse_ms = 0, install_ms = 0 } = report.configuration?.timings ?? {}
   const { time_to_headers_ms = 0, body_read_ms = 0, retry_wait_ms = 0 } = report.fetch ?? {}
-  expect(load_ms + parse_ms + install_ms).toBeLessThanOrEqual(report.duration_ms)
-  expect(time_to_headers_ms + body_read_ms + retry_wait_ms).toBeLessThanOrEqual(load_ms)
+  const fetchDuration = time_to_headers_ms + body_read_ms + retry_wait_ms
+  const loadDuration = load_ms ?? fetchDuration
+  const tolerance = Number.EPSILON * Math.max(1, report.duration_ms) * 4
+  expect(loadDuration + parse_ms + install_ms).toBeLessThanOrEqual(report.duration_ms + tolerance)
+  expect(fetchDuration).toBeLessThanOrEqual(loadDuration + tolerance)
   if (report.timeout_budget?.exhausted && report.timeout_budget.limit_ms !== undefined) {
     expect(report.duration_ms).toBeGreaterThanOrEqual(report.timeout_budget.limit_ms)
     if (report.milestones.provider_ready)

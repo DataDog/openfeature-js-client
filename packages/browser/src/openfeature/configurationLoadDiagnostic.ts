@@ -1,6 +1,11 @@
-import type { ConfigurationLoadFetch, ConfigurationLoadRecord } from '../transport/configurationLoad'
+import {
+  type ConfigurationLoadFetch,
+  type ConfigurationLoadRecord,
+  configurationLoadTolerance,
+} from '../transport/configurationLoad'
 
 export const MAX_DIAGNOSTIC_DURATION_MS = 86_400_000
+const MAX_FETCH_INTEGER = 2_147_483_647
 export type LoadConfiguration = {
   source: 'fetch' | 'cache'
   created_at?: string
@@ -22,11 +27,12 @@ const duration = (value: number | undefined): value is number =>
 
 /** Select only wire fields and omit invalid optional values; never clamp or add fetch parts to phase timings. */
 export function configurationLoadDetails(record: ConfigurationLoadRecord, enclosingDuration: number) {
+  const tolerance = configurationLoadTolerance(enclosingDuration)
   const timings: ConfigurationLoadRecord['timings'] = {}
   let total = 0
   for (const name of ['load_ms', 'parse_ms', 'install_ms'] as const) {
     const value = record.timings[name]
-    if (duration(value) && total + value <= enclosingDuration) {
+    if (duration(value) && total + value <= enclosingDuration + tolerance) {
       timings[name] = value
       total += value
     }
@@ -39,16 +45,24 @@ export function configurationLoadDetails(record: ConfigurationLoadRecord, enclos
   const fetch: ConfigurationLoadFetch = {}
   if (record.source === 'fetch' && record.fetch) {
     const measured = record.fetch
-    if (Number.isInteger(measured.attempt_count) && measured.attempt_count! >= 1)
+    if (
+      Number.isInteger(measured.attempt_count) &&
+      measured.attempt_count! >= 1 &&
+      measured.attempt_count! <= MAX_FETCH_INTEGER
+    )
       fetch.attempt_count = measured.attempt_count
-    if (duration(measured.request_timeout_ms) && Number.isInteger(measured.request_timeout_ms))
+    if (
+      Number.isInteger(measured.request_timeout_ms) &&
+      measured.request_timeout_ms! >= 0 &&
+      measured.request_timeout_ms! <= MAX_FETCH_INTEGER
+    )
       fetch.request_timeout_ms = measured.request_timeout_ms
     if (typeof measured.request_timeout_exhausted === 'boolean')
       fetch.request_timeout_exhausted = measured.request_timeout_exhausted
     let parts = 0
     for (const name of ['time_to_headers_ms', 'body_read_ms', 'retry_wait_ms'] as const) {
       const value = measured[name]
-      if (duration(value) && timings.load_ms !== undefined && parts + value <= timings.load_ms) {
+      if (duration(value) && timings.load_ms !== undefined && parts + value <= timings.load_ms + tolerance) {
         fetch[name] = value
         parts += value
       }

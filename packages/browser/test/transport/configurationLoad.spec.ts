@@ -42,6 +42,24 @@ describe('configuration load timeline', () => {
     })
   })
 
+  it('retains all fetch components when their fractional sum fits within intake tolerance', () => {
+    const load = createConfigurationLoad('initialization', 'fetch')
+    load.begin('load')
+    Object.assign(load.fetch, { time_to_headers_ms: 0.1, body_read_ms: 0.1, retry_wait_ms: 0.1 })
+    now = 0.3
+    const record = load.finish('installed')
+    expect(record.fetch).toEqual({ time_to_headers_ms: 0.1, body_read_ms: 0.1, retry_wait_ms: 0.1 })
+    expectLoadArithmetic(record)
+  })
+
+  it('still omits evidence exceeding tolerance', () => {
+    const load = createConfigurationLoad('initialization', 'fetch')
+    load.begin('load')
+    Object.assign(load.fetch, { time_to_headers_ms: 0.1, body_read_ms: 0.1, retry_wait_ms: 0.100001 })
+    now = 0.3
+    expect(load.finish('installed').fetch).toEqual({ time_to_headers_ms: 0.1, body_read_ms: 0.1 })
+  })
+
   it.each([NaN, Infinity, -1, -Infinity])('omits invalid optional durations %s', (value) => {
     const load = createConfigurationLoad('initialization', 'fetch')
     load.begin('load')

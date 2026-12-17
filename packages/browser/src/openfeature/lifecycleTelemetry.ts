@@ -162,6 +162,7 @@ export function createLifecycleTelemetry(
   function timeoutBudget() {
     const limit = deadline?.limitMs ?? configuration.initializationTimeoutMs
     return {
+      // A larger effective limit cannot be exhausted within any reportable initialization duration.
       ...(limit <= MAX_DIAGNOSTIC_DURATION_MS && { limit_ms: limit }),
       exhausted: deadline?.exhausted ?? false,
     }
