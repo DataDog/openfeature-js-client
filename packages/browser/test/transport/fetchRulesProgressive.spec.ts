@@ -8,6 +8,7 @@ import type { Logger } from '@openfeature/core'
 import { OpenFeature, ProviderEvents } from '@openfeature/web-sdk'
 import { FlagsConfigurationSchema } from '../../../core/src/configuration/generated/ufc_pb'
 import { DatadogCoreProvider } from '../../src/openfeature/core-provider'
+import { withRetry } from '../../src/transport/fetch'
 import { fetchRulesConfigurationProgressively } from '../../src/transport/fetchRulesConfiguration'
 import rulesWire from '../data/rules-v1-wire.json'
 
@@ -801,6 +802,85 @@ describe.each(CHUNKINGS)('body delivered %s', (_name, makeSplitter) => {
           })
         }
       )
+
+      describe('a 5xx on the progressive request', () => {
+        it.each(['initialFlagsLoaded', 'allFlagsLoaded'] as const)(
+          '%s: a withRetry-wrapped fetch retries a 503 before the first byte, then streams and reaches Ready',
+          async (mode) => {
+            const random = jest.spyOn(Math, 'random').mockReturnValue(0)
+            try {
+              const c = controlled()
+              const streaming = await respond(STREAM, c.stream)()
+              const inner = jest
+                .fn()
+                .mockResolvedValueOnce(new Response(null, { status: 503 }))
+                .mockResolvedValueOnce(streaming)
+              const provider = new DatadogCoreProvider()
+              const seen = named(provider)
+              const done = provider.loadProgressively({ ...ioptions(mode, 20), fetch: withRetry(inner, 1) })
+              const initialized = provider.initialize(context)
+              await settle()
+              await new Promise((resolve) => setTimeout(resolve, 20))
+              c.push(initialFrame(false))
+              if (mode === 'initialFlagsLoaded') await initialized
+              c.push(fullFrame())
+              c.end()
+              await initialized
+              await done
+              await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
+              expect(inner).toHaveBeenCalledTimes(2)
+              expect(seen).not.toContain(ProviderEvents.Error)
+              expect(reasonOf(provider)).toMatchObject({ reason: 'SPLIT' })
+            } finally {
+              random.mockRestore()
+            }
+          }
+        )
+
+        // RFC failure modes, decision D15: with nothing usable a failed first load is PROVIDER_ERROR; the rules
+        // provider has no cache, so a complete configuration already serving is the case that goes PROVIDER_STALE.
+        const unwrapped500 = () => jest.fn().mockResolvedValue(new Response('origin error', { status: 500 }))
+
+        it.each(['initialFlagsLoaded', 'allFlagsLoaded'] as const)(
+          '%s: an unwrapped 500 on a first load with nothing usable fails initialize (Error) and is not retried',
+          async (mode) => {
+            const provider = new DatadogCoreProvider()
+            const fetch = unwrapped500()
+            const done = provider.loadProgressively({ ...ioptions(mode, 20), fetch })
+            done.catch(() => undefined)
+            await expect(provider.initialize(context)).rejects.toThrow('Failed to fetch flag configuration')
+            await expect(done).rejects.toThrow('Failed to fetch flag configuration')
+            expect(fetch).toHaveBeenCalledTimes(1)
+            await expect(provider.allFlagsLoaded()).resolves.toBe('failed')
+          }
+        )
+
+        it.each(['initialFlagsLoaded', 'allFlagsLoaded'] as const)(
+          '%s: an unwrapped 500 on a first load after initialize emits Error',
+          async (mode) => {
+            const provider = new DatadogCoreProvider()
+            await provider.initialize(context).catch(() => undefined)
+            const seen = named(provider)
+            await expect(provider.loadProgressively({ ...ioptions(mode, 20), fetch: unwrapped500() })).rejects.toThrow()
+            expect(seen).toEqual([ProviderEvents.Error])
+          }
+        )
+
+        it.each(['initialFlagsLoaded', 'allFlagsLoaded'] as const)(
+          '%s: an unwrapped 500 while a complete configuration serves emits Stale, keeps the values, no Error or Ready',
+          async (mode) => {
+            const provider = new DatadogCoreProvider()
+            const earlier = configurationFromRulesBinary(config('earlier', true))
+            provider.setConfiguration(earlier)
+            await provider.initialize(context)
+            const seen = named(provider)
+            await expect(provider.loadProgressively({ ...ioptions(mode, 20), fetch: unwrapped500() })).rejects.toThrow()
+            expect(seen).toEqual([ProviderEvents.Stale])
+            expect(provider.getConfiguration()).toBe(earlier)
+            await expect(provider.allFlagsLoaded()).resolves.toBe('failed')
+          }
+        )
+      })
 
       it('a bootstrap installed before initialize survives a failed load, which does not fail initialize', async () => {
         const provider = new DatadogCoreProvider()
