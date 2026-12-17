@@ -15,6 +15,7 @@ import { BUILD_FLOOR } from '../../../src/transport/responseSigning/protocol'
 import type { SigningRequest } from '../../../src/transport/responseSigning/rfc9421'
 import { createResponseSigningController } from '../../../src/transport/responseSigning/signingController'
 import { deferred } from '../../cache/indexeddb-test-helpers'
+import { expectLoadArithmetic, observeConfigurationLoads } from '../../openfeature/configuration-load-helpers'
 import { FIXTURE_NOW, loadCredential, ROOT_A } from './chainFixtures'
 import { type SignOptions, signResponse } from './rfc9421Fixtures'
 import { cryptoBridge } from './webcrypto'
@@ -428,4 +429,72 @@ describe('the edge signing-skipped header', () => {
     await exchange('observe', 'Bearer secret value', debug)
     expect(events).toContainEqual(['signing.skipped', { mode: 'observe', signingSkipped: 'invalid-value' }])
   })
+})
+
+test.each(['observe', 'required'] as const)(
+  '%s signing measures verification in parse and identifies the installed load',
+  async (mode) => {
+    const observed = observeConfigurationLoads()
+    global.fetch = edge()
+    const subject = provider(mode)
+    await subject.initialize(context)
+    expect(observed.records()).toHaveLength(1)
+    const [record] = observed.records()
+    expect(record).toMatchObject({ source: 'fetch', outcome: 'installed', created_at: '2026-10-27T09:00:00Z' })
+    expect(record.timings).toEqual({
+      load_ms: expect.any(Number),
+      parse_ms: expect.any(Number),
+      install_ms: expect.any(Number),
+    })
+    expect(observed.observer.mock.calls[0][0].initializationLoad).toBe(record)
+    expectLoadArithmetic(record)
+  }
+)
+
+test.each(['observe', 'required'] as const)(
+  '%s signing classifies invalid proofs without misclassifying body reads',
+  async (mode) => {
+    const observed = observeConfigurationLoads()
+    global.fetch = edge({}, (signed) => signed.headers.delete('signature'))
+    const subject = provider(mode)
+    if (mode === 'required') await expect(subject.initialize(context)).rejects.toThrow()
+    else await subject.initialize(context)
+    const [record] = observed.records()
+    if (mode === 'required') expect(record.failure).toEqual({ code: 'PARSE_ERROR', phase: 'parse' })
+    else expect(record.outcome).toBe('installed')
+    expectLoadArithmetic(record)
+  }
+)
+
+test.each(['observe', 'required'] as const)('%s signing reports failed body receipt as load failure', async (mode) => {
+  const observed = observeConfigurationLoads()
+  const send = edge()
+  global.fetch = jest.fn(async (url, init) => {
+    const result = await send(url, init)
+    result.arrayBuffer = async () => {
+      throw new TypeError('body failed')
+    }
+    return result
+  })
+  const subject = provider(mode)
+  await expect(subject.initialize(context)).rejects.toThrow()
+  expect(observed.records()[0].failure).toEqual({ code: 'NETWORK_ERROR', phase: 'load' })
+  expect(observed.records()[0].timings).not.toHaveProperty('parse_ms')
+})
+
+test('verified-memory fallback is a cache load with its original createdAt', async () => {
+  const observed = observeConfigurationLoads()
+  global.fetch = edge().mockImplementationOnce(edge()).mockRejectedValue(new TypeError('network unavailable'))
+  const subject = provider('required')
+  await subject.initialize(context)
+  await subject.onContextChange(context, context)
+  expect(observed.records().map(({ source, outcome }) => [source, outcome])).toEqual([
+    ['fetch', 'installed'],
+    ['fetch', 'failed'],
+    ['cache', 'installed'],
+  ])
+  expect(observed.records()[2].created_at).toBe('2026-10-27T09:00:00Z')
+  expect(observed.records()[2]).not.toHaveProperty('fetch')
+  expect(observed.observer.mock.calls[1][0]).not.toHaveProperty('initializationLoad')
+  observed.records().forEach(expectLoadArithmetic)
 })

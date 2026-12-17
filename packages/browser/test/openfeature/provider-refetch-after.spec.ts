@@ -8,6 +8,7 @@ import { ASSIGNMENT_AUTHORIZATION_FAILED } from '../../src/domain/assignment-tok
 import type { FlaggingInitConfiguration } from '../../src/domain/configuration'
 import { DatadogProvider } from '../../src/openfeature/provider'
 import precomputedResponse from '../data/precomputed-v1.json'
+import { expectLoadArithmetic, observeConfigurationLoads } from './configuration-load-helpers'
 
 const START = 1_800_000_000_000
 const REFETCH_AFTER = 60_000
@@ -100,7 +101,12 @@ describe('DatadogProvider refetchAfter', () => {
   })
 
   it('uses persisted flags younger than refetchAfter without a request', async () => {
-    await persist(cached(1000))
+    const observed = observeConfigurationLoads()
+    const stored = cached(1000)
+    stored.precomputed!.response = {
+      data: { attributes: { ...stored.precomputed!.response.data.attributes, createdAt: '2026-10-27T09:00:00.000Z' } },
+    }
+    await persist(stored)
     const provider = create({ refetchAfter: REFETCH_AFTER })
     await provider.initialize(context)
 
@@ -108,6 +114,13 @@ describe('DatadogProvider refetchAfter', () => {
     expect(provider.status).toBe(ProviderStatus.READY)
     expect(evaluate(provider)).toEqual(expect.objectContaining({ value: 'red' }))
     expect(evaluate(provider).reason).not.toBe(StandardResolutionReasons.STALE)
+    expect(observed.records()).toHaveLength(1)
+    expect(observed.records()[0]).toMatchObject({
+      source: 'cache',
+      outcome: 'installed',
+      created_at: '2026-10-27T09:00:00.000Z',
+    })
+    expectLoadArithmetic(observed.records()[0])
   })
 
   it('uses flags in memory for the same context without a request', async () => {
@@ -481,5 +494,117 @@ describe('DatadogProvider refetchAfter', () => {
     create({ refetchAfter: REFETCH_AFTER })
 
     expect(warn).not.toHaveBeenCalled()
+  })
+  it.each([
+    [123, undefined],
+    ['', undefined],
+    [' padded', undefined],
+    ['bad\u0001value', undefined],
+    ['x'.repeat(129), undefined],
+    ['2026-10-27T09:00:00.000Z', '2026-10-27T09:00:00.000Z'],
+    ['x'.repeat(128), 'x'.repeat(128)],
+  ])('measures cached createdAt %p without substitution', async (createdAt, expected) => {
+    const observed = observeConfigurationLoads()
+    const config = cached(1000)
+    config.precomputed!.response = {
+      data: { attributes: { ...config.precomputed!.response.data.attributes, createdAt } },
+    } as any
+    const read = jest.spyOn(IndexedDBFlagsCache.prototype, 'get').mockResolvedValue(config)
+    const provider = create({ refetchAfter: REFETCH_AFTER, initialFlagsConfiguration: config })
+    await provider.initialize(context)
+    expect(observed.records()).toHaveLength(1)
+    const [record] = observed.records()
+    expect(record).toMatchObject({ source: 'cache', outcome: 'installed', trigger: 'initialization' })
+    expect(record).not.toHaveProperty('fetch')
+    if (expected !== undefined) expect(record.created_at).toBe(expected)
+    else expect(record).not.toHaveProperty('created_at')
+    expectLoadArithmetic(record)
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('records a shared cache miss once across proactive lookup and fallback', async () => {
+    const observed = observeConfigurationLoads()
+    const read = jest
+      .spyOn(IndexedDBFlagsCache.prototype, 'get')
+      .mockImplementation(async (_context, _policy, _debug, observe) => {
+        observe?.({ status: 'miss', loadEndedAt: performance.now() })
+        return undefined
+      })
+    fetch.mockRejectedValue(new TypeError('network unavailable'))
+    const provider = create({ refetchAfter: REFETCH_AFTER })
+    await expect(provider.initialize(context)).rejects.toThrow()
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(observed.records().map((record) => record.failure?.code)).toEqual(['CACHE_MISS', 'NETWORK_ERROR'])
+    observed.records().forEach(expectLoadArithmetic)
+  })
+
+  it.each(['failure', 'skip', 'invalid'] as const)(
+    'distinguishes cache %s without inventing a miss',
+    async (status) => {
+      const observed = observeConfigurationLoads()
+      jest
+        .spyOn(IndexedDBFlagsCache.prototype, 'get')
+        .mockImplementation(async (_context, _policy, _debug, observe) => {
+          observe?.({ status, loadEndedAt: performance.now() })
+          return undefined
+        })
+      const provider = create({ refetchAfter: REFETCH_AFTER })
+      await provider.initialize(context)
+      const failed = observed.records().filter((record) => record.outcome === 'failed')
+      if (status === 'skip') expect(failed).toEqual([])
+      else
+        expect(failed[0].failure).toEqual({
+          code: status === 'failure' ? 'CACHE_READ_FAILED' : 'PARSE_ERROR',
+          phase: status === 'failure' ? 'load' : 'parse',
+        })
+    }
+  )
+
+  it.each(['network_wins', 'fallback'] as const)('accounts for overlapping cache/network work: %s', async (outcome) => {
+    const observed = observeConfigurationLoads()
+    const config = { ...cached(1000), assignmentAuthorized: false }
+    jest.spyOn(IndexedDBFlagsCache.prototype, 'get').mockImplementation(
+      (_context, _policy, _debug, observe) =>
+        new Promise((resolve) =>
+          setTimeout(() => {
+            observe?.({ status: 'hit', loadEndedAt: performance.now() })
+            resolve(config)
+          }, 150)
+        )
+    )
+    fetch.mockImplementation(
+      () =>
+        new Promise((resolve, reject) =>
+          setTimeout(() => {
+            if (outcome === 'fallback') reject(new TypeError('network unavailable'))
+            else resolve(new Response(JSON.stringify(precomputedResponse)))
+          }, 100)
+        )
+    )
+    const provider = create({ refetchAfter: REFETCH_AFTER })
+    const initializing = provider.initialize(context)
+    await jest.advanceTimersByTimeAsync(200)
+    await initializing
+    const records = observed.records()
+    expect(records.map(({ source, outcome }) => [source, outcome])).toEqual(
+      outcome === 'fallback'
+        ? [
+            ['fetch', 'failed'],
+            ['cache', 'installed'],
+          ]
+        : [['fetch', 'installed']]
+    )
+    const installed = records[records.length - 1]
+    expect(installed.timings.load_ms).toBe(outcome === 'fallback' ? 150 : 100)
+    expect(observed.observer.mock.calls[0][0].initializationLoad).toBe(installed)
+    records.forEach(expectLoadArithmetic)
+  })
+
+  it('does not report policy-ineligible cache candidates', async () => {
+    const observed = observeConfigurationLoads()
+    jest.spyOn(IndexedDBFlagsCache.prototype, 'get').mockResolvedValue(cached(1000, { targetingKey: 'someone-else' }))
+    const provider = create({ refetchAfter: REFETCH_AFTER })
+    await provider.initialize(context)
+    expect(observed.records().map(({ source }) => source)).toEqual(['fetch'])
   })
 })

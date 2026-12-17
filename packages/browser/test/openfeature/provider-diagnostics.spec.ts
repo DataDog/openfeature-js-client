@@ -6,7 +6,10 @@ import { IndexedDBAssignmentCache } from '../../src/cache/indexeddb-assignment-c
 import { IndexedDBFlagsCache } from '../../src/cache/indexeddb-flags-cache'
 import type { FlaggingInitConfiguration } from '../../src/domain/configuration'
 import { DatadogProvider } from '../../src/openfeature/provider'
+import { withRetry, withTimeout } from '../../src/transport/fetch'
 import precomputedResponse from '../data/precomputed-v1.json'
+import { createDeferred } from '../transport/fetchTestUtils'
+import { expectLoadArithmetic, observeConfigurationLoads } from './configuration-load-helpers'
 import { diagnosticRecords } from './diagnostic-contract'
 
 const mockSend = jest.fn()
@@ -219,7 +222,12 @@ describe('provider diagnostics', () => {
     jest.mocked(IndexedDBFlagsCache.prototype.get).mockReturnValueOnce(new Promise(() => {}))
     const superseded = provider.onContextChange({}, { targetingKey: 'superseded' })
     await jest.advanceTimersByTimeAsync(0)
-    expect(IndexedDBFlagsCache.prototype.get).toHaveBeenLastCalledWith({ targetingKey: 'superseded' }, false)
+    expect(IndexedDBFlagsCache.prototype.get).toHaveBeenLastCalledWith(
+      { targetingKey: 'superseded' },
+      false,
+      expect.any(Object),
+      expect.any(Function)
+    )
     await provider.onContextChange({}, { targetingKey: 'current' })
     await superseded
     await jest.advanceTimersByTimeAsync(30_000)
@@ -232,6 +240,7 @@ describe('provider diagnostics', () => {
   })
 
   it('preserves the error report when an update is superseded during exposure-cache cleanup', async () => {
+    const observed = observeConfigurationLoads()
     jest.spyOn(cacheHelpers, 'hasIndexedDB').mockReturnValue(true)
     const fetch = jest
       .fn()
@@ -283,9 +292,16 @@ describe('provider diagnostics', () => {
     expect(provider.status).toBe(ProviderStatus.STALE)
     const nextErrors = (await eventTypes(provider)).filter((type) => type === 'provider_error').length
     expect({ prematureErrors, nextErrors }).toEqual({ prematureErrors: 0, nextErrors: 1 })
+    expect(observed.records().map(({ source, outcome }) => [source, outcome])).toEqual([
+      ['fetch', 'installed'],
+      ['fetch', 'installed'],
+      ['fetch', 'failed'],
+      ['cache', 'installed'],
+    ])
   })
 
   it('does not claim readiness when startup only recovers from persistent cache', async () => {
+    const observed = observeConfigurationLoads()
     jest.spyOn(cacheHelpers, 'hasIndexedDB').mockReturnValue(true)
     const warmup = new DatadogProvider({ ...options, flagConfigurationFetch: success })
     await warmup.initialize()
@@ -298,6 +314,8 @@ describe('provider diagnostics', () => {
     await provider.initialize()
     expect(provider.status).toBe(ProviderStatus.STALE)
     expect(await eventTypes(provider)).toEqual(['cached_fallback'])
+    expect(observed.observer.mock.calls[1][0].initializationLoad).toBe(observed.records()[2])
+    expect(observed.records()[2]).toMatchObject({ source: 'cache', outcome: 'installed' })
   })
 
   it('reports malformed configuration without a successful readiness event', async () => {
@@ -332,5 +350,198 @@ describe('provider diagnostics', () => {
     await eventTypes(provider)
     expect(JSON.stringify(mockSend.mock.calls)).not.toContain('missing-test-flag')
     expect(details.value).toBe(true)
+  })
+  it('reports one completed load for coalesced updates and identifies the initialization winner', async () => {
+    const observed = observeConfigurationLoads()
+    const response = createDeferred<Response>()
+    const fetch = jest.fn(() => response.promise)
+    const provider = new DatadogProvider({ ...options, flagConfigurationFetch: fetch })
+    const initialize = provider.initialize({ targetingKey: 'one' })
+    const joined = provider.onContextChange({}, { targetingKey: 'one' })
+    expect(observed.records()).toEqual([])
+    response.resolve(await success())
+    await Promise.all([initialize, joined])
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(observed.records()).toHaveLength(1)
+    const [record] = observed.records()
+    expect(record).toMatchObject({ trigger: 'initialization', source: 'fetch', outcome: 'installed' })
+    expect(record.fetch?.request_timeout_ms).toBeUndefined()
+    expect(record.fetch?.attempt_count).toBeUndefined()
+    expect(observed.observer.mock.calls[0][0].initializationLoad).toBe(record)
+    expectLoadArithmetic(record)
+    await provider.onClose()
+  })
+
+  it.each(['supersede', 'close', 'clear'] as const)(
+    'discards every pending record on %s and supports restart',
+    async (action) => {
+      const observed = observeConfigurationLoads()
+      const response = createDeferred<Response>()
+      const fetch = jest
+        .fn()
+        .mockImplementationOnce(() => response.promise)
+        .mockImplementation(success)
+      const provider = new DatadogProvider({ ...options, flagConfigurationFetch: fetch })
+      const first = provider.initialize()
+      if (action === 'supersede') await provider.onContextChange({}, { targetingKey: 'winner' })
+      else if (action === 'close') await provider.onClose()
+      else await provider.clearCachedData()
+      expect(observed.records()).toHaveLength(action === 'supersede' ? 1 : 0)
+      response.resolve(await success())
+      await first
+      if (action !== 'supersede') await provider.initialize()
+      expect(observed.records()).toHaveLength(1)
+      expect(observed.observer.mock.calls[0][0].initializationLoad).toBe(observed.records()[0])
+      await provider.onClose()
+    }
+  )
+
+  it('folds a timeout followed by success into one load with sticky timeout exhaustion', async () => {
+    const observed = observeConfigurationLoads()
+    jest.spyOn(Math, 'random').mockReturnValue(0.5)
+    const fetch = jest
+      .fn()
+      .mockImplementationOnce(
+        (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init.signal.addEventListener('abort', () => reject(init.signal.reason))
+          })
+      )
+      .mockImplementation(success)
+    const provider = new DatadogProvider({ ...options, flagConfigurationFetch: withRetry(withTimeout(fetch, 25), 1) })
+    const initializing = provider.initialize()
+    await jest.advanceTimersByTimeAsync(75)
+    await initializing
+    expect(observed.records()).toHaveLength(1)
+    const [record] = observed.records()
+    expect(record.fetch).toMatchObject({
+      attempt_count: 2,
+      request_timeout_ms: 25,
+      request_timeout_exhausted: true,
+      retry_wait_ms: 50,
+    })
+    expect(record).toMatchObject({ outcome: 'installed', timings: { load_ms: 75 } })
+    expectLoadArithmetic(record)
+    await provider.onClose()
+  })
+
+  it.each(['body', 'json', 'validation', 'http', '304', 'timeout'] as const)(
+    'classifies %s failures across credential redaction',
+    async (kind) => {
+      const observed = observeConfigurationLoads()
+      const fetch = async () => {
+        if (kind === 'timeout') throw new DOMException('private credential', 'TimeoutError')
+        if (kind === 'http')
+          return {
+            ok: false,
+            status: 500,
+            headers: new Headers({ 'content-type': 'application/json' }),
+            json: async () => {
+              throw new TypeError('private credential')
+            },
+          } as unknown as Response
+        if (kind === '304') return new Response(null, { status: 304 })
+        if (kind === 'body')
+          return {
+            ok: true,
+            headers: new Headers(),
+            text: async () => {
+              throw new TypeError('private credential')
+            },
+          } as unknown as Response
+        return new Response(kind === 'json' ? '{' : '{}')
+      }
+      const provider = new DatadogProvider({ ...options, flagConfigurationFetch: fetch })
+      await expect(
+        provider.initialize({ targetingKey: 'user', dd_assignment_token: 'private-credential' })
+      ).rejects.toThrow()
+      const [record] = observed.records()
+      const parse = kind === 'json' || kind === 'validation'
+      expect(record.failure).toEqual({
+        code: parse
+          ? 'PARSE_ERROR'
+          : kind === 'body'
+            ? 'NETWORK_ERROR'
+            : kind === 'timeout'
+              ? 'REQUEST_TIMEOUT'
+              : 'HTTP_ERROR',
+        phase: parse ? 'parse' : 'load',
+      })
+      expect(record.timings).not.toHaveProperty('install_ms')
+      if (!parse) expect(record.timings).not.toHaveProperty('parse_ms')
+      expect(JSON.stringify(observed.records())).not.toContain('private credential')
+      expectLoadArithmetic(record)
+      await provider.onClose()
+    }
+  )
+
+  it('records installation rejection after reconciliation starts', async () => {
+    const observed = observeConfigurationLoads()
+    const provider = new DatadogProvider({ ...options, expireAfter: 0, flagConfigurationFetch: success })
+    await expect(provider.initialize()).rejects.toThrow()
+    expect(observed.records()).toHaveLength(1)
+    expect(observed.records()[0]).toMatchObject({
+      outcome: 'failed',
+      failure: { code: 'INSTALL_FAILED', phase: 'install' },
+      timings: { install_ms: 0 },
+    })
+    expect(observed.observer.mock.calls[0][0]).not.toHaveProperty('initializationLoad')
+    await provider.onClose()
+  })
+
+  it.each(['sync', 'async'])(
+    'isolates %s observer failures from installation, readiness, evaluation and subsequent loads',
+    async (kind) => {
+      const observed = observeConfigurationLoads()
+      observed.observer.mockImplementation(() => {
+        if (kind === 'async') return Promise.reject(new Error('observer failed'))
+        throw new Error('observer failed')
+      })
+      const provider = new DatadogProvider({
+        ...options,
+        flagConfigurationFetch: success,
+        experimentalResponseSigning: { mode: 'off' },
+      })
+      await provider.initialize()
+      await provider.onContextChange({}, {})
+      expect(provider.status).toBe(ProviderStatus.READY)
+      expect(provider.resolveBooleanEvaluation('boolean-flag', false, {}, logger).value).toBe(true)
+      expect(observed.records()).toHaveLength(2)
+      expect(observed.records()[1].trigger).toBe('context_change')
+      expect(await eventTypes(provider)).toEqual(['ready'])
+    }
+  )
+  it('includes required reconciliation in installation and does not await persistent writes', async () => {
+    const observed = observeConfigurationLoads()
+    jest.spyOn(cacheHelpers, 'hasIndexedDB').mockReturnValue(true)
+    jest.mocked(IndexedDBFlagsCache.prototype.set).mockImplementation(() => new Promise<void>(() => {}))
+    const changed = {
+      data: {
+        ...precomputedResponse.data,
+        attributes: {
+          ...precomputedResponse.data.attributes,
+          createdAt: precomputedResponse.data.attributes.createdAt + 1,
+        },
+      },
+    }
+    const fetch = jest
+      .fn()
+      .mockImplementationOnce(success)
+      .mockImplementation(async () => new Response(JSON.stringify(changed)))
+    const provider = new DatadogProvider({ ...options, flagConfigurationFetch: fetch })
+    await provider.initialize()
+    const reconciliation = createDeferred<void>()
+    jest.spyOn(IndexedDBAssignmentCache.prototype, 'clear').mockImplementationOnce(() => reconciliation.promise)
+    const updating = provider.onContextChange({}, {})
+    await jest.advanceTimersByTimeAsync(35)
+    expect(observed.records()).toHaveLength(1)
+    reconciliation.resolve()
+    await updating
+    expect(observed.records()[1]).toMatchObject({
+      duration_ms: 35,
+      timings: { load_ms: 0, parse_ms: 0, install_ms: 35 },
+    })
+    expectLoadArithmetic(observed.records()[1])
+    await provider.onClose()
   })
 })

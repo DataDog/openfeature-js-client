@@ -2,6 +2,7 @@ import { TextEncoder } from 'node:util'
 import { createHttpRequest, Observable, type PageMayExitEvent } from '@datadog/browser-core'
 import { validateAndBuildFlaggingConfiguration } from '../../src/domain/configuration'
 import { createLifecycleTelemetry } from '../../src/openfeature/lifecycleTelemetry'
+import { createConfigurationLoad } from '../../src/transport/configurationLoad'
 import { diagnosticRecords } from './diagnostic-contract'
 
 const mockSend = jest.fn()
@@ -229,5 +230,47 @@ describe('lifecycle diagnostic transport', () => {
     telemetry.stop()
     expect(records()).toHaveLength(1)
     expect(console.log).not.toHaveBeenCalled()
+  })
+  it.each(['ready', 'cached_fallback', 'failed'] as const)(
+    'exposes initialization and other loads at finalization: %s',
+    (outcome) => {
+      const observer = jest.fn()
+      const telemetry = createLifecycleTelemetry(configuration(), undefined, observer)
+      const failed = createConfigurationLoad('initialization', 'fetch').finish('failed')
+      const installed = createConfigurationLoad('initialization', 'cache').finish('installed')
+      const completed = outcome === 'failed' ? [failed] : [failed, installed]
+      telemetry.configurationLoadsCompleted(completed, outcome === 'failed' ? undefined : installed)
+      expect(observer).not.toHaveBeenCalled()
+      if (outcome === 'ready') telemetry.configurationReceived()
+      telemetry.settle(outcome)
+      expect(observer).toHaveBeenCalledWith({
+        records: completed,
+        ...(outcome !== 'failed' && { initializationLoad: installed }),
+      })
+      const later = createConfigurationLoad('context_change', 'fetch').finish('installed')
+      telemetry.configurationLoadsCompleted([later], later)
+      expect(observer).toHaveBeenLastCalledWith({ records: [later] })
+      telemetry.stop()
+      expect(records()).toHaveLength(1)
+      expect(JSON.stringify(records())).not.toContain('configuration_load')
+      expect(JSON.stringify(records())).not.toContain('timings')
+    }
+  )
+
+  it('drops unpublished load records on stop and isolates observer failures', () => {
+    const observer = jest.fn(() => {
+      throw new Error('observer')
+    })
+    const telemetry = createLifecycleTelemetry(configuration(), undefined, observer)
+    const load = createConfigurationLoad('initialization', 'fetch').finish('installed')
+    telemetry.configurationLoadsCompleted([load], load)
+    telemetry.configurationReceived()
+    expect(() => telemetry.settle('ready')).not.toThrow()
+    telemetry.configurationLoadsCompleted([load], load)
+    expect(observer).toHaveBeenCalledTimes(2)
+    telemetry.stop()
+    telemetry.configurationLoadsCompleted([load], load)
+    expect(observer).toHaveBeenCalledTimes(2)
+    expect(records().map((event) => event.payload.initialization.outcome)).toEqual(['ready'])
   })
 })

@@ -149,9 +149,9 @@ export function withTimeout(fetchImplementation: Fetch, timeoutMs: number): Fetc
     try {
       const timedInit = { ...init, signal: controller.signal }
       bindDebugRequest(timedInit, debug)
-      const started = performance.now()
+      const started = measured ? performance.now() : 0
       const response = await fetchImplementation(input, timedInit)
-      const headersAt = performance.now()
+      const headersAt = measured ? performance.now() : 0
       if (measured && load) load.fetch.time_to_headers_ms = headersAt - started
       try {
         await bufferResponseBody(response)
@@ -292,21 +292,7 @@ export function withRetry(fetchImplementation: Fetch, retries: number): Fetch {
     const measured = measurement?.retry === wrapped
     if (retries === 0) {
       if (measured && load) load.fetch.attempt_count = 1
-      const started = performance.now()
-      const response = await fetchImplementation(input, init)
-      if (measured && load && !measurement.timeout) {
-        measurement.headersAt = performance.now()
-        load.fetch.time_to_headers_ms = measurement.headersAt - started
-      }
-      return response
-    }
-    const wait = async (delay: number, signal?: AbortSignal) => {
-      const started = performance.now()
-      try {
-        await waitForRetry(delay, signal)
-      } finally {
-        if (measured && load) load.fetch.retry_wait_ms = (load.fetch.retry_wait_ms ?? 0) + (performance.now() - started)
-      }
+      return fetchImplementation(input, init)
     }
 
     validateReplayableBody(init)
@@ -321,7 +307,7 @@ export function withRetry(fetchImplementation: Fetch, retries: number): Fetch {
       const attemptInput = attempt === 0 || !requestTemplate ? input : requestTemplate.clone()
       debug.event('fetch.attempt', () => ({ attempt: attempt + 1, retries }))
       let response: Response
-      const started = performance.now()
+      const started = measured ? performance.now() : 0
       load?.clearFailure()
       if (measured && load) {
         load.fetch.attempt_count = attempt + 1
@@ -349,7 +335,13 @@ export function withRetry(fetchImplementation: Fetch, retries: number): Fetch {
         }
         const delayMs = getBackoffMs(attempt)
         debug.event('fetch.retry_scheduled', () => ({ attempt: attempt + 1, delayMs, error }))
-        await wait(delayMs, requestSignal)
+        const waitStarted = measured ? performance.now() : 0
+        try {
+          await waitForRetry(delayMs, requestSignal)
+        } finally {
+          if (measured && load)
+            load.fetch.retry_wait_ms = (load.fetch.retry_wait_ms ?? 0) + (performance.now() - waitStarted)
+        }
         continue
       }
 
@@ -380,7 +372,13 @@ export function withRetry(fetchImplementation: Fetch, retries: number): Fetch {
         httpStatus: response.status,
       }))
       discardResponseBody(response)
-      await wait(delayMs, requestSignal)
+      const waitStarted = measured ? performance.now() : 0
+      try {
+        await waitForRetry(delayMs, requestSignal)
+      } finally {
+        if (measured && load)
+          load.fetch.retry_wait_ms = (load.fetch.retry_wait_ms ?? 0) + (performance.now() - waitStarted)
+      }
     }
   }
   wrappers.set(wrapped, { kind: 'retry', inner: fetchImplementation })

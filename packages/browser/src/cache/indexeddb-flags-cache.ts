@@ -66,14 +66,16 @@ export class IndexedDBFlagsCache {
     context: EvaluationContext,
     optedOut: ExperimentationOptOutPolicy = false,
     logger = this.debug,
-    observer?: (result: CacheReadObservation) => void
+    observer?: (result: CacheReadObservation) => void | Promise<void>
   ): Promise<FlagsConfiguration | undefined> {
     const debug = logger.child({ cacheOperationId: ++this.operationSequence })
     const started = performance.now()
     let loadEndedAt: number | undefined
     const report = (status: CacheReadObservation['status']) => {
       try {
-        observer?.({ status, loadEndedAt: loadEndedAt ?? performance.now() })
+        void Promise.resolve(observer?.({ status, loadEndedAt: loadEndedAt ?? performance.now() })).catch(
+          () => undefined
+        )
       } catch {
         /* Observers cannot affect storage. */
       }
@@ -113,12 +115,15 @@ export class IndexedDBFlagsCache {
               const request = store.get(configKeys[index])
               request.onerror = () => reject(request.error)
               request.onsuccess = () => {
-                if (request.result !== undefined) resolve(request.result as FlagsConfiguration)
-                else readNext(index + 1)
+                if (request.result !== undefined) {
+                  loadEndedAt = performance.now()
+                  resolve(request.result as FlagsConfiguration)
+                } else readNext(index + 1)
               }
               return
             }
             if (this.signingNamespace || optedOut || this.selectionSuffix) {
+              loadEndedAt = performance.now()
               resolve(undefined)
               return
             }
@@ -127,6 +132,7 @@ export class IndexedDBFlagsCache {
             const legacy = store.get(legacyKey)
             legacy.onerror = () => reject(legacy.error)
             legacy.onsuccess = () => {
+              loadEndedAt = performance.now()
               const config = legacy.result as FlagsConfiguration | undefined
               const attributes = config?.precomputed?.response?.data?.attributes
               invalidLegacy = config !== undefined && !attributes
@@ -135,20 +141,12 @@ export class IndexedDBFlagsCache {
                 !!attributes &&
                 ((attributes.obfuscated !== undefined && attributes.obfuscated !== false) ||
                   attributes.obfuscation !== undefined)
-              resolve(
-                attributes &&
-                  (attributes.obfuscated === undefined || attributes.obfuscated === false) &&
-                  attributes.obfuscation === undefined
-                  ? config
-                  : policySkipped
-                    ? undefined
-                    : config
-              )
+              resolve(policySkipped ? undefined : config)
             }
           }
           readNext(0)
         })
-        loadEndedAt = performance.now()
+        loadEndedAt ??= performance.now()
         debug.event('cache.read_completed', () => ({
           cache: 'assignments',
           backend: 'indexeddb',

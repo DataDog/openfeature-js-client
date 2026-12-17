@@ -394,6 +394,7 @@ async function requestPrecomputedConfiguration(
       fetchedAt,
     },
   }
+  load?.configuration(configuration)
   signing?.admit(configuration, options.context, signedResponse?.proof, options.signal, debug)
   if (flagSelection) {
     // A verified proof reports only its verified value: the raw header can differ from what the edge signed.
@@ -487,10 +488,7 @@ export function createFlagsConfigurationFetcher(
       load?.end()
       return configuration
     } catch (error) {
-      if (load?.phase === 'parse' || error instanceof ResponseVerificationError) {
-        if (load?.phase !== 'parse') load?.begin('parse')
-        load?.fail('PARSE_ERROR', 'parse')
-      }
+      if (load?.phase === 'parse') load.fail('PARSE_ERROR', 'parse')
       throw error
     }
   }

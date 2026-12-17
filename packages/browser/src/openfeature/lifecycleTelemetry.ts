@@ -48,7 +48,7 @@ export interface ConfigurationLoadReport {
   /** The installed record that made the first initialization ready or cached-fallback. */
   initializationLoad?: ConfigurationLoadRecord
 }
-export type ConfigurationLoadObserver = (report: ConfigurationLoadReport) => void
+export type ConfigurationLoadObserver = (report: ConfigurationLoadReport) => void | Promise<void>
 
 /** One initialization attempt and at most one later fetch error, using the evaluation transport. */
 export function createLifecycleTelemetry(
@@ -72,7 +72,9 @@ export function createLifecycleTelemetry(
     initializationLoad = undefined
     if (!records.length) return
     try {
-      onConfigurationLoads?.({ records, ...(completing && { initializationLoad: completing }) })
+      void Promise.resolve(
+        onConfigurationLoads?.({ records, ...(completing && { initializationLoad: completing }) })
+      ).catch(() => undefined)
     } catch {
       // Measurement observers must never affect readiness, installation or evaluation.
     }

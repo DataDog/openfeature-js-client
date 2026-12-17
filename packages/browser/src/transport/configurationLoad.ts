@@ -81,7 +81,7 @@ export function createConfigurationLoad(
       if (failure?.code !== 'HTTP_ERROR') failure = { code, phase: at }
     },
     configuration(config: FlagsConfiguration) {
-      const value = config.precomputed?.response.data.attributes.createdAt
+      const value = config.precomputed?.response?.data?.attributes?.createdAt
       if (
         typeof value === 'string' &&
         value.length > 0 &&

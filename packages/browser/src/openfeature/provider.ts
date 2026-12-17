@@ -356,6 +356,7 @@ export class DatadogProvider extends DatadogProviderBase {
   async clearCachedData(): Promise<void> {
     this.debug.event('cache.clear_started', () => ({ state: this.status, contextRevision: this.contextRevision }))
     // Aborted updates must not delegate to their own pending promise, and must not persist their response.
+    this.#pendingContext = undefined
     this.latestContextUpdate = Promise.resolve()
     this.contextUpdateAbortController.abort(new DOMException('Cached flag data was cleared', 'AbortError'))
     this.contextUpdateAbortController = new AbortController()
@@ -855,7 +856,8 @@ export class DatadogProvider extends DatadogProviderBase {
       loads.selected = networkLoad
       return { config, fromCache: false, source: 'network' }
     } catch (err) {
-      if (err instanceof ResponseVerificationError) networkLoad.fail('PARSE_ERROR', 'parse')
+      if (err instanceof ResponseVerificationError && networkLoad.phase === 'parse')
+        networkLoad.fail('PARSE_ERROR', 'parse')
       loads.records.push(networkLoad.finish('failed'))
       const rejected = err instanceof GeneralError && err.message === ASSIGNMENT_AUTHORIZATION_FAILED
       if (!signal.aborted && rejected) {
