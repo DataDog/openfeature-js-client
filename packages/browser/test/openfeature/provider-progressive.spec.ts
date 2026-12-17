@@ -146,6 +146,15 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
     provider.events.addHandler(ProviderEvents.Error, () => seen.error++)
     provider.events.addHandler(ProviderEvents.ConfigurationChanged, () => seen.changed++)
     provider.events.addHandler(ProviderEvents.Reconciling, () => seen.reconciling++)
+    // With progressive loading, OpenFeature emits the PROVIDER_ERROR for a rejected initialize() or onContextChange().
+    for (const method of ['initialize', 'onContextChange'] as const) {
+      const original = provider[method].bind(provider) as (...args: unknown[]) => Promise<void>
+      ;(provider as unknown as Record<string, unknown>)[method] = (...args: unknown[]) =>
+        original(...args).catch((error) => {
+          seen.error++
+          throw error
+        })
+    }
     return seen
   }
   const cachedFlags = (fetchedAt = Date.now()): FlagsConfiguration => ({
@@ -405,7 +414,7 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
       await tick()
 
       expect(provider.status).toBe(ProviderStatus.ERROR)
-      expect(seen).toEqual(expect.objectContaining({ error: 0, stale: 0, ready: 0, changed: 0 }))
+      expect(seen).toEqual(expect.objectContaining({ error: 1, stale: 0, ready: 0, changed: 0 }))
       expect(evaluate(provider, 'early-a').value).toBe('red')
       expect(evaluate(provider, 'later-b')).toEqual(
         expect.objectContaining({ reason: 'ERROR', errorCode: 'GENERAL', errorMessage: 'configuration incomplete' })
@@ -829,7 +838,7 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
           expect(seen).toEqual(expect.objectContaining({ stale: 1, error: 0 }))
         } else {
           expect(provider.status).toBe(ProviderStatus.ERROR)
-          expect(seen).toEqual(expect.objectContaining({ stale: 0, error: 0 }))
+          expect(seen).toEqual(expect.objectContaining({ stale: 0, error: 1 }))
         }
       })
 
@@ -1864,6 +1873,69 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
       expect(flagConfigurationFetch).toHaveBeenCalledTimes(1)
       expect(provider.status).toBe(ProviderStatus.ERROR)
       await expect(provider.allFlagsLoaded()).resolves.toBe('failed')
+    })
+  })
+  describe('stalls the demo fault matrix found', () => {
+    const fakeTimers = (now?: number) =>
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'], ...(now ? { now } : {}) })
+    const flush = async () => {
+      for (let step = 0; step < 10; step++) await new Promise((resolve) => realSetImmediate(resolve))
+    }
+
+    // RFC, Failure modes: "At the 5 s init timeout, initialize() rejects with one PROVIDER_ERROR".
+    describe.each(['initialFlagsLoaded', 'allFlagsLoaded'] as const)('the init timeout (%s)', (mode) => {
+      it.each([
+        ['before the initial flags', ''],
+        ['in the middle of the initial flags', header + flag('early-a', 'red')],
+      ])('emits one PROVIDER_ERROR when the stream stalls %s', async (_name, written) => {
+        fakeTimers()
+        const stream = streamedResponse()
+        flagConfigurationFetch.mockResolvedValue(stream.response)
+        const errors: Array<string | undefined> = []
+        OpenFeature.addHandler(ProviderEvents.Error, (details) => errors.push(details?.message))
+        await OpenFeature.setContext(context)
+        const provider = create(startup({ providerReadyWhen: mode }))
+        const waiting = OpenFeature.setProviderAndWait(provider).then(
+          () => undefined,
+          (error: Error) => error
+        )
+        if (written) stream.write(written)
+        await jest.advanceTimersByTimeAsync(5100)
+        expect((await waiting)?.message).toBe('The flag configuration did not load within 5000 ms')
+        await jest.advanceTimersByTimeAsync(1000)
+
+        expect(errors).toEqual(['The flag configuration did not load within 5000 ms'])
+      })
+    })
+
+    // RFC, Readiness events: "or ERROR on failure"; one PROVIDER_ERROR for each failed initialization or context change.
+    describe.each(['initialFlagsLoaded', 'allFlagsLoaded'] as const)('a definitive failure (%s)', (mode) => {
+      it('emits one PROVIDER_ERROR when initialization fails', async () => {
+        flagConfigurationFetch.mockRejectedValue(new Error('Failed to fetch'))
+        const errors: Array<string | undefined> = []
+        OpenFeature.addHandler(ProviderEvents.Error, (details) => errors.push(details?.message))
+        await OpenFeature.setContext(context)
+        await OpenFeature.setProviderAndWait(create(startup({ providerReadyWhen: mode }))).catch(() => undefined)
+        await tick(30)
+        expect(errors).toEqual(['Failed to fetch'])
+      })
+
+      it('emits one PROVIDER_ERROR when a context change fails', async () => {
+        const first = streamedResponse()
+        flagConfigurationFetch.mockResolvedValueOnce(first.response)
+        const provider = create(startup({ providerReadyWhen: mode }))
+        first.write(header + flag('early-a', 'red') + marker + flag('early-a', 'red') + flag('later-b', 'blue') + end)
+        first.close()
+        await OpenFeature.setContext(context)
+        await OpenFeature.setProviderAndWait(provider)
+        await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
+        const errors: Array<string | undefined> = []
+        OpenFeature.addHandler(ProviderEvents.Error, (details) => errors.push(details?.message))
+        flagConfigurationFetch.mockRejectedValue(new Error('Failed to fetch'))
+        await OpenFeature.setContext({ targetingKey: 'user-2' })
+        await tick(30)
+        expect(errors).toHaveLength(1)
+      })
     })
   })
   describe('review findings', () => {

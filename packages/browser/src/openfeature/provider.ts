@@ -702,7 +702,8 @@ export class DatadogProvider extends DatadogProviderBase {
             this.markDegraded()
             // After an init timeout the stream is still being read, so allFlagsLoaded() stays pending.
             if (!error?.deferred) tracker.settle('failed')
-            this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
+            // With progressive loading, OpenFeature emits the one PROVIDER_ERROR when this rejection reaches it.
+            if (!this.configuration?.progressive) this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
             throw error
           }
         }
