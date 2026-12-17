@@ -361,11 +361,19 @@ const outcome = await provider.allFlagsLoaded() // 'complete' | 'partial' | 'cac
 - Until the rest of the flags arrive, a flag outside the initial set returns your default with reason `PENDING` and
   logs no exposure. If the stream ends without its end record, those flags return your default with reason `ERROR`,
   error code `GENERAL` and the message `configuration incomplete`. After a complete stream, an unknown key returns
-  `FLAG_NOT_FOUND`.
+  `FLAG_NOT_FOUND`. A stored configuration for the same context changes the first part: with
+  `providerReadyWhen: 'initialFlagsLoaded'` the initial flags from the network win, and the other flags keep their stored
+  values, with reason `CACHED`, until the rest arrive.
+- A context update for the context that is already loaded keeps the complete configuration in use, while it has not
+  expired, until the new one has fully arrived. This applies with either `providerReadyWhen` value, and the flags
+  outside the initial set keep their values instead of returning `PENDING`. If that stream is cut, or the request
+  fails, the complete configuration stays in use, the provider changes to `STALE`, and `allFlagsLoaded()` resolves
+  `partial` for a cut stream. The next two bullets describe a first load.
 - Once the initial flags have arrived, a stream is treated as cut after `streamIdleTimeoutMs` (integer from 1 to
   2147483647 ms) without data. The timer restarts on every chunk, so with `allFlagsLoaded` it runs from the initial
   flags until the full configuration completes. The provider keeps the flags that arrived and does not retry.
-  `initialFlagsLoaded` changes to `STALE`, `allFlagsLoaded` changes to `ERROR`, and nothing is written to the cache.
+  On a first load, `initialFlagsLoaded` changes to `STALE`, `allFlagsLoaded` changes to `ERROR` (or to `STALE` when a
+  stored configuration for the context exists, which then stays in use), and nothing is written to the cache.
   Before the initial flags there is no idle timer. A stream that ends or breaks before them is an ordinary fetch
   error that falls back to the cache, or fails initialization when there is none.
 - If the provider is not ready 5 seconds after the first request of an initialization (fixed, not configurable, for
@@ -373,14 +381,17 @@ const outcome = await provider.allFlagsLoaded() // 'complete' | 'partial' | 'cac
   `PROVIDER_ERROR`. The stream keeps being read: when the flags that make the provider ready arrive (the initial flags
   with `initialFlagsLoaded`, the full configuration with `allFlagsLoaded`), it changes to `READY` and emits
   `PROVIDER_READY`. `allFlagsLoaded()` stays pending meanwhile. A stalled stream stays in `ERROR` until the context
-  changes or the provider closes.
+  changes or the provider closes. A context update gets the same 5 seconds: on timeout a stored configuration for the
+  new context is served as `STALE`, otherwise the provider changes to `ERROR`. A stored configuration for another
+  context is never served.
 - When the first request of an initialization takes longer than `initialFetchTimeoutMs` (integer from 0 to
   2147483647 ms) and a stored configuration for the context exists, the provider is ready with it and evaluations
   return reason `CACHED` while the request continues. The flags that arrive replace it with one
-  `PROVIDER_CONFIGURATION_CHANGED`. If the request fails, the provider changes to `STALE`. `0` never serves the cache
-  early. Without a stored configuration the provider keeps waiting.
+  `PROVIDER_CONFIGURATION_CHANGED`. If the request fails, the provider changes to `STALE`. With
+  `providerReadyWhen: 'allFlagsLoaded'` the timer runs until the whole configuration has loaded, not only until the
+  initial flags. `0` never serves the cache early. Without a stored configuration the provider keeps waiting.
 - `allFlagsLoaded()` never rejects. It resolves `complete` when the end record arrived, `partial` when the stream
-  ended without it, `cached` when the stored configuration was served because the request failed or timed out,
+  ended without it (a refresh keeps its complete configuration, see above), `cached` when the stored configuration was served because the request failed or timed out,
   `superseded` when the context changed or the provider closed first, and `failed` when no configuration was
   available after a failed update. Without `initialFlags` it resolves `complete` when the flags arrive.
 - If the server ignores the initial list, it answers with an ordinary response, possibly with

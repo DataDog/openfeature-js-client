@@ -456,12 +456,13 @@ export async function finishStream(
   // A cut never replaces a complete, usable configuration for the same context. A refresh also waits for the full
   // stream instead of installing the initial flags over it.
   const current = host.flagsConfiguration
-  const keepsCurrent =
+  const keepsCurrent = () =>
     !!current?.precomputed &&
     !current.precomputed.progressive &&
+    !host.expired &&
     host.expireLeft(current) > 0 &&
     JSON.stringify(current.precomputed.context) === JSON.stringify(config.precomputed?.context)
-  const refresh = keepsCurrent && trigger !== 'initialization'
+  const refresh = keepsCurrent() && trigger !== 'initialization'
   // The initial flags are not persisted: the cache only ever holds a full configuration.
   if (!refresh && host.configuration?.progressive?.readyWhen === 'initialFlagsLoaded') {
     init?.clear()
@@ -503,7 +504,8 @@ export async function finishStream(
       streamOutcome: 'complete',
     }
   }
-  if (keepsCurrent || (await usableCache(host, signal, cache))) {
+  // Flags that expired while the stream was open are no longer worth keeping over the initial flags.
+  if (keepsCurrent() || (await usableCache(host, signal, cache))) {
     host.loadTracker.settle('partial')
     throw new GeneralError(INCOMPLETE_MESSAGE)
   }

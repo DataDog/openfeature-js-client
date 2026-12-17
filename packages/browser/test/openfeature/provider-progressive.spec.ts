@@ -1798,4 +1798,71 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
       expect(log.indexOf('read:2')).toBeGreaterThan(log.indexOf('ready'))
     })
   })
+  describe('review findings', () => {
+    it('loads the rest of the stream after a same-context update is coalesced', async () => {
+      const stream = streamedResponse()
+      flagConfigurationFetch.mockResolvedValue(stream.response)
+      const provider = create(initialFlagsLoaded)
+      const init = provider.initialize(context)
+      await tick()
+      const again = provider.onContextChange(context, { ...context })
+      stream.write(header + flag('early-a', 'red') + marker)
+      await init
+      await again
+      stream.write(flag('early-a', 'red') + flag('later-b', 'blue') + end)
+      stream.close()
+      await tick(50)
+
+      expect(flagConfigurationFetch).toHaveBeenCalledTimes(1)
+      expect(await settledWithin(provider.allFlagsLoaded(), 100)).toBe(true)
+      expect(evaluate(provider, 'later-b').value).toBe('blue')
+    })
+
+    describe('a cut refresh when the flags in use have expired', () => {
+      const now = Date.now()
+      const fresh = line({ type: 'header', attributes: { createdAt: now, obfuscated: false } })
+      const loadedWithExpiry = async () => {
+        const first = streamedResponse()
+        flagConfigurationFetch.mockResolvedValueOnce(first.response)
+        const provider = create({ ...initialFlagsLoaded, expireAfter: 1000 })
+        first.write(fresh + flag('early-a', 'red') + marker + flag('early-a', 'red') + flag('later-b', 'blue') + end)
+        first.close()
+        await provider.initialize(context)
+        await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
+        jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+        jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'], now: Date.now() })
+        return provider
+      }
+
+      it('installs the initial flags when they expired before the refresh', async () => {
+        const provider = await loadedWithExpiry()
+        jest.setSystemTime(Date.now() + 2000)
+        const second = streamedResponse()
+        flagConfigurationFetch.mockResolvedValueOnce(second.response)
+        second.write(fresh + flag('early-a', 'green') + marker)
+        second.close()
+        await provider.onContextChange(context, context)
+        await jest.advanceTimersByTimeAsync(50)
+
+        expect(evaluate(provider, 'early-a').value).toBe('green')
+        await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+      })
+
+      it('installs the initial flags when they expired while the stream was open', async () => {
+        const provider = await loadedWithExpiry()
+        await jest.advanceTimersByTimeAsync(800)
+        const second = streamedResponse()
+        flagConfigurationFetch.mockResolvedValueOnce(second.response)
+        second.write(fresh + flag('early-a', 'green') + marker)
+        const refreshing = provider.onContextChange(context, context).catch(() => undefined)
+        await jest.advanceTimersByTimeAsync(300)
+        second.close()
+        await refreshing
+        await jest.advanceTimersByTimeAsync(50)
+
+        expect(evaluate(provider, 'early-a').value).toBe('green')
+        await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+      })
+    })
+  })
 })

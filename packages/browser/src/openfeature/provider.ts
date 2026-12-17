@@ -428,7 +428,8 @@ export class DatadogProvider extends DatadogProviderBase {
   }
 
   private setContext(context: EvaluationContext, trigger: FetchTrigger = 'context_change'): Promise<void> {
-    const revision = ++this.contextRevision
+    // A coalesced call joins the update in flight, so only a new update advances the revision.
+    const revision = this.contextRevision + 1
     const debug = this.debug.child({ contextRevision: revision, requestId: revision })
     const { context: targetingContext, assignmentToken: suppliedToken } = extractAssignmentToken(context)
     const assignmentToken = normalizeAssignmentToken(suppliedToken)
@@ -464,6 +465,7 @@ export class DatadogProvider extends DatadogProviderBase {
       debug.event('context.coalesced')
       return existingUpdate
     }
+    this.contextRevision = revision
 
     if (this.loadTrackerInUse) {
       this.loadTracker.settle('superseded')
