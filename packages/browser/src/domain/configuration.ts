@@ -1,6 +1,6 @@
 import type { Configuration, EndpointBuilder, InitConfiguration } from '@datadog/browser-core'
 import { buildEndpointHost, display, validateAndBuildConfiguration } from '@datadog/browser-core'
-import type { FlagSelection, FlagsConfiguration } from '@datadog/flagging-core'
+import { ClientReadyPolicy, type FlagSelection, type FlagsConfiguration } from '@datadog/flagging-core'
 import type { EvaluationContext } from '@openfeature/web-sdk'
 import {
   createDebugLogger,
@@ -125,6 +125,13 @@ export interface FlaggingInitConfiguration
   initialFlagsConfiguration?: FlagsConfiguration
 
   /**
+   * Startup readiness policy (default: ClientReadyPolicy.DEFAULT).
+   * Use ClientReadyPolicy.create() to construct a policy with defaults.
+   * Retained for future readiness support; does not change provider behaviour yet.
+   */
+  clientReadyPolicy?: ClientReadyPolicy
+
+  /**
    * Custom headers to add to the request to the Datadog API.
    */
   customHeaders?: Record<string, string>
@@ -208,6 +215,8 @@ export interface FlaggingTrackingConfiguration extends Configuration {
 }
 
 export interface FlaggingConfiguration extends FlaggingTrackingConfiguration {
+  /** Resolved policy for the provider that manages configuration; not applied yet. */
+  readonly clientReadyPolicy: ClientReadyPolicy
   responseSigning?: ResponseSigningController
   /** Milliseconds, at least 0. undefined: no limit. */
   staleAfter?: number
@@ -364,6 +373,7 @@ export function validateAndBuildFlaggingConfiguration(
     ? createResponseSigningController(signingOptions, { ...initConfiguration }, debug)
     : undefined
   return {
+    clientReadyPolicy: initConfiguration.clientReadyPolicy ?? ClientReadyPolicy.DEFAULT,
     staleAfter,
     expireAfter,
     refetchAfter,

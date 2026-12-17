@@ -1,3 +1,5 @@
+export { ClientReadyPolicy } from '@datadog/flagging-core'
+
 export type {
   EvaluationTelemetryOptOutConfiguration,
   FlaggingInitConfiguration,
