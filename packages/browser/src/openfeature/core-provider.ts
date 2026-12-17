@@ -33,7 +33,6 @@ import {
 import { extractAssignmentToken } from '../domain/assignment-token'
 import type { EvaluationTelemetryOptOutConfiguration, ProviderRecordingConfiguration } from '../domain/configuration'
 import { withCoreConfigurationId } from './core-provider-metadata'
-import { toProviderErrorEvent } from './error-event'
 import {
   bindEvaluationTelemetryResult,
   createEvaluationTelemetryPolicy,
@@ -122,8 +121,8 @@ export class DatadogCoreProvider extends DatadogProviderBase {
   }
 
   /**
-   * Return true after installing a decoded capability; context and opt-out validation still apply.
-   * Return false without changing the active configuration when no capability was decoded.
+   * Return true after installing a decoded capability usable for the active context, if initialized.
+   * Return false without changing state when no capability decoded or the active context cannot use it.
    */
   setConfiguration(configuration: FlagsConfiguration): boolean {
     if (
@@ -144,11 +143,24 @@ export class DatadogCoreProvider extends DatadogProviderBase {
       )
       return false
     }
-    const hadEvaluatableConfiguration = this.canEvaluateCurrentContext()
     const error =
       this.context === undefined
         ? undefined
-        : toOpenFeatureError(getFlagsConfigurationError(configuration, this.context, this.experimentationOptOutMode))
+        : getFlagsConfigurationError(configuration, this.context, this.experimentationOptOutMode)
+    if (error) {
+      this.debug.event('configuration.rejected', () => ({
+        reason: 'unusable_for_current_context',
+        stage: 'installation',
+        action: 'retain_previous_configuration',
+        errorCode: error.errorCode,
+        errorMessage: error.errorMessage,
+      }))
+      display.warn(
+        'DatadogCoreProvider rejected a configuration that cannot serve the active context; active configuration unchanged'
+      )
+      return false
+    }
+    const hadEvaluatableConfiguration = this.canEvaluateCurrentContext()
     this.flagsConfiguration = configuration
     this.flagsConfigurationId = this.computeConfigurationId(configuration)
     this.debug.event('configuration.installed', () => ({
@@ -159,11 +171,6 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     }))
 
     if (this.context === undefined) return true
-
-    if (error) {
-      this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
-      return true
-    }
 
     if (!hadEvaluatableConfiguration) {
       this.events.emit(ProviderEvents.Ready)

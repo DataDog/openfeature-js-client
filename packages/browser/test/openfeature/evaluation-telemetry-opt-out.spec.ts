@@ -146,15 +146,17 @@ describe('evaluation telemetry opt-out', () => {
       const client = await initialize(true, false)
       const update = async (value: boolean) => {
         const context = { targetingKey: 'user', country: 'US', [attribute]: value }
+        await OpenFeature.setContext(domain, context)
         // Portable precompute callers supply assignments for the complete new context.
         if (mode === 'precomputed') {
-          coreProvider!.setConfiguration(
-            configurationFromString(
-              JSON.stringify({ version: 1, precomputed: { context, response: JSON.stringify(precomputedResponse) } })
+          expect(
+            coreProvider!.setConfiguration(
+              configurationFromString(
+                JSON.stringify({ version: 1, precomputed: { context, response: JSON.stringify(precomputedResponse) } })
+              )
             )
-          )
+          ).toBe(true)
         }
-        await OpenFeature.setContext(domain, context)
       }
       expect(client.getBooleanValue(flag, false)).toBe(true)
       await update(true)
