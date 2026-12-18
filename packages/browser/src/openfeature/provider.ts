@@ -873,9 +873,10 @@ export class DatadogProvider extends DatadogProviderBase {
       let lastByteAt = requestedAt
       if (fetchAbort) {
         bindDebugSignal(fetchAbort.signal, debug)
-        void loadProgressiveStream().then((m) =>
-          m.onStreamActivity(fetchAbort.signal, () => (lastByteAt = performance.now()))
-        )
+        // Best effort: without the chunk, the idle deadline counts from the request.
+        void loadProgressiveStream()
+          .then((m) => m.onStreamActivity(fetchAbort.signal, () => (lastByteAt = performance.now())))
+          .catch(() => undefined)
         const abortWithUpdate = () => fetchAbort.abort(signal.reason)
         if (signal.aborted) abortWithUpdate()
         else signal.addEventListener('abort', abortWithUpdate, { once: true })

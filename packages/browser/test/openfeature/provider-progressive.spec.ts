@@ -13,6 +13,14 @@ import { withRetry } from '../../src/transport/fetch'
 import { resetProgressiveStreamWarnings } from '../../src/transport/progressivePrecomputed'
 import precomputedResponse from '../data/precomputed-v1.json'
 
+const mockChunk = { fail: false }
+jest.mock('../../src/transport/progressiveStreamLoader', () => ({
+  loadProgressiveStream: () =>
+    mockChunk.fail
+      ? Promise.reject(new Error('ChunkLoadError: progressive'))
+      : Promise.resolve(jest.requireActual('../../src/transport/progressiveStream')),
+}))
+
 // jsdom provides neither; browsers and Node do.
 Object.assign(globalThis, { TextDecoder, TextEncoder, ReadableStream })
 
@@ -2401,6 +2409,78 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
         const bodies = exposureCalls().map(([, init]) => String(init.body))
         expect(bodies.filter((body) => body.includes('later-b') || body.includes('early-a'))).toEqual([])
       })
+    })
+  })
+
+  describe('review findings from Leo, Dec 18', () => {
+    it('installs the initial flags of a cut refresh when the kept flags expire after the init timeout', async () => {
+      const now = Date.now()
+      const fresh = line({ type: 'header', attributes: { createdAt: now, obfuscated: false } })
+      const first = streamedResponse()
+      flagConfigurationFetch.mockResolvedValueOnce(first.response)
+      const provider = create({ ...initialFlagsLoaded, expireAfter: 7000 })
+      first.write(fresh + flag('early-a', 'red') + marker + flag('early-a', 'red') + flag('later-b', 'blue') + end)
+      first.close()
+      await provider.initialize(context)
+      await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
+      jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'], now: Date.now() })
+      await jest.advanceTimersByTimeAsync(3000)
+      const second = streamedResponse()
+      flagConfigurationFetch.mockResolvedValueOnce(second.response)
+      second.write(fresh + flag('early-a', 'green') + marker)
+      const refreshing = provider.onContextChange(context, context).catch(() => undefined)
+      // Past the 5 s init timeout, and past the expiry of the kept flags.
+      await jest.advanceTimersByTimeAsync(5500)
+      second.close()
+      await refreshing
+      await jest.advanceTimersByTimeAsync(50)
+
+      expect(evaluate(provider, 'early-a').value).toBe('green')
+    })
+
+    it('installs the initial flags of a cut context change after a failed initialization', async () => {
+      flagConfigurationFetch.mockRejectedValueOnce(new Error('offline'))
+      const provider = create()
+      await expect(provider.initialize(context)).rejects.toThrow('offline')
+      const stream = streamedResponse()
+      flagConfigurationFetch.mockResolvedValueOnce(stream.response)
+      stream.write(header + flag('early-a', 'green') + marker)
+      stream.close()
+      await provider.onContextChange(context, { ...context }).catch(() => undefined)
+      await tick(50)
+
+      expect(evaluate(provider, 'early-a').value).toBe('green')
+      await expect(provider.allFlagsLoaded()).resolves.toBe('partial')
+    })
+
+    it('does not raise an unhandled rejection when the stream chunk fails to load during a refresh', async () => {
+      const first = streamedResponse()
+      flagConfigurationFetch.mockResolvedValueOnce(first.response)
+      const provider = create()
+      first.write(header + flag('early-a', 'red') + marker + flag('early-a', 'red') + flag('later-b', 'blue') + end)
+      first.close()
+      await provider.initialize(context)
+      await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
+      const unhandled = jest.fn()
+      process.on('unhandledRejection', unhandled)
+      mockChunk.fail = true
+      try {
+        const second = streamedResponse()
+        flagConfigurationFetch.mockResolvedValueOnce(second.response)
+        second.write(
+          header + flag('early-a', 'green') + marker + flag('early-a', 'green') + flag('later-b', 'purple') + end
+        )
+        second.close()
+        await provider.onContextChange(context, { ...context }).catch(() => undefined)
+        await tick(50)
+        await new Promise((resolve) => realSetImmediate(resolve))
+      } finally {
+        mockChunk.fail = false
+        process.off('unhandledRejection', unhandled)
+      }
+
+      expect(unhandled).not.toHaveBeenCalled()
     })
   })
 

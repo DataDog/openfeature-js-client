@@ -171,8 +171,10 @@ export function trackProgressiveLoad(
     }
     return true
   }
+  // A kept configuration that expired while the stream was open is no longer worth keeping over the initial flags.
+  const keepsUsable = () => !host.expired && host.expireLeft(host.flagsConfiguration) > 0
   const cut = (initial: FlagsConfiguration, late: boolean) => {
-    if (late && (keepsComplete || host.flagsConfiguration)) {
+    if (late && (keepsComplete ? keepsUsable() : host.flagsConfiguration)) {
       // Cached flags served at the first fetch timeout stay the cache: nothing complete replaced them.
       const servesCache =
         !keepsComplete && !afterInitTimeout && host.configuration?.progressive?.readyWhen === 'allFlagsLoaded'
@@ -184,6 +186,7 @@ export function trackProgressiveLoad(
       tracker.settle('superseded')
       return
     }
+    host.expired = false
     host.flagsConfiguration = markIncomplete(host, initial)
     host.evaluationContext = context
     host.configurationRevision++
@@ -570,7 +573,7 @@ export async function finishStream(
   if (await usableCache(host, signal, cache))
     throw Object.assign(new GeneralError(INCOMPLETE_MESSAGE), { servesCache: true })
   // A context change has no flags to fall back on: the cut fails it, and the initial flags are not installed.
-  if (trigger !== 'initialization' && !sameContext) {
+  if (trigger !== 'initialization' && current?.precomputed && !sameContext) {
     host.loadTracker.settle('partial')
     throw new GeneralError(INCOMPLETE_MESSAGE)
   }
