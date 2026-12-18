@@ -119,3 +119,55 @@ test('webpack injects the browser package release version into CDN builds', (t) 
   const output = execFileSync(process.execPath, [outputFile], { encoding: 'utf8' })
   assert.deepEqual(JSON.parse(output), { version, setup: 'cdn' })
 })
+
+function resolveBuildFloor(buildMode) {
+  return spawnSync(
+    process.execPath,
+    ['-e', `console.log(JSON.stringify(require(${JSON.stringify(buildEnvPath)}).getBuildEnvValue('BUILD_FLOOR')))`],
+    { cwd: repositoryRoot, env: environment(buildMode), encoding: 'utf8' }
+  )
+}
+
+for (const buildMode of ['release', 'canary']) {
+  test(`${buildMode} builds set the build floor to the HEAD commit time minus the margin`, () => {
+    const { BUILD_FLOOR_MARGIN_SECONDS } = require(buildEnvPath)
+    const commitSeconds = Number(
+      execFileSync('git', ['show', '-s', '--format=%ct', 'HEAD'], { cwd: repositoryRoot, encoding: 'utf8' }).trim()
+    )
+    const expected = Math.min(commitSeconds, Math.floor(Date.now() / 1000)) - BUILD_FLOOR_MARGIN_SECONDS
+    const result = resolveBuildFloor(buildMode)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(JSON.parse(result.stdout), expected)
+    assert.ok(BUILD_FLOOR_MARGIN_SECONDS > 0)
+  })
+}
+
+for (const buildMode of [undefined, 'dev']) {
+  test(`${buildMode ?? 'default'} builds have no build floor`, () => {
+    const result = resolveBuildFloor(buildMode)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(JSON.parse(result.stdout), 0)
+  })
+}
+
+test('release builds fail when git cannot give the commit time', (t) => {
+  const result = spawnSync(
+    process.execPath,
+    ['-e', `require(${JSON.stringify(buildEnvPath)}).getBuildEnvValue('BUILD_FLOOR')`],
+    {
+      cwd: temporaryPackage(t),
+      env: { ...environment('release'), GIT_CEILING_DIRECTORIES: tmpdir() },
+      encoding: 'utf8',
+    }
+  )
+  assert.notEqual(result.status, 0)
+})
+
+test('replaces the build floor placeholder with a number', (t) => {
+  const directory = temporaryPackage(t)
+  mkdirSync(path.join(directory, 'esm'))
+  const outputFile = path.join(directory, 'esm', 'index.js')
+  writeFileSync(outputFile, 'console.log(typeof __BUILD_ENV__BUILD_FLOOR__, __BUILD_ENV__BUILD_FLOOR__)')
+  execFileSync(process.execPath, [replacementScript, 'esm'], { cwd: directory, env: environment('dev') })
+  assert.equal(execFileSync(process.execPath, [outputFile], { encoding: 'utf8' }).trim(), 'number 0')
+})

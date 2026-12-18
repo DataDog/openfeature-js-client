@@ -39,19 +39,51 @@ const buildEnvFactories = {
     }
   },
   SDK_SETUP: () => getSdkSetup(),
+  BUILD_FLOOR: () => {
+    switch (getBuildMode()) {
+      case 'release':
+      case 'canary':
+        return getReleaseBuildFloor()
+      default:
+        return 0
+    }
+  },
 }
+
+/**
+ * The response-signing build floor is this many seconds before the release commit. The commit time comes from the
+ * clock of the machine that made the commit; the margin keeps a clock that is a few hours fast (for example a local
+ * time zone set as UTC) from putting the floor after the real release time.
+ */
+const BUILD_FLOOR_MARGIN_SECONDS = 24 * 60 * 60
 
 module.exports = {
   buildEnvKeys: Object.keys(buildEnvFactories),
 
   getBuildEnvValue: (key) => {
-    let value = buildEnvCache.get(key)
-    if (!value) {
-      value = buildEnvFactories[key]()
-      buildEnvCache.set(key, value)
+    // BUILD_FLOOR is 0 in dev builds: test for a cached key, not for a truthy value.
+    if (!buildEnvCache.has(key)) {
+      buildEnvCache.set(key, buildEnvFactories[key]())
     }
-    return value
+    return buildEnvCache.get(key)
   },
+
+  BUILD_FLOOR_MARGIN_SECONDS,
+}
+
+/**
+ * The lowest time, in Unix seconds, that the browser response-signing verifier uses as the device clock. It is the
+ * committer time of HEAD minus BUILD_FLOOR_MARGIN_SECONDS, and never later than the build machine clock minus that
+ * margin. A release build fails if git cannot give the commit time.
+ */
+function getReleaseBuildFloor() {
+  const output = execSync('git show -s --format=%ct HEAD').toString().trim()
+  const commitSeconds = Number(output)
+  if (!Number.isSafeInteger(commitSeconds) || commitSeconds <= 0) {
+    throw new Error(`Invalid commit time "${output}" for the response-signing build floor`)
+  }
+  const buildSeconds = Math.floor(Date.now() / 1000)
+  return Math.min(commitSeconds, buildSeconds) - BUILD_FLOOR_MARGIN_SECONDS
 }
 
 function getBuildMode() {

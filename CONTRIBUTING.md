@@ -179,7 +179,7 @@ git checkout -b release/browser-2.4.0-core-3.6.0 origin/main
 
 2. Edit the `version` field in the `package.json` of each package that you release. Use semver: patch for fixes, minor for backward-compatible features, major for breaking changes.
 
-   **Update the response-signing build floor** (browser releases): set `BUILD_FLOOR` in `packages/browser/src/transport/responseSigning/protocol.ts` to the release date, or a date shortly before it, in Unix seconds. Never set it later than the release build time. Use the same value as the iOS and Android SDKs.
+   **Response-signing build floor** (browser releases): do not set it by hand. The release build sets `BUILD_FLOOR` in `packages/browser/src/transport/responseSigning/protocol.ts` from the release commit: the commit time minus one day, in Unix seconds (see `scripts/lib/buildEnv.js`). Each SDK sets its own floor at its own release. After a signing-key rotation or revocation, every later release of every SDK sets a floor at or after that date. Thus make the browser release commit at least one day after that date.
 
 3. Pin the internal dependencies to the new versions:
 
