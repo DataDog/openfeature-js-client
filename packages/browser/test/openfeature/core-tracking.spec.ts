@@ -314,8 +314,8 @@ describe('DatadogCoreProvider tracking', () => {
     const first = client.getBooleanDetails('test-flag', false)
     const second = client.getBooleanDetails('test-flag', false)
     expect(hash).toHaveBeenCalledTimes(1)
-    // Pinned to the value the eager implementation produced for this fixture, so lazy hashing cannot change IDs.
-    expect(first.flagMetadata.__dd_core_configuration_id).toBe('39c9ef9b70c9c084978e7e4dac850e95')
+    // Pinned: changing the algorithm changes every ID and re-exposes each (flag, subject) once.
+    expect(first.flagMetadata.__dd_core_configuration_id).toBe('3d9af1f7a040667f')
     expect(second.flagMetadata.__dd_core_configuration_id).toBe(first.flagMetadata.__dd_core_configuration_id)
 
     provider.setConfiguration({ rules: { ...rulesConfiguration.rules!, etag: 'other' } })

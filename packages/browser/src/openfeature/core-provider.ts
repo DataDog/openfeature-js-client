@@ -6,12 +6,11 @@ import type {
 } from '@datadog/flagging-core'
 import {
   completeExposureDecision,
+  computeConfigurationId as computeStructuralConfigurationId,
   evaluate,
   type FlagsConfigurationError,
   getFlagsConfigurationError,
-  getMD5Hash,
 } from '@datadog/flagging-core'
-import { configurationToString } from '@datadog/flagging-core/rules-based'
 import type {
   EvaluationContext,
   FlagValueType,
@@ -255,24 +254,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
 
   private computeConfigurationId(configuration: FlagsConfiguration): string {
     try {
-      // Retrieval metadata and the UFC build timestamp can change without changing rules.
-      // The backend's semantic Fingerprint() also excludes the rules' CreatedAt.
-      return getMD5Hash(
-        configurationToString({
-          ...configuration,
-          precomputed: configuration.precomputed && {
-            ...configuration.precomputed,
-            fetchedAt: undefined,
-            etag: undefined,
-          },
-          rules: configuration.rules && {
-            ...configuration.rules,
-            response: { ...configuration.rules.response, createdAt: undefined },
-            fetchedAt: undefined,
-            etag: undefined,
-          },
-        })
-      )
+      return computeStructuralConfigurationId(configuration)
     } catch {
       this.fallbackConfigurationSequence += 1
       return `core-configuration-${this.fallbackConfigurationSequence}`

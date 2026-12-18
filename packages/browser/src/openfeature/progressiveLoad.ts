@@ -29,7 +29,10 @@ export interface ProgressiveHost {
   requestedAt: WeakMap<FlagsConfiguration, number>
   authorizedFlags: WeakSet<FlagsConfiguration>
   lifecycleTelemetry?: { providerError(): void }
-  maybeClearExposureCache(config: FlagsConfiguration, options: { signal: AbortSignal }): Promise<void>
+  maybeClearExposureCache(
+    config: FlagsConfiguration,
+    options: { signal: AbortSignal; previous: FlagsConfiguration | undefined }
+  ): Promise<void>
   expireLeft(config?: FlagsConfiguration): number
   staleLeft(config?: FlagsConfiguration): number
   markStale(): void
@@ -139,7 +142,7 @@ export function trackProgressiveLoad(
   }
   const adopt = async (next: FlagsConfiguration, changed = true): Promise<boolean> => {
     try {
-      await host.maybeClearExposureCache(next, { signal })
+      await host.maybeClearExposureCache(next, { signal, previous: host.flagsConfiguration })
     } catch (error) {
       debug.event('cache.reset_failed', () => ({ cache: 'exposures', error, action: 'use_configuration' }))
     }

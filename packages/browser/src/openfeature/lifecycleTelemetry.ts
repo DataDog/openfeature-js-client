@@ -118,7 +118,7 @@ export function createLifecycleTelemetry(
 
   function settle(outcome: 'ready' | 'failed' | 'cached_fallback') {
     if (stopped || settled) return
-    // Readiness requires evidence of a fresh, usable configuration.
+    // Readiness requires evidence of a usable configuration, including an eligible early cache load.
     if (outcome === 'ready' && !configurationReceived) return
     settled = true
 
