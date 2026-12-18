@@ -17,7 +17,15 @@ export type FlagsConfiguration = {
   rules?: RulesConfiguration
   /** The rules capability could not be decoded; a valid precomputed capability remains usable. @internal */
   rulesError?: string
+  /**
+   * Set on the initial set of a progressive response: `done` settles once the rest of the stream was read. The rest is
+   * not read until `start()` (or an abort), so the consumer can install the initial flags first. @internal
+   */
+  progressiveLoad?: { done: Promise<ProgressiveLoadResult>; start(): void }
 }
+
+/** @internal */
+export type ProgressiveLoadResult = { outcome: 'complete'; config: FlagsConfiguration } | { outcome: 'partial' }
 
 /** @internal */
 export type PrecomputedConfiguration = {
@@ -29,6 +37,11 @@ export type PrecomputedConfiguration = {
   flagErrors?: Record<string, string>
   /** Rejected JSON number tokens by flag key. Their variationValue is only a placeholder, not an evaluable value. */
   invalidNumericSources?: Record<string, string>
+  /**
+   * Set while only part of the flags was loaded. A flag that is not in the response is still loading (`pending`) or
+   * will not arrive because the stream was cut (`incomplete`).
+   */
+  progressive?: { state: 'pending' | 'incomplete' }
 }
 
 /** @internal */

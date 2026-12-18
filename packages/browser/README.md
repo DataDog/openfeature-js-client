@@ -357,6 +357,80 @@ const configuration = await fetchPrecomputedConfiguration({
 
 Invalid selections are reported once per standalone fetch call; the provider reports them once at initialization.
 
+### Progressive loading (opt-in)
+
+Use `startupOptions` to load the flags your page needs first. The server sends the matching flags ahead of the rest in
+one response, and the provider can be ready as soon as they arrive. It is off by default and needs a server that
+streams the response; with a server that does not, the provider loads the full configuration as usual.
+
+```javascript
+const provider = new DatadogProvider({
+  clientToken: 'pub_...',
+  env: 'production',
+  startupOptions: {
+    initialFlags: { keyPatterns: ['checkout-*'] },
+    providerReadyWhen: 'initialFlagsLoaded', // or 'allFlagsLoaded' (default)
+    streamIdleTimeoutMs: 10000, // default
+  },
+  initialFetchTimeoutMs: 1000, // default
+})
+
+await OpenFeature.setProviderAndWait(provider, context)
+const outcome = await provider.allFlagsLoaded() // 'complete' | 'partial' | 'cached' | 'superseded' | 'failed'
+```
+
+- `initialFlags.keyPatterns` are whole-key globs where only `*` is special, with the same limits as `flagSelection`.
+  A list over a limit is not sent and the full configuration loads, with an error in the console. `initialFlags.tags`
+  is not used by the precomputed endpoint and is ignored with a warning.
+- `providerReadyWhen: 'allFlagsLoaded'` (default) is ready when the whole configuration has loaded.
+  `'initialFlagsLoaded'` is ready when the initial flags arrive, and `PROVIDER_CONFIGURATION_CHANGED` fires once, when
+  the rest arrives. Rules mode (`DatadogCoreProvider.setProgressiveConfiguration`) is application-managed: your code
+  calls `fetchRulesConfigurationProgressively`, and `initialFlags.tags` is sent there too, as `initial_flag_tags`
+  next to the key patterns (`initial_flag_key_patterns`). The URL limit is the same 8,192 bytes as `flagSelection`.
+- Until the rest of the flags arrive, a flag outside the initial set returns your default with reason `PENDING` and
+  logs no exposure. If the stream ends without its end record, those flags return your default with reason `ERROR`,
+  error code `GENERAL` and the message `configuration incomplete`. After a complete stream, an unknown key returns
+  `FLAG_NOT_FOUND`. A stored configuration for the same context changes the first part: with
+  `providerReadyWhen: 'initialFlagsLoaded'` the initial flags from the network win, and the other flags keep their stored
+  values, with reason `CACHED`, until the rest arrive.
+- A context update for the context that is already loaded keeps the complete configuration in use, while it has not
+  expired, until the new one has fully arrived. This applies with either `providerReadyWhen` value, and the flags
+  outside the initial set keep their values instead of returning `PENDING`. If that stream is cut, or the request
+  fails, the complete configuration stays in use, the provider changes to `STALE`, and `allFlagsLoaded()` resolves
+  `partial` for a cut stream. The next two bullets describe a first load.
+- Once the initial flags have arrived, a stream is treated as cut after `streamIdleTimeoutMs` (integer from 1 to
+  2147483647 ms) without data. The timer restarts on every chunk, so with `allFlagsLoaded` it runs from the initial
+  flags until the full configuration completes. The provider keeps the flags that arrived and does not retry.
+  On a first load, `initialFlagsLoaded` changes to `STALE`, `allFlagsLoaded` changes to `ERROR` (or to `STALE` when a
+  stored configuration for the context exists, which then stays in use), and nothing is written to the cache.
+  Before the initial flags there is no idle timer. A stream that ends or breaks before them is an ordinary fetch
+  error that falls back to the cache, or fails initialization when there is none.
+- If the provider is not ready 5 seconds after the first request of an initialization (fixed, not configurable, for
+  both `providerReadyWhen` values), `initialize()` rejects, the provider changes to `ERROR` and emits
+  `PROVIDER_ERROR`. The stream keeps being read: when the flags that make the provider ready arrive (the initial flags
+  with `initialFlagsLoaded`, the full configuration with `allFlagsLoaded`), it changes to `READY` and emits
+  `PROVIDER_READY`. `allFlagsLoaded()` stays pending meanwhile. A stalled stream stays in `ERROR` until the context
+  changes or the provider closes. A context update gets the same 5 seconds: on timeout a stored configuration for the
+  new context is served as `STALE`, otherwise the provider changes to `ERROR`. A stored configuration for another
+  context is never served.
+- When the first request of an initialization takes longer than `initialFetchTimeoutMs` (integer from 0 to
+  2147483647 ms) and a stored configuration for the context exists, the provider is ready with it and evaluations
+  return reason `CACHED` while the request continues. The flags that arrive replace it with one
+  `PROVIDER_CONFIGURATION_CHANGED`. If the request fails, the provider changes to `STALE`. With
+  `providerReadyWhen: 'allFlagsLoaded'` the timer runs until the whole configuration has loaded, not only until the
+  initial flags. `0` never serves the cache early. Without a stored configuration the provider keeps waiting.
+- `allFlagsLoaded()` never rejects. It resolves `complete` when the end record arrived, `partial` when the stream
+  ended without it (a refresh keeps its complete configuration, see above), `cached` when the stored configuration was served because the request failed or timed out,
+  `superseded` when the context changed or the provider closed first, and `failed` when no configuration was
+  available after a failed update. Without `initialFlags` it resolves `complete` when the flags arrive.
+- If the server ignores the initial list, it answers with an ordinary response, possibly with
+  `DD-Flag-Selection-Ignored: <reason>`. The SDK logs one console error and a telemetry debug event, loads the full
+  configuration, and reports `complete`. If `flagSelection` was also sent, the message names `flagSelection`.
+- A stream that breaks the protocol is treated as cut, with one console warning per page load.
+- The options are ignored, with a console message, when `experimentalResponseSigning` is on. Only a complete
+  configuration is stored for later visits.
+- The configuration id at ready covers the initial flags only; it changes when the full configuration is installed.
+
 ### Local debug logging
 
 Set `debugMode: true` in the provider options to print feature-flag diagnostics to `console.log`. It defaults to

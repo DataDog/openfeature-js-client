@@ -3,6 +3,41 @@ import { bodyChunks, ProgressiveProtocolError } from './progressive-stream'
 import { parsePrecomputedConfigurationResponse } from './wire-validation'
 
 const encoder = new TextEncoder()
+
+type Chunking = 'single' | 'bytewise' | number
+// Deterministic split offsets, so a failing split can be replayed from its seed.
+function seededSizes(seed: number): () => number {
+  let state = seed
+  return () => {
+    state = (state * 1664525 + 1013904223) % 4294967296
+    return 1 + (state % 23)
+  }
+}
+let chunking: Chunking = 'single'
+function chunksOf(bytes: Uint8Array, size?: number): Uint8Array[] {
+  const out: Uint8Array[] = []
+  const next =
+    size !== undefined
+      ? () => size
+      : chunking === 'single'
+        ? () => bytes.length || 1
+        : chunking === 'bytewise'
+          ? () => 1
+          : seededSizes(chunking)
+  for (let at = 0; at < bytes.length;) {
+    const step = next()
+    out.push(bytes.subarray(at, at + step))
+    at += step
+  }
+  return out
+}
+const CHUNKINGS: Array<[string, Chunking]> = [
+  ['one chunk', 'single'],
+  ['one byte per chunk', 'bytewise'],
+  ['seeded split 1', 1],
+  ['seeded split 2', 2],
+  ['seeded split 3', 3],
+]
 const line = (record: unknown) => `${JSON.stringify(record)}\n`
 const header = line({ type: 'header', attributes: { createdAt: '2026-01-01T00:00:00.000Z', obfuscated: false } })
 const flag = (key: string) =>
@@ -21,12 +56,11 @@ const flag = (key: string) =>
 const marker = line({ type: 'initial_flags_complete' })
 const end = line({ type: 'all_flags_complete' })
 
-async function* split(text: string, size: number): AsyncGenerator<Uint8Array> {
-  const bytes = encoder.encode(text)
-  for (let at = 0; at < bytes.length; at += size) yield bytes.subarray(at, at + size)
+async function* split(text: string, size?: number): AsyncGenerator<Uint8Array> {
+  for (const chunk of chunksOf(encoder.encode(text), size)) yield chunk
 }
 
-const read = async (text: string, size = 1 << 20) => {
+const read = async (text: string, size?: number) => {
   const events: PrecomputedNdjsonEvent[] = []
   for await (const event of readPrecomputedNdjson(split(text, size))) events.push(event)
   return events
@@ -36,7 +70,11 @@ const types = (events: PrecomputedNdjsonEvent[]) => events.map((event) => event.
 const flagKeys = (events: PrecomputedNdjsonEvent[]) =>
   events.flatMap((event) => (event.type === 'flags' ? [Object.keys(event.flags.flags)] : []))
 
-describe('readPrecomputedNdjson', () => {
+describe.each(CHUNKINGS)('readPrecomputedNdjson (%s)', (_name, plan) => {
+  beforeEach(() => {
+    chunking = plan
+  })
+
   it('reads header, initial flags, the marker, the full set and the end record in order', async () => {
     const events = await read(header + flag('a') + marker + flag('a') + flag('b') + end)
     expect(types(events)).toEqual(['header', 'flags', 'initial_flags_complete', 'flags', 'all_flags_complete'])

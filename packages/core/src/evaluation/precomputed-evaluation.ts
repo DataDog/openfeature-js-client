@@ -248,6 +248,15 @@ function evaluatePrecomputedFlag<T extends FlagValueType>(
     }
   }
   if (!flag) {
+    if (precomputed.progressive?.state === 'pending') return { value: defaultValue, reason: 'PENDING' }
+    if (precomputed.progressive?.state === 'incomplete') {
+      return {
+        value: defaultValue,
+        reason: 'ERROR',
+        errorCode: 'GENERAL' as ErrorCode,
+        errorMessage: 'configuration incomplete',
+      }
+    }
     return {
       value: defaultValue,
       reason: 'ERROR',
