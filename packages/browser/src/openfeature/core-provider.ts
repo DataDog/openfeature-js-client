@@ -289,7 +289,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
       if (tracker.outcome === 'superseded') return
       this.progressiveRecoveryPending = true
       // A complete configuration keeps serving evaluations: a failed or cut refresh is STALE, not an error.
-      if (this.hasCompleteConfiguration()) {
+      if (this.servesCompleteConfiguration()) {
         if (this.context !== undefined) this.events.emit(ProviderEvents.Stale)
         throw error
       }
@@ -318,7 +318,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     // A refresh keeps a complete configuration until its own full set arrives, instead of replacing it with the
     // initial flags: flags outside the initial frame would otherwise evaluate as pending.
     // Only an initial frame or a cut stream is partial; a full set always installs.
-    const keepsComplete = (readyWhen === 'initialFlagsLoaded' || cut) && this.hasCompleteConfiguration()
+    const keepsComplete = (readyWhen === 'initialFlagsLoaded' || cut) && this.servesCompleteConfiguration()
     if (!keepsComplete) {
       if (readyWhen === 'initialFlagsLoaded' || cut) this.incompleteConfigurations.add(configuration)
       this.flagsConfiguration = configuration
@@ -348,6 +348,11 @@ export class DatadogCoreProvider extends DatadogProviderBase {
       if (!hadEvaluatableConfiguration || this.progressiveRecoveryPending) this.events.emit(ProviderEvents.Ready)
       this.progressiveRecoveryPending = false
     }
+  }
+
+  // Precomputed flags for another context are complete but cannot serve this one, so a load replaces them.
+  private servesCompleteConfiguration(): boolean {
+    return this.hasCompleteConfiguration() && (this.context === undefined || this.canEvaluateCurrentContext())
   }
 
   private hasCompleteConfiguration(): boolean {

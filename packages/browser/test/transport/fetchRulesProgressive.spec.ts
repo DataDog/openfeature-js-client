@@ -771,14 +771,18 @@ describe.each(CHUNKINGS)('body delivered %s', (_name, makeSplitter) => {
           await settle()
           expect(fetch).toHaveBeenCalledTimes(1)
           expect(fetch.mock.calls[0][1].signal.aborted).toBe(false)
+          expect(reasonOf(provider)).toMatchObject({ reason: 'SPLIT' })
 
           c.push(fullFrame())
           c.end()
           await loading
           await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
           expect(fetch).toHaveBeenCalledTimes(1)
-          expect(seen).not.toContain(ProviderEvents.Error)
-          expect(reasonOf(provider)).toMatchObject({ reason: 'SPLIT' })
+          expect(seen).toEqual([ProviderEvents.ConfigurationChanged])
+          expect(provider.getConfiguration()?.rules?.response.environmentName).toBe('full')
+          expect(
+            provider.resolveBooleanEvaluation('test-flag', false, { targetingKey: 'user-2' }, logger)
+          ).toMatchObject({ reason: 'SPLIT' })
         }
       )
 
@@ -798,7 +802,7 @@ describe.each(CHUNKINGS)('body delivered %s', (_name, makeSplitter) => {
             await expect(provider.loadProgressively({ ...ioptions(mode, 20), fetch: makeFetch() })).rejects.toThrow()
             expect(seen).toEqual([ProviderEvents.Stale])
             expect(provider.getConfiguration()).toBe(earlier)
-            expect(reasonOf(provider)).not.toMatchObject({ reason: 'ERROR' })
+            expect(reasonOf(provider)).toMatchObject({ reason: 'SPLIT' })
           })
         }
       )
@@ -880,7 +884,7 @@ describe.each(CHUNKINGS)('body delivered %s', (_name, makeSplitter) => {
 
       describe('a 5xx on the progressive request', () => {
         it.each(['initialFlagsLoaded', 'allFlagsLoaded'] as const)(
-          '%s: a withRetry-wrapped fetch retries a 503 before the first byte, then streams and reaches Ready',
+          '%s: a withRetry-wrapped fetch retries a 503 before the first byte, then streams and initialize resolves',
           async (mode) => {
             const random = jest.spyOn(Math, 'random').mockReturnValue(0)
             try {
@@ -904,7 +908,7 @@ describe.each(CHUNKINGS)('body delivered %s', (_name, makeSplitter) => {
               await done
               await expect(provider.allFlagsLoaded()).resolves.toBe('complete')
               expect(inner).toHaveBeenCalledTimes(2)
-              expect(seen).not.toContain(ProviderEvents.Error)
+              expect(seen).toEqual([ProviderEvents.ConfigurationChanged])
               expect(reasonOf(provider)).toMatchObject({ reason: 'SPLIT' })
             } finally {
               random.mockRestore()
@@ -920,6 +924,7 @@ describe.each(CHUNKINGS)('body delivered %s', (_name, makeSplitter) => {
           '%s: an unwrapped 500 on a first load with nothing usable fails initialize (Error) and is not retried',
           async (mode) => {
             const provider = new DatadogCoreProvider()
+            const seen = named(provider)
             const fetch = unwrapped500()
             const done = provider.loadProgressively({ ...ioptions(mode, 20), fetch })
             done.catch(() => undefined)
@@ -927,6 +932,7 @@ describe.each(CHUNKINGS)('body delivered %s', (_name, makeSplitter) => {
             await expect(done).rejects.toThrow('Failed to fetch flag configuration')
             expect(fetch).toHaveBeenCalledTimes(1)
             await expect(provider.allFlagsLoaded()).resolves.toBe('failed')
+            expect(seen).not.toContain(ProviderEvents.Error)
           }
         )
 
@@ -955,6 +961,44 @@ describe.each(CHUNKINGS)('body delivered %s', (_name, makeSplitter) => {
             await expect(provider.allFlagsLoaded()).resolves.toBe('failed')
           }
         )
+      })
+
+      it('an initial frame replaces a complete configuration that cannot evaluate the context', async () => {
+        const provider = new DatadogCoreProvider()
+        const precomputedForAnotherUser = {
+          precomputed: {
+            context: { targetingKey: 'another-user' },
+            response: { data: { attributes: { createdAt: '2026-07-06T23:01:56.822Z', flags: {} } } },
+          },
+        } as unknown as FlagsConfiguration
+        provider.setConfiguration(precomputedForAnotherUser)
+        const c = controlled()
+        const done = provider.loadProgressively({ ...ioptions('initialFlagsLoaded'), fetch: respond(STREAM, c.stream) })
+        const initialized = provider.initialize(context)
+        c.push(initialFrame(true))
+        await done
+        await expect(initialized).resolves.toBeUndefined()
+        expect(provider.getConfiguration()).not.toBe(precomputedForAnotherUser)
+        expect(reasonOf(provider)).toMatchObject({ reason: 'SPLIT' })
+      })
+
+      it('a failed load does not emit Stale for a complete configuration that cannot evaluate the context', async () => {
+        const provider = new DatadogCoreProvider()
+        provider.setConfiguration({
+          precomputed: {
+            context: { targetingKey: 'another-user' },
+            response: { data: { attributes: { createdAt: '2026-07-06T23:01:56.822Z', flags: {} } } },
+          },
+        } as unknown as FlagsConfiguration)
+        provider.initialize(context).catch(() => undefined)
+        const seen = named(provider)
+        await expect(
+          provider.loadProgressively({
+            ...ioptions('initialFlagsLoaded'),
+            fetch: jest.fn().mockRejectedValue(new Error('down')),
+          })
+        ).rejects.toThrow()
+        expect(seen).not.toContain(ProviderEvents.Stale)
       })
 
       it('a bootstrap installed before initialize survives a failed load, which does not fail initialize', async () => {
