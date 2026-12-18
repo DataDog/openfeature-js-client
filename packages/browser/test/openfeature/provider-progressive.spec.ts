@@ -2521,6 +2521,58 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
     })
   })
 
+  // Mark, Dec 18 decision: a stored configuration served after a cut or a first-fetch timeout stays the complete
+  // configuration of a later same-context refresh, so its initial flags wait for the full set.
+  describe('a same-context refresh after the stored flags were served and the stream was cut', () => {
+    it.each([
+      ['a first-fetch timeout', 40],
+      ['a definitive failure', 0],
+    ])(
+      'under initialFlagsLoaded holds the initial flags until the full set (%s)',
+      async (_name, initialFetchTimeoutMs) => {
+        jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+        const stored = cachedFlags()
+        new IndexedDBFlagsCache(options.clientToken).set(
+          {
+            precomputed: { ...(stored.precomputed as NonNullable<FlagsConfiguration['precomputed']>), context },
+            assignmentAuthorized: false,
+          } as FlagsConfiguration,
+          context
+        )
+        await tick(30)
+        const first = streamedResponse()
+        flagConfigurationFetch.mockResolvedValueOnce(first.response)
+        const provider = create({ ...initialFlagsLoaded, initialFetchTimeoutMs })
+        const initializing = OpenFeature.setProviderAndWait(provider)
+        first.write(header + flag('early-a', 'net-a'))
+        if (initialFetchTimeoutMs) await tick(80)
+        first.close()
+        await OpenFeature.setContext(context)
+        await initializing.catch(() => undefined)
+        await tick(50)
+        expect(provider.status).toBe(ProviderStatus.STALE)
+
+        const second = streamedResponse()
+        flagConfigurationFetch.mockResolvedValueOnce(second.response)
+        second.write(header + flag('early-a', 'net-b') + marker)
+        const refreshing = OpenFeature.setContext({ ...context })
+        await tick(80)
+        const client = OpenFeature.getClient()
+
+        expect(client.getStringDetails('early-a', 'default').value).not.toBe('net-b')
+        expect(client.getStringDetails('string-flag', 'default')).toEqual(
+          expect.objectContaining({ value: 'red', reason: 'TARGETING_MATCH' })
+        )
+        second.write(flag('early-a', 'net-b') + flag('later-b', 'net-c') + end)
+        second.close()
+        await refreshing
+        await tick(50)
+        expect(client.getStringDetails('early-a', 'default').value).toBe('net-b')
+        expect(client.getStringDetails('later-b', 'default').value).toBe('net-c')
+      }
+    )
+  })
+
   describe('review findings from Leo, Dec 18', () => {
     it('installs the initial flags of a cut refresh when the kept flags expire after the init timeout', async () => {
       const now = Date.now()
