@@ -58,7 +58,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@datadog/flagging-core": "3.7.1"
+    "@datadog/flagging-core": "3.8.0"
   },
   "devDependencies": {
     "@openfeature/core": "1.11.0",

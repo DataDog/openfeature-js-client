@@ -6,10 +6,13 @@
 
 ---
 
-## Unreleased
+## @datadog/openfeature-browser@2.6.0, @datadog/flagging-core@3.8.0
 
 **Features:**
 
+- Add `ConfigurationLoadingPolicy` with `clientReadyOn: 'FETCH' | 'CONFIGURATION'`, an immutable `DEFAULT` and a factory. The browser `configurationLoadingPolicy` option can make the client ready after eligible cached or initial configuration and its context are installed, while fetched updates continue. `FETCH` remains the default. Loading from cache alone does not mark the provider `STALE`; existing matching, age, signing and authorisation rules still apply ([#548](https://github.com/DataDog/openfeature-js-client/pull/548)) [CORE] [BROWSER]
+- Add the `refetchAfter` provider option, in milliseconds. It reuses eligible recent flags for the same effective context without a request. The default, `0`, preserves fetching after each completed context update. `staleAfter`, `expireAfter`, signing and assignment-token restrictions still apply ([#526](https://github.com/DataDog/openfeature-js-client/pull/526)) [BROWSER]
+- Preserve the evaluated configuration's environment ID and name in evaluation metadata, precomputed snapshots and browser flag evaluation telemetry, including dependency evaluations and eligible default/error results ([#483](https://github.com/DataDog/openfeature-js-client/pull/483)) [CORE] [BROWSER]
 - Add `clearCachedData()` to `DatadogProvider`. It deletes the flags that the provider stores in IndexedDB for every evaluation context of its client token, and its exposure deduplication cache. It also removes the flags from memory, and evaluations return defaults with `PROVIDER_NOT_READY` until the next context update. Add the static `DatadogProvider.clearAllCachedData()`, which deletes the stored data of all client tokens without a provider instance. Use them on logout or account deletion ([#525](https://github.com/DataDog/openfeature-js-client/pull/525)) [BROWSER]
 
 **Performance:**
@@ -22,6 +25,12 @@
 
 - The configuration ID in `__dd_core_configuration_id` is now 16 hexadecimal characters instead of 32. The ID no longer changes when the server returns the same configuration with its flags in a different order. After you upgrade, each flag and subject sends one extra exposure on its next evaluation, because the stored exposure deduplication entries carry the old ID. Deduplication then resumes ([#544](https://github.com/DataDog/openfeature-js-client/pull/544)) [BROWSER]
 - `DatadogProvider` and `DatadogCoreProvider` now fetch precomputed assignments from `compute.ff-cdn.<site>` instead of `preview.ff-cdn.<site>`. If your Content Security Policy `connect-src` directive or your network allowlist names `preview.ff-cdn.<site>`, add `compute.ff-cdn.<site>` before you upgrade. A `flaggingProxy` endpoint does not change. `experimentalResponseSigning` trusts both hosts ([#517](https://github.com/DataDog/openfeature-js-client/pull/517)) [BROWSER]
+
+**Internal Changes:**
+
+- Add shared progressive stream parsers and a full-configuration outcome tracker as foundations for provider integration. This release does not add a progressive-loading provider option ([#538](https://github.com/DataDog/openfeature-js-client/pull/538)) [CORE]
+- Pin browser and Node.js workspace dependencies to `@datadog/flagging-core@3.8.0`. The Node.js package version is unchanged and is not part of this release. Publish core before browser [CORE] [BROWSER] [NODE-SERVER]
+- Advance the browser response-signing build floor to 17 December 2026 [BROWSER]
 
 ## @datadog/openfeature-node-server@2.10.1
 
