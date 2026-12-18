@@ -2,7 +2,7 @@ import { ReadableStream } from 'node:stream/web'
 import { setImmediate as realSetImmediate } from 'node:timers'
 import { TextDecoder, TextEncoder } from 'node:util'
 import { display, INTAKE_SITE_STAGING } from '@datadog/browser-core'
-import type { FlagsConfiguration } from '@datadog/flagging-core'
+import { ConfigurationLoadingPolicy, type FlagsConfiguration } from '@datadog/flagging-core'
 import { OpenFeature, ProviderEvents, ProviderStatus } from '@openfeature/web-sdk'
 import { IDBFactory } from 'fake-indexeddb'
 import { IndexedDBFlagsCache } from '../../src/cache/indexeddb-flags-cache'
@@ -2408,6 +2408,115 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
         await jest.advanceTimersByTimeAsync(31_000)
         const bodies = exposureCalls().map(([, init]) => String(init.body))
         expect(bodies.filter((body) => body.includes('later-b') || body.includes('early-a'))).toEqual([])
+      })
+    })
+  })
+
+  // #548: with clientReadyOn CONFIGURATION, an eligible stored configuration makes the provider ready at once. The
+  // stream that follows keeps the RFC's rules for a stored configuration under progressive loading.
+  describe('configurationLoadingPolicy CONFIGURATION with a stored configuration', () => {
+    const fakeTimers = () =>
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'], now: Date.now() })
+    const flush = async () => {
+      for (let step = 0; step < 10; step++) await new Promise((resolve) => realSetImmediate(resolve))
+    }
+    const full = header + flag('early-a', 'net-a') + marker + flag('early-a', 'net-a') + flag('later-b', 'net-b') + end
+    const other = { targetingKey: 'user-2' }
+    const policy = ConfigurationLoadingPolicy.create('CONFIGURATION')
+
+    describe.each(['initialFlagsLoaded', 'allFlagsLoaded'] as const)('%s', (mode) => {
+      describe.each(['first load', 'context change'] as const)('%s', (phase) => {
+        const start = async () => {
+          const provider = create({ ...startup({ providerReadyWhen: mode }), configurationLoadingPolicy: policy })
+          const target = phase === 'first load' ? context : other
+          if (phase === 'context change') {
+            const first = streamedResponse()
+            flagConfigurationFetch.mockResolvedValueOnce(first.response)
+            first.write(full)
+            first.close()
+            await OpenFeature.setContext(context)
+            await OpenFeature.setProviderAndWait(provider)
+            await provider.allFlagsLoaded()
+            await flush()
+          } else await OpenFeature.setContext(context)
+          const stored = cachedFlags()
+          new IndexedDBFlagsCache(options.clientToken).set(
+            {
+              precomputed: {
+                ...(stored.precomputed as NonNullable<FlagsConfiguration['precomputed']>),
+                context: target,
+              },
+              assignmentAuthorized: false,
+            } as FlagsConfiguration,
+            target
+          )
+          await tick(30)
+          fakeTimers()
+          const second = streamedResponse()
+          flagConfigurationFetch.mockResolvedValueOnce(second.response)
+          const changes: number[] = []
+          OpenFeature.addHandler(ProviderEvents.ConfigurationChanged, () => changes.push(1))
+          const waiting = (
+            phase === 'first load' ? OpenFeature.setProviderAndWait(provider) : OpenFeature.setContext(target)
+          ).then(
+            () => undefined,
+            () => undefined
+          )
+          let settled: string | undefined
+          void provider.allFlagsLoaded().then((outcome) => (settled = outcome))
+          const advance = async (ms: number) => {
+            await jest.advanceTimersByTimeAsync(ms)
+            await flush()
+          }
+          await advance(100)
+          return { provider, second, changes, advance, waiting, settled: () => settled }
+        }
+        const details = (key: string) => OpenFeature.getClient().getStringDetails(key, 'default')
+
+        it('serves the stored flags as READY with reason CACHED, and allFlagsLoaded() stays pending', async () => {
+          const { provider, second, advance, settled } = await start()
+          expect(provider.status).toBe(ProviderStatus.READY)
+          expect(details('string-flag')).toEqual(expect.objectContaining({ value: 'red', reason: 'CACHED' }))
+          second.write(header + flag('early-a', 'net-a'))
+          await advance(500)
+          expect(settled()).toBeUndefined()
+        })
+
+        it('settles complete with the stream, and serves its flags', async () => {
+          const { second, advance, settled } = await start()
+          second.write(full)
+          second.close()
+          await advance(500)
+          expect(settled()).toBe('complete')
+          expect(details('later-b')).toEqual(expect.objectContaining({ value: 'net-b', reason: 'TARGETING_MATCH' }))
+        })
+
+        it('keeps the cache rule when the stream is cut after the initial flags', async () => {
+          jest.spyOn(display, 'warn').mockImplementation(() => undefined)
+          const { provider, second, advance, settled } = await start()
+          second.write(header + flag('early-a', 'net-a') + marker)
+          second.close()
+          await advance(2000)
+          expect(provider.status).toBe(ProviderStatus.STALE)
+          expect(details('string-flag')).toEqual(expect.objectContaining({ value: 'red', reason: 'CACHED' }))
+          if (mode === 'initialFlagsLoaded') {
+            expect(settled()).toBe('partial')
+            expect(details('early-a').value).toBe('net-a')
+          } else {
+            expect(settled()).toBe('cached')
+            expect(details('early-a').errorCode).toBe('FLAG_NOT_FOUND')
+          }
+        })
+
+        it('emits one CONFIGURATION_CHANGED for the stored flags when the stream stalls before its initial flags', async () => {
+          const { provider, second, changes, advance, settled } = await start()
+          second.write(header)
+          await advance(14_000)
+          expect(settled()).toBeUndefined()
+          expect(changes).toHaveLength(1)
+          expect(details('string-flag').value).toBe('red')
+          expect(provider.status).toBe(phase === 'first load' ? ProviderStatus.READY : ProviderStatus.STALE)
+        })
       })
     })
   })

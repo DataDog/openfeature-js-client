@@ -519,6 +519,7 @@ export async function finishStream(
   const keepsCurrent = () =>
     !!current?.precomputed &&
     !current.precomputed.progressive &&
+    !host.servingCache &&
     !host.expired &&
     host.expireLeft(current) > 0 &&
     sameContext

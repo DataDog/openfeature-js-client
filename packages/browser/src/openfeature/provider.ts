@@ -635,6 +635,8 @@ export class DatadogProvider extends DatadogProviderBase {
       this.proofExpirySignaled = false
       this.expired = false
       // A fallback to the flags in use keeps their soft episode; other flags start a new one.
+      // The stored flags that made the provider ready are served again when the first fetch is slow: not a change.
+      const installedEarly = readyFromConfiguration && config === this.flagsConfiguration
       if (config !== this.flagsConfiguration) this.staleReached = false
       this.configurationRevision++
       this.configurationSource = source
@@ -658,8 +660,11 @@ export class DatadogProvider extends DatadogProviderBase {
         : (fromCache && !late) || stale
           ? ProviderStatus.STALE
           : ProviderStatus.READY
+      // Stored flags that made the provider ready are cached flags until the network flags replace them.
       this.servingCache =
-        (!!late && this.status === ProviderStatus.READY) || (!!servesCache && this.status === ProviderStatus.STALE)
+        (!!late && this.status === ProviderStatus.READY) ||
+        (!!servesCache && this.status === ProviderStatus.STALE) ||
+        (early && !!this.configuration?.progressive)
       if (this.status !== ProviderStatus.READY) this.markDegraded()
       debug.event('configuration.installed', () => ({
         ...configurationDebugFields(config),
@@ -678,7 +683,8 @@ export class DatadogProvider extends DatadogProviderBase {
       if (early) this.lifecycleTelemetry?.configurationReceived()
       this.lifecycleTelemetry?.settle(config.precomputed ? (fromCache ? 'cached_fallback' : 'ready') : 'failed')
       // The initial flags of a progressive load are not a change: the rest of the flags emit the one event.
-      if (!config.progressiveLoad && !initialStream) this.events.emit(ProviderEvents.ConfigurationChanged)
+      if (!config.progressiveLoad && !initialStream && !installedEarly)
+        this.events.emit(ProviderEvents.ConfigurationChanged)
       if (
         (recoveredFromExpiry ||
           this.needsReady ||
@@ -693,7 +699,7 @@ export class DatadogProvider extends DatadogProviderBase {
         void loadProgressiveLoad()
           .then((m) => m.trackProgressiveLoad(this as unknown as ProgressiveHost, config, late, tracker, update))
           .catch(() => tracker.settle('failed'))
-      } else if (!deferred) {
+      } else if (!deferred && !early) {
         tracker.settle(
           streamOutcome ??
             (fromCache ? 'cached' : config.precomputed?.progressive?.state === 'incomplete' ? 'partial' : 'complete')
