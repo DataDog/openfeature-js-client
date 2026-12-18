@@ -2521,8 +2521,6 @@ describe.each(CHUNKINGS)('DatadogProvider progressive precomputed loading (%s)',
     })
   })
 
-  // Mark, Dec 18 decision: a stored configuration served after a cut or a first-fetch timeout stays the complete
-  // configuration of a later same-context refresh, so its initial flags wait for the full set.
   describe('a same-context refresh after the stored flags were served and the stream was cut', () => {
     it.each([
       ['a first-fetch timeout', 40],
