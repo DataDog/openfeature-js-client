@@ -18,6 +18,10 @@
 - `getMD5Hash` uses an MD5 implementation in this repository instead of `spark-md5`, and `configurationToString` encodes rules responses with `btoa` where it exists. Hash values and wire output do not change. `spark-md5` is no longer a runtime dependency ([#541](https://github.com/DataDog/openfeature-js-client/pull/541)) [CORE]
 - The configuration ID is a 64-bit structural hash of the decoded configuration instead of an MD5 of its protobuf re-encoding. The first evaluation that assigns a variant takes about 16 ms instead of about 91 ms on a configuration of 1,054 flags ([#544](https://github.com/DataDog/openfeature-js-client/pull/544)) [BROWSER] [CORE]
 
+**Internal Changes:**
+
+- The release build sets the response-signing build floor (`BUILD_FLOOR`) from the release commit time minus one day. It is no longer a hand-edited constant. Dev and test builds use `0` [BROWSER]
+
 **Usage Notes:**
 
 - The configuration ID in `__dd_core_configuration_id` is now 16 hexadecimal characters instead of 32. The ID no longer changes when the server returns the same configuration with its flags in a different order. After you upgrade, each flag and subject sends one extra exposure on its next evaluation, because the stored exposure deduplication entries carry the old ID. Deduplication then resumes ([#544](https://github.com/DataDog/openfeature-js-client/pull/544)) [BROWSER]

@@ -16,11 +16,11 @@ export const SIGNING_SKIPPED_HEADER = 'x-datadog-feature-flags-signing-skipped'
  */
 export const CLOCK_TOLERANCE_SECONDS = 30
 /**
- * The lowest time, in Unix seconds, that the verifier accepts as the current time. The release process sets it to the
- * release date or shortly before it, never later. An older device clock cannot make a leaf that expired before the
- * release valid again.
+ * The lowest time, in Unix seconds, that the verifier accepts as the current time. A release build sets it from the
+ * release commit time minus a margin (`scripts/lib/buildEnv.js`), so it is never later than the release build. An
+ * older device clock cannot make a leaf that expired before the release valid again. It is 0 in dev and test builds.
  */
-export const BUILD_FLOOR = 1796774400
+export const BUILD_FLOOR: number = __BUILD_ENV__BUILD_FLOOR__
 
 /** Milliseconds from a monotonic clock. A wall-clock change does not change it. 0 when it is not available. */
 export function monotonicNow(): number {
