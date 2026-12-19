@@ -18,6 +18,7 @@ import type {
   VariationType,
   Version,
 } from '../configuration/generated/ufc_pb'
+import { isRepresentableNumber } from '../configuration/numeric-value'
 import type { PreparedRulesResponse } from '../configuration/prepared-rules-response'
 import { type TimeStamp, timeStampNow } from '../time'
 import { compareBytes, encodeUtf8 } from '../utf8'
@@ -43,6 +44,7 @@ import {
 } from './ufc-enums'
 
 const SUPPORTED_FEATURE_LEVEL = 0
+const MAX_UINT32 = 0xffffffff
 
 export type ResolveProtobufFlagEvaluation = ((flagKey: string) => string | undefined) & DependencyExposureTransaction
 
@@ -180,13 +182,13 @@ export function resolveProtobufAssignment(
         resolveFlagEvaluation?.rollback?.(exposureCheckpoint)
         continue
       }
-      const partitionKey = computePartitionKey(allocation, configuration, context, evaluationTimestampMs, diagnostics)
+      const partitionKey = createPartitionKey(allocation, configuration, context, evaluationTimestampMs, diagnostics)
       const split = allocation.splits.find((candidate) => {
-        const matched = matchesSplit(candidate, partitionKey)
+        const matched = matchesSplit(candidate, allocation, partitionKey)
         traceEvaluation(diagnostics, 'split evaluated', () => ({
           allocationKey: allocation.key,
           candidate,
-          partitionKey,
+          partitionKey: partitionKey.values,
           matched,
           evaluationTimestampMs,
         }))
@@ -217,6 +219,9 @@ export function resolveProtobufAssignment(
     }
   } catch (error) {
     if (error instanceof DependencyGraphError) throw error
+    if (error instanceof NumericValueConversionError) {
+      return { kind: 'error', errorCode: 'TYPE_MISMATCH' as ErrorCode, errorMessage: error.message }
+    }
     if (error instanceof FlagConfigurationError) {
       logger.error('returning default value because flag configuration is invalid', {
         flagKey,
@@ -501,43 +506,67 @@ function compiledRegexAt(configuration: PreparedRulesResponse, index: number): R
   }
 }
 
-function computePartitionKey(
+type PartitionKey = {
+  values: Array<number | undefined>
+  valueAt: (index: number) => number
+}
+
+function createPartitionKey(
   allocation: Allocation,
   configuration: PreparedRulesResponse,
   context: EvaluationContext,
   evaluationTimestampMs: TimeStamp,
   diagnostics?: EvaluationDiagnostics
-): number[] {
-  const partitionKey: number[] = []
-  for (const partition of allocation.partitionKey) {
-    if (partition.kind.case === 'time') {
-      partitionKey.push(evaluationTimestampMs)
-    } else if (partition.kind.case === 'shardMd5') {
-      const attribute = atIndex(configuration.attributes, partition.kind.value.attributeIndex, 'partition attribute')
-      const value = attributeValue(attribute, configuration, context)
-      if (value == null) {
-        if (attribute.kind.case === 'targetingKey') throw new TargetingKeyMissingError()
-        throw new InvalidContextError()
+): PartitionKey {
+  const values: Array<number | undefined> = new Array(allocation.partitionKey.length).fill(undefined)
+  return {
+    values,
+    valueAt(index) {
+      const cached = values[index]
+      if (cached !== undefined) return cached
+      const partition = atIndex(allocation.partitionKey, index, 'partition key')
+      let coordinate: number
+      if (partition.kind.case === 'time') {
+        coordinate = evaluationTimestampMs
+      } else if (partition.kind.case === 'shardMd5') {
+        const attribute = atIndex(configuration.attributes, partition.kind.value.attributeIndex, 'partition attribute')
+        const value = attributeValue(attribute, configuration, context)
+        if (value == null) {
+          if (attribute.kind.case === 'targetingKey') throw new TargetingKeyMissingError()
+          throw new InvalidContextError()
+        }
+        const upperBound = positiveShardCount(partition.kind.value.totalShards)
+        const partitionValue = coerceToString(value)
+        if (partitionValue === undefined) throw new InvalidContextError()
+        const salt = partition.kind.value.salt
+        coordinate = new MD5Sharder().getShard(`${salt}${partitionValue}`, upperBound)
+        traceEvaluation(diagnostics, 'bucket evaluated', () => ({
+          rawValue: value,
+          partitionValue,
+          salt,
+          totalShards: upperBound,
+          bucket: coordinate,
+        }))
+      } else {
+        throw new FlagConfigurationError('Unsupported partition key')
       }
-      const upperBound = safeInteger(partition.kind.value.totalShards, 'Total shards')
-      if (upperBound <= 0) throw new FlagConfigurationError('Total shards must be positive')
-      const partitionValue = coerceToString(value)
-      if (partitionValue === undefined) throw new InvalidContextError()
-      const salt = partition.kind.value.salt
-      const bucket = new MD5Sharder().getShard(`${partition.kind.value.salt}${partitionValue}`, upperBound)
-      traceEvaluation(diagnostics, 'bucket evaluated', () => ({
-        rawValue: value,
-        partitionValue,
-        salt,
-        totalShards: upperBound,
-        bucket,
-      }))
-      partitionKey.push(bucket)
-    } else {
-      throw new FlagConfigurationError('Unsupported partition key')
-    }
+      values[index] = coordinate
+      return coordinate
+    },
   }
-  return partitionKey
+}
+
+function unsigned32(value: bigint, description: string): number {
+  if (value < 0 || value > MAX_UINT32) {
+    throw new FlagConfigurationError(`${description} must fit in an unsigned 32-bit integer`)
+  }
+  return Number(value)
+}
+
+function positiveShardCount(value: bigint): number {
+  const count = unsigned32(value, 'Total shards')
+  if (count === 0) throw new FlagConfigurationError('Total shards must be positive')
+  return count
 }
 
 function attributeValue(
@@ -573,14 +602,26 @@ function isContextObject(value: unknown): value is Record<string, EvaluationCont
   return typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Date)
 }
 
-function matchesSplit(split: Split, partitionKey: number[]): boolean {
-  if (split.ranges.length !== partitionKey.length) {
+function matchesSplit(split: Split, allocation: Allocation, partitionKey: PartitionKey): boolean {
+  if (split.ranges.length !== allocation.partitionKey.length) {
     throw new FlagConfigurationError('Invalid split')
   }
-  return partitionKey.every((value, index) => {
+  for (let index = 0; index < split.ranges.length; index++) {
     const range = atIndex(split.ranges, index, 'partition range')
-    return (range.from === undefined || value >= range.from) && (range.to === undefined || value < range.to)
-  })
+    const partition = atIndex(allocation.partitionKey, index, 'partition key')
+    if (partition.kind.case === 'shardMd5') {
+      positiveShardCount(partition.kind.value.totalShards)
+      if (range.from !== undefined) unsigned32(range.from, 'Shard range start')
+      if (range.to !== undefined) unsigned32(range.to, 'Shard range end')
+      // An unconstrained dimension does not read an attribute or require a subject key.
+      if (range.from === undefined && range.to === undefined) continue
+    }
+    const value = partitionKey.valueAt(index)
+    if ((range.from !== undefined && value < range.from) || (range.to !== undefined && value >= range.to)) {
+      return false
+    }
+  }
+  return true
 }
 
 function variationValue(
@@ -595,7 +636,7 @@ function variationValue(
   if (value.case === 'stringValueIndex') {
     return atIndex(configuration.strings, value.value, 'string variation value')
   }
-  if (value.case === 'integerValue') return safeInteger(value.value, 'Integer variation value')
+  if (value.case === 'integerValue') return integerVariationValue(value.value)
   if (value.case === 'numericValue') {
     if (!Number.isFinite(value.value)) throw new FlagConfigurationError('Numeric variation value is not finite')
     return value.value
@@ -691,12 +732,15 @@ function containsInternedString(indexes: number[], value: string, strings: strin
   return false
 }
 
-function safeInteger(value: bigint, description: string): number {
-  const result = Number(value)
-  if (!Number.isSafeInteger(result) || String(result) !== String(value)) {
-    throw new FlagConfigurationError(`${description} cannot be represented safely as a JavaScript number`)
+class NumericValueConversionError extends Error {}
+
+function integerVariationValue(value: bigint): number {
+  if (!isRepresentableNumber(String(value))) {
+    throw new NumericValueConversionError(
+      'Integer variation value cannot be represented exactly as a JavaScript number'
+    )
   }
-  return result
+  return Number(value)
 }
 
 function atIndex<T>(items: T[], index: number, description: string): T {

@@ -617,23 +617,36 @@ describe('flags configuration protobuf decoder', () => {
     ).toMatchObject({ value, reason: value ? 'TARGETING_MATCH' : 'DEFAULT' })
   })
 
-  it('compares configured version components above uint64 without precision loss', () => {
+  it('rejects configured version components above uint64', () => {
     expect(
       evaluateBoolean(
         { conditionKind: 15, version: '18446744073709551616.0.0' },
         { targetingKey: 'user', country: '18446744073709551616.0.0' }
       )
-    ).toMatchObject({ value: true, reason: 'TARGETING_MATCH' })
+    ).toMatchObject({ value: false, reason: 'ERROR', errorCode: 'PARSE_ERROR' })
   })
 
-  it('matches a context version component above uint64', () => {
+  it('does not match a context version component above uint64', () => {
     expect(
       evaluateBoolean(
-        { conditionKind: 15, version: '18446744073709551616.0.0' },
+        { conditionKind: 15, version: '18446744073709551615.0.0' },
         { targetingKey: 'user', country: '18446744073709551616.0.0' }
       )
-    ).toMatchObject({ value: true, reason: 'TARGETING_MATCH' })
+    ).toMatchObject({ value: false, reason: 'DEFAULT' })
   })
+
+  it.each([
+    [15, '18446744073709551615.0.0', '18446744073709551615.0.0'],
+    [19, '18446744073709551614.0.0', '18446744073709551615.0.0'],
+    [19, '9007199254740992.0.0', '9007199254740993.0.0'],
+  ] as const)(
+    'compares UInt64 version components exactly: comparator %s, %s, %s',
+    (conditionKind, configured, actual) => {
+      expect(
+        evaluateBoolean({ conditionKind, version: configured }, { targetingKey: 'user', country: actual })
+      ).toMatchObject({ value: true, reason: 'TARGETING_MATCH' })
+    }
+  )
 
   it.each([
     ['1', '1.0.0'],
@@ -888,8 +901,8 @@ describe('flags configuration protobuf decoder', () => {
     ).toMatchObject({
       value: 0,
       reason: 'ERROR',
-      errorCode: 'PARSE_ERROR',
-      errorMessage: 'Integer variation value cannot be represented safely as a JavaScript number',
+      errorCode: 'TYPE_MISMATCH',
+      errorMessage: 'Integer variation value cannot be represented exactly as a JavaScript number',
     })
   })
 

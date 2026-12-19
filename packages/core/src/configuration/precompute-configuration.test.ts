@@ -604,7 +604,7 @@ describe('precomputeConfiguration', () => {
     expect(evaluate(result, 'boolean', 'assigned', false, context)).toMatchObject({ value: true, reason: 'DEFAULT' })
     expect(onEvaluationError.mock.calls).toEqual([
       [{ flagKey: 'unsupported', errorCode: 'PARSE_ERROR' }],
-      [{ flagKey: 'unsafeInteger', errorCode: 'PARSE_ERROR' }],
+      [{ flagKey: 'unsafeInteger', errorCode: 'TYPE_MISMATCH' }],
       [{ flagKey: 'badJson', errorCode: 'PARSE_ERROR' }],
     ])
     expect(evaluate(result, 'boolean', 'unassigned', false, context)).toMatchObject({

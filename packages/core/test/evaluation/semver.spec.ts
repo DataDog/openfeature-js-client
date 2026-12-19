@@ -211,18 +211,24 @@ describe('UFC Version', () => {
     ['1', { components: ['1'], prerelease: [] }],
     ['1.2', { components: ['1', '2'], prerelease: [] }],
     ['1.2.3.4-alpha.1+build', { components: ['1', '2', '3', '4'], prerelease: ['alpha', '1'] }],
+    ['18446744073709551615', { components: ['18446744073709551615'], prerelease: [] }],
   ])('parses %s', (value, expected) => {
     expect(parseVersion(value)).toEqual(expected)
   })
 
-  it.each(['', '01', '1.02', '1.2-', '1.2-01', 'v1.2'])('rejects %s', (value) => {
-    expect(parseVersion(value)).toBeNull()
-  })
+  it.each(['', '01', '1.02', '1.2-', '1.2-01', 'v1.2', '18446744073709551616', '1.2.3.18446744073709551616'])(
+    'rejects %s',
+    (value) => {
+      expect(parseVersion(value)).toBeNull()
+    }
+  )
 
   it.each([
     [{ components: [], prerelease: [] }],
     [{ components: ['01'], prerelease: [] }],
     [{ components: ['1'], prerelease: ['01'] }],
+    [{ components: ['18446744073709551616'], prerelease: [] }],
+    [{ components: ['1', '2', '3', '18446744073709551616'], prerelease: [] }],
   ])('rejects malformed pre-parsed versions', (version) => {
     expect(isParsedVersion(version)).toBe(false)
   })
@@ -236,11 +242,21 @@ describe('UFC Version', () => {
     ).toBe(0)
   })
 
-  it('compares arbitrary-size components and prerelease identifiers', () => {
+  it('accepts UInt64 components and arbitrarily large numeric prerelease identifiers', () => {
+    expect(isParsedVersion({ components: ['18446744073709551615'], prerelease: ['18446744073709551616'] })).toBe(true)
+  })
+
+  it('compares large UInt64 components and arbitrary-size prerelease identifiers exactly', () => {
     expect(
       compareVersions(
-        { components: ['18446744073709551616'], prerelease: [] },
-        { components: ['18446744073709551615'], prerelease: [] }
+        { components: ['9007199254740993'], prerelease: [] },
+        { components: ['9007199254740992'], prerelease: [] }
+      )
+    ).toBeGreaterThan(0)
+    expect(
+      compareVersions(
+        { components: ['18446744073709551615'], prerelease: [] },
+        { components: ['18446744073709551614'], prerelease: [] }
       )
     ).toBeGreaterThan(0)
     expect(

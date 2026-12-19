@@ -8,6 +8,11 @@
 
 ## Unreleased
 
+**Bug Fixes:**
+
+- Enforce UInt32 shard dimensions and UInt64 version core components in protobuf rules, and compute shard coordinates only for reached ranges with a bound [CORE]
+- Accept exactly representable integer rules values above `Number.MAX_SAFE_INTEGER`. Inexact protobuf int64 reads return the caller default with `TYPE_MISMATCH` while retaining the flag [CORE]
+
 **Features:**
 
 - Add `clearCachedData()` to `DatadogProvider`. It deletes the flags that the provider stores in IndexedDB for every evaluation context of its client token, and its exposure deduplication cache. It also removes the flags from memory, and evaluations return defaults with `PROVIDER_NOT_READY` until the next context update. Add the static `DatadogProvider.clearAllCachedData()`, which deletes the stored data of all client tokens without a provider instance. Use them on logout or account deletion ([#525](https://github.com/DataDog/openfeature-js-client/pull/525)) [BROWSER]
