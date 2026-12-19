@@ -2,7 +2,7 @@
 
 // Checks the browser CDN bundle after `yarn build:bundle`:
 // - the main file stays within the gzip budget for the default provider;
-// - the main file does not contain the response signing verifier or its ASN.1 libraries;
+// - the main file does not contain the response signing verifier or its certificate reader;
 // - the verifier ships as a separate chunk next to the main file;
 // - the main file defines DD_FLAGGING when the page gives no script URL, and loads the chunk from the script directory
 //   when it does.
@@ -25,10 +25,14 @@ const BASE_GZIP_BYTES = 50132
 // carries the evaluated environment through evaluation results and flag evaluation telemetry (403 B measured), so it has
 // 450 B. Raise this budget only in a reviewed change.
 const GZIP_BUDGET_BYTES = BASE_GZIP_BYTES + 5500 + 250 + 100 + 650 + 500 + 450
-// Fingerprints of the verifier code and of the bundled root certificate. They detect the usual leaks into the main file,
-// not every leak.
+// Fingerprints of the verifier code, of its certificate reader (the signed certificate timestamp list OID) and of the
+// bundled root certificate. They detect the usual leaks into the main file, not every leak.
 const R1_CERTIFICATE = require('../packages/browser/src/transport/responseSigning/chain/root.json').certificateDerBase64
-const VERIFIER_MARKERS = ['datadog.feature-flags.precomputed-assignments.v1', 'asn1js', R1_CERTIFICATE.slice(0, 64)]
+const VERIFIER_MARKERS = [
+  'datadog.feature-flags.precomputed-assignments.v1',
+  '1.3.6.1.4.1.11129.2.4.2',
+  R1_CERTIFICATE.slice(0, 64),
+]
 
 function gzipSize(content) {
   return zlib.gzipSync(content, { level: 9 }).length
