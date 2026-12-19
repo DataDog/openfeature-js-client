@@ -101,6 +101,7 @@
 "@isaacs/brace-expansion","@isaacs/brace-expansion","['MIT']","['Isaac Z. Schlueter <i@izs.me>', 'Julian Gruber <julian@juliangruber.com>']"
 "@isaacs/cliui","@isaacs/cliui","['ISC']","['Contributors']"
 "@isaacs/fs-minipass","@isaacs/fs-minipass","['ISC']","['Isaac Z. Schlueter and Contributors']"
+"@isaacs/nonrecursive-glob-match","@isaacs/nonrecursive-glob-match","['BlueOak-1.0.0']","['Isaac Z. Schlueter']"
 "@isaacs/string-locale-compare","@isaacs/string-locale-compare","['ISC']","['Isaac Z. Schlueter']"
 "@istanbuljs/load-nyc-config","@istanbuljs/load-nyc-config","['ISC']","['Contributors']"
 "@istanbuljs/schema","@istanbuljs/schema","['MIT']","['CFWare, LLC']"
