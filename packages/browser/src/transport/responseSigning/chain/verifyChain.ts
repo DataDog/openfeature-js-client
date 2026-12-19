@@ -5,13 +5,14 @@ import {
   type ChainFailure,
   type ChainRule,
   cacheIdentifier,
+  checkNameConstraints,
   checkProfile,
   cryptoProvider,
   type DecodedCertificate,
   decodeCertificate,
   equal,
+  hasSiteHost,
   importPublicKey,
-  inSubtree,
   type ParsedCertificate,
   requireCondition,
   spkiPin,
@@ -124,12 +125,14 @@ const identifierKey = (identifier: Uint8Array) =>
 
 /**
  * The path leaf -> intermediate[0] -> ... -> intermediate[n-1] -> root, built as libdd-rc builds it, with the checks
- * in the order of the corpus reference verifier, so that the first rule that fails is the corpus rule code.
+ * in the order of the corpus reference verifier (`validate_chain`), so that the first rule that fails is the corpus
+ * rule code.
  *
- * libdd-rc caches each sent certificate by its SKI (a later one replaces an earlier one with the same SKI). From the
- * leaf, it follows each AKI to the cached certificate with that SKI, until an AKI is the SKI of the pinned root. So
- * the sent order does not matter, a copy of the root is not used, and a certificate off the path is not checked.
- * Then: each link, the name constraints and the site host, the leaf lifetime, the time and the serials.
+ * libdd-rc reads every sent certificate (`cacheIdentifier`) and caches it by its SKI (a later one replaces an earlier
+ * one with the same SKI). A byte-identical copy of the leaf is the leaf. From the leaf, libdd-rc follows each AKI to
+ * the cached certificate with that SKI, until an AKI is the SKI of the pinned root. So the sent order does not
+ * matter, and a copy of the root is not used. Then: each link, the name constraints and the site host, the leaf
+ * lifetime, the time, the read of each entry that is not on the path, and the serials.
  */
 async function checkPath(
   leafDer: Uint8Array,
@@ -149,24 +152,25 @@ async function checkPath(
       if (!anchorFailure) anchorFailure = root
       continue
     }
-    anchors.push({ decoded: root, ski: subjectKeyIdentifier(root) })
+    anchors.push({ decoded: root, ski: undefined })
   }
   if (anchors.length === 0) throw anchorFailure
-  const cache = new Map<string, DecodedCertificate>()
-  // libdd-rc parses less strictly: it caches such a certificate, and webpki rejects it if the path uses it.
+  const cache = new Map<string, Uint8Array>()
+  // A read failure counts only when the path needs a certificate that is not in the cache.
   let undecoded: ChainError | undefined
   for (const der of intermediateDers) {
-    let decoded: DecodedCertificate
+    if (equal(der, leafDer)) continue
+    let ski: Uint8Array | undefined
     try {
-      decoded = decodeCertificate(der)
+      ski = cacheIdentifier(der)
     } catch (error) {
       if (!(error instanceof ChainError)) throw error
       if (!undecoded) undecoded = error
       continue
     }
-    const ski = cacheIdentifier(decoded)
-    if (ski) cache.set(identifierKey(ski), decoded)
+    if (ski) cache.set(identifierKey(ski), der)
   }
+  for (const anchor of anchors) anchor.ski = subjectKeyIdentifier(anchor.decoded)
   const anchorFor = (aki: Uint8Array) => anchors.find(({ ski }) => ski && equal(aki, ski))
   // libdd-rc selects the leaf by its SKI, so no cached certificate can have it.
   requireCondition(!cache.has(identifierKey(leaf.ski)), 'key-identifier')
@@ -178,30 +182,22 @@ async function checkPath(
     const issuer = cache.get(identifierKey(current.aki))
     if (!issuer && undecoded) throw undecoded
     requireCondition(issuer, 'key-identifier')
-    current = checkProfile(issuer, 'intermediate', intermediates.length)
+    current = checkProfile(decodeCertificate(issuer), 'intermediate', intermediates.length)
     intermediates.push(current)
     anchor = anchorFor(current.aki)
   }
-  const path = [leaf, ...intermediates, checkProfile(anchor.decoded, 'anchor')]
+  const root = checkProfile(anchor.decoded, 'anchor')
+  const path = [leaf, ...intermediates, root]
   for (let index = 0; index + 1 < path.length; index++) {
     await verifyChild(path[index], path[index + 1], index + 2 === path.length ? 'chain-root' : 'chain-link')
   }
-  // RFC 5280 section 4.2.1.10: each leaf dNSName is inside one of the permitted subtrees, and in no excluded subtree,
-  // of each CA that has nameConstraints: the intermediates and the pinned root.
-  const names = leaf.names!
-  for (const { constraints } of path.slice(1)) {
+  // The nameConstraints of each intermediate and of the pinned root apply to each certificate below it on the path.
+  for (let index = 1; index < path.length; index++) {
+    const { constraints } = path[index]
     if (!constraints) continue
-    const { permitted, excluded } = constraints
-    requireCondition(
-      names.every(
-        (name) =>
-          (!permitted || permitted.some((tree) => inSubtree(name, tree))) &&
-          !excluded.some((tree) => inSubtree(name, tree))
-      ),
-      'name-constraints-permitted'
-    )
+    for (let below = 0; below < index; below++) checkNameConstraints(constraints, path[below], below === 0)
   }
-  requireCondition(names.includes(host), 'leaf-site-host')
+  requireCondition(hasSiteHost(leaf, host), 'leaf-site-host')
   // A leaf lives at most 120 days, plus 5 min of backdating, until the leaf rotator ships. Leaf only.
   requireCondition(leaf.notAfter - leaf.notBefore <= MAX_LEAF_LIFETIME_SECONDS, 'leaf-lifetime')
   // not_before <= now <= not_after (RFC 5280 section 4.1.2.5 includes notAfter), not_before <= created and
@@ -214,7 +210,12 @@ async function checkPath(
       ),
     'certificate-time'
   )
+  // libdd-rc reads every sent entry before it builds the path, and one read error rejects the whole cert push. So an
+  // entry that is not on the path, or that a later entry replaced, must pass the read and have an SKI and an AKI.
+  for (const der of intermediateDers) {
+    if (!intermediates.some((item) => equal(item.der, der))) requireCondition(cacheIdentifier(der), 'key-identifier')
+  }
   requireCondition(path.every(validSerial), 'certificate-serial')
   // WebCrypto rejects a leaf point that is not on the curve: a certificate failure, not a later signature failure.
-  return { leaf, leafKey: await importPublicKey(leaf, 'certificate-encoding'), anchor: path[path.length - 1] }
+  return { leaf, leafKey: await importPublicKey(leaf, 'certificate-encoding'), anchor: root }
 }

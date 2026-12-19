@@ -1,6 +1,6 @@
 /**
  * The feature-flags-v1 chain-only cases: `response-signing/rc-detached/feature-flags-v1/` of the `ffe-response-signing-v1-data`
- * submodule, pinned to DataDog/ffe-system-test-data#95 merge commit 4d8f2153aa83fe380380cbc393c0181692bda9e2. Run
+ * submodule, pinned to DataDog/ffe-system-test-data#107 at 214118a5dc3a77fda018e28f8aadf134736d677f. Run
  * `git submodule update --init packages/browser/test/ffe-response-signing-v1-data` first. Move the pin and the hashes
  * in `featureFlagsV1Chain.spec.ts` together, after a review of the changes.
  */

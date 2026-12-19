@@ -311,8 +311,9 @@ describe('certificate profile', () => {
   // libdd-rc does not check the keyUsage of any certificate.
   test('nonminimal leaf KeyUsage digitalSignature (03 03 00 80 00) is accepted', () =>
     accepts({ leaf: [eku(CODE_SIGNING), rawExtension('2.5.29.15', '0303008000')] }))
-  test('leaf basicConstraints with an explicit default cA FALSE (30 03 01 01 00) is rejected', () =>
-    rejects({ leaf: [eku(CODE_SIGNING), rawExtension('2.5.29.19', '3003010100')] }, 'leaf-basic-constraints'))
+  // webpki accepts an encoded cA FALSE, although DER leaves out a default value.
+  test('leaf basicConstraints with an explicit default cA FALSE (30 03 01 01 00) is accepted', () =>
+    accepts({ leaf: [eku(CODE_SIGNING), rawExtension('2.5.29.19', '3003010100')] }))
   test('nonminimal root KeyUsage (03 03 01 06 00) is accepted', () =>
     accepts({ root: [caBasic(2), rawExtension('2.5.29.15', '0303010600')] }))
   test('intermediate EKU with codeSigning and a private OID is accepted', () =>
@@ -970,7 +971,8 @@ describe('endpoint table: schemes, credentials and host forms', () => {
 })
 
 describe('CA SAN', () => {
-  // The SAN of an intermediate and of the pinned root is not checked.
+  // The SAN of an intermediate and of the pinned root has no rule, except its value type: a SEQUENCE, as webpki
+  // and x509-parser read it.
   const dnsSan = (critical: boolean) =>
     new Extension({
       extnID: '2.5.29.17',
@@ -980,10 +982,10 @@ describe('CA SAN', () => {
   test.each([false, true])('a well-formed SAN on intermediate[0] (critical %s) is accepted', (critical) =>
     accepts({ intermediates: [[caBasic(0), dnsSan(critical)], [caBasic(1)]] })
   )
-  test('a critical NULL SAN on intermediate[1] is not checked', () =>
-    accepts({ intermediates: [[caBasic(0)], [caBasic(1), rawExtension('2.5.29.17', '0500')]] }))
-  test('a critical NULL SAN on the root is not checked', () =>
-    accepts({ root: [caBasic(2), rawExtension('2.5.29.17', '0500')] }))
+  test('a critical NULL SAN on intermediate[1] is certificate-encoding', () =>
+    rejects({ intermediates: [[caBasic(0)], [caBasic(1), rawExtension('2.5.29.17', '0500')]] }, 'certificate-encoding'))
+  test('a critical NULL SAN on the root is certificate-encoding', () =>
+    rejects({ root: [caBasic(2), rawExtension('2.5.29.17', '0500')] }, 'certificate-encoding'))
 })
 
 describe('leaf SAN names', () => {
@@ -1067,7 +1069,7 @@ describe('strict DER', () => {
 })
 
 describe('each layer on its own', () => {
-  // A SET keeps its order through the schema round trip, so only the strict DER reader rejects an unsorted one.
+  // As in webpki, a name RDN SET can be in any order.
   const subject = (...names: [string, string][]) =>
     new Name([
       new RelativeDistinguishedName(
@@ -1080,12 +1082,7 @@ describe('each layer on its own', () => {
   const ORGANIZATION = '2.5.4.10'
   test.each([
     ['in DER order is accepted', [ORGANIZATION, 'x'], [COMMON_NAME, 'response signing leaf'], { ok: true }],
-    [
-      'out of DER order is rejected (strict DER only)',
-      [COMMON_NAME, 'response signing leaf'],
-      [ORGANIZATION, 'x'],
-      ENCODING_REJECT,
-    ],
+    ['out of DER order is accepted', [COMMON_NAME, 'response signing leaf'], [ORGANIZATION, 'x'], { ok: true }],
   ] as const)('a leaf subject RDN SET %s', async (_name, first, second, expected) => {
     expect(
       await verify({}, (nodes) => {
@@ -1095,15 +1092,15 @@ describe('each layer on its own', () => {
       })
     ).toMatchObject(expected)
   })
-  // The DER reader accepts an explicit DEFAULT value; only the schema round trip rejects it.
-  test('an explicit default critical FALSE on the leaf SKI extension is rejected (round trip only)', async () => {
+  // As in webpki, an encoded critical FALSE is accepted, although DER leaves out a default value.
+  test('an explicit default critical FALSE on the leaf SKI extension is accepted', async () => {
     expect(
       await verify({}, (nodes) => {
         const ski = Buffer.from(nodes.leaf.ski).toString('hex')
         // 04 16 04 14 <20-byte SKI> becomes 01 01 00 04 13 04 11 <17-byte SKI>: same length, valid DER, not canonical.
         patchLeaf(nodes, `0603551d0e04160414${ski}`, `0603551d0e01010004130411${ski.slice(0, 34)}`)
       })
-    ).toEqual(ENCODING_REJECT)
+    ).toMatchObject({ ok: true })
   })
 })
 
@@ -1129,7 +1126,7 @@ describe('browser codes and the reference order', () => {
     }
   })
   test('with several roots, the path ends at the root that the chain reaches, in either order', async () => {
-    const nodes = chain({ root: [caBasic(2), rawExtension('1.3.6.1.4.1.99999.2', '0500')] })
+    const nodes = chain({ rootRemove: ['2.5.29.35'] })
     const other = b64(chain().root)
     for (const roots of [
       [other, b64(nodes.root)],
@@ -1143,7 +1140,7 @@ describe('browser codes and the reference order', () => {
           NOW,
           AT_NOW
         )
-      ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'critical-extension' })
+      ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'key-identifier' })
     }
   })
 })
@@ -1190,25 +1187,51 @@ describe('names and DER bounds of the reference reader (ci/response_signing_cert
     const content = '0500'.repeat(count)
     return `3082${(content.length / 2).toString(16).padStart(4, '0')}${content}`
   }
-  const privateExtension = (hex: string) =>
+  const tlvHex = (tag: string, hex: string) => {
+    const size = hex.length / 2
+    const length =
+      size < 128
+        ? size.toString(16).padStart(2, '0')
+        : size < 256
+          ? `81${size.toString(16)}`
+          : `82${size.toString(16).padStart(4, '0')}`
+    return `${tag}${length}${hex}`
+  }
+  /**
+   * A leaf SAN with the host and an otherName that holds `hex`. The reader counts the SAN SEQUENCE, the dNSName and the
+   * otherName: `hex` starts at depth 2, and has 509 nodes at most.
+   */
+  const sanWith = (hex: string) =>
     new Extension({
-      extnID: '1.3.6.1.4.1.99999.2',
+      extnID: '2.5.29.17',
       critical: false,
-      extnValue: new OctetString(Buffer.from(hex, 'hex')),
+      extnValue: new OctetString(
+        Buffer.from(tlvHex('30', tlvHex('82', Buffer.from(HOST).toString('hex')) + tlvHex('a0', hex)), 'hex')
+      ),
     })
-  test('a noncritical extension value nested to depth 24 is accepted', () =>
-    accepts({ leaf: [eku(CODE_SIGNING), privateExtension(nested(25))] }))
-  test('a noncritical extension value nested to depth 25 is certificate-encoding', () =>
-    rejects({ leaf: [eku(CODE_SIGNING), privateExtension(nested(26))] }, 'certificate-encoding'))
-  test('a noncritical extension value of 400 nodes is accepted', () =>
-    accepts({ leaf: [eku(CODE_SIGNING), privateExtension(sequenceOfNulls(399))] }))
-  test('a noncritical extension value of 512 nodes is accepted', () =>
-    accepts({ leaf: [eku(CODE_SIGNING), privateExtension(sequenceOfNulls(511))] }))
-  test('a noncritical extension value of 513 nodes is certificate-encoding', () =>
-    rejects({ leaf: [eku(CODE_SIGNING), privateExtension(sequenceOfNulls(512))] }, 'certificate-encoding'))
+  test('a leaf SAN value nested to depth 24 is accepted', () =>
+    accepts({ leaf: [eku(CODE_SIGNING), sanWith(nested(23))] }))
+  test('a leaf SAN value nested to depth 25 is certificate-encoding', () =>
+    rejects({ leaf: [eku(CODE_SIGNING), sanWith(nested(24))] }, 'certificate-encoding'))
+  test('a leaf SAN value of 512 nodes is accepted', () =>
+    accepts({ leaf: [eku(CODE_SIGNING), sanWith(sequenceOfNulls(508))] }))
+  test('a leaf SAN value of 513 nodes is certificate-encoding', () =>
+    rejects({ leaf: [eku(CODE_SIGNING), sanWith(sequenceOfNulls(509))] }, 'certificate-encoding'))
+  // libdd-rc does not read the value of an extension that it does not know: any bytes are accepted there.
+  test('a noncritical private extension value of 513 nodes is accepted', () =>
+    accepts({
+      leaf: [
+        eku(CODE_SIGNING),
+        new Extension({
+          extnID: '1.3.6.1.4.1.99999.2',
+          critical: false,
+          extnValue: new OctetString(Buffer.from(sequenceOfNulls(512), 'hex')),
+        }),
+      ],
+    }))
 })
 
-describe('strict DER in a noncritical private extension value (PROFILE.md Check order 2.1)', () => {
+describe('a noncritical private extension value is not read (PROFILE.md "Chain and certificate rules")', () => {
   const privateValue = (hex: string) =>
     new Extension({
       extnID: '1.3.6.1.4.1.99999.3',
@@ -1220,9 +1243,7 @@ describe('strict DER in a noncritical private extension value (PROFILE.md Check 
     ['a long-form length below 128 (30 81 02)', '3081020500'],
     ['a long-form length with a leading zero octet (30 82 00 80)', `30820080${'0500'.repeat(64)}`],
     ['a high-tag-number form (1f 01 00)', '30031f0100'],
-  ])('%s is certificate-encoding', (_name, hex) =>
-    rejects({ leaf: [eku(CODE_SIGNING), privateValue(hex)] }, 'certificate-encoding')
-  )
+  ])('%s is accepted', (_name, hex) => accepts({ leaf: [eku(CODE_SIGNING), privateValue(hex)] }))
 })
 
 describe('check order (PROFILE.md Check order 2.4, 6 and 7)', () => {
