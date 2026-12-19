@@ -298,6 +298,54 @@ describe('DatadogCoreProvider tracking', () => {
     }
   )
 
+  it('hashes the configuration on first use of an assignment, not on setConfiguration', async () => {
+    const provider = new DatadogCoreProvider()
+    const hash = jest.spyOn(provider as never, 'computeConfigurationId')
+    provider.setConfiguration(rulesConfiguration)
+    provider.setConfiguration({ rules: { ...rulesConfiguration.rules!, etag: 'replaced-unused' } })
+    provider.setConfiguration(rulesConfiguration)
+    expect(hash).not.toHaveBeenCalled()
+
+    await OpenFeature.setProviderAndWait(DOMAIN, provider, { targetingKey: 'rules-user', country: 'US' })
+    const client = OpenFeature.getClient(DOMAIN)
+    client.getBooleanDetails('missing-flag', false)
+    expect(hash).not.toHaveBeenCalled()
+
+    const first = client.getBooleanDetails('test-flag', false)
+    const second = client.getBooleanDetails('test-flag', false)
+    expect(hash).toHaveBeenCalledTimes(1)
+    // Pinned: changing the algorithm changes every ID and re-exposes each (flag, subject) once.
+    expect(first.flagMetadata.__dd_core_configuration_id).toBe('3d9af1f7a040667f')
+    expect(second.flagMetadata.__dd_core_configuration_id).toBe(first.flagMetadata.__dd_core_configuration_id)
+
+    provider.setConfiguration({ rules: { ...rulesConfiguration.rules!, etag: 'other' } })
+    client.getBooleanDetails('test-flag', false)
+    expect(hash).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not memoise an id computed for a configuration that was replaced while hashing', async () => {
+    const provider = new DatadogCoreProvider()
+    provider.setConfiguration(rulesConfiguration)
+    await OpenFeature.setProviderAndWait(DOMAIN, provider, { targetingKey: 'rules-user', country: 'US' })
+    const client = OpenFeature.getClient(DOMAIN)
+    const target = provider as unknown as { computeConfigurationId: (configuration: FlagsConfiguration) => string }
+    const compute = target.computeConfigurationId.bind(provider)
+    let replaced = false
+    target.computeConfigurationId = (configuration) => {
+      if (!replaced) {
+        replaced = true
+        provider.setConfiguration({ rules: { ...rulesConfiguration.rules! } })
+        return 'stale-id'
+      }
+      return compute(configuration)
+    }
+
+    expect(client.getBooleanDetails('test-flag', false).flagMetadata.__dd_core_configuration_id).toBe('stale-id')
+    const next = client.getBooleanDetails('test-flag', false).flagMetadata.__dd_core_configuration_id
+    expect(next).toEqual(expect.any(String))
+    expect(next).not.toBe('stale-id')
+  })
+
   it('deduplicates rebuilt rules while still detecting content changes', async () => {
     const { trackingHooks } = createExposureOnlyTracking()
     await trackingHooks.initialize()

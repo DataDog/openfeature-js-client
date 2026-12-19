@@ -337,6 +337,41 @@ describe('DatadogCoreProvider with a shared exposure cache', () => {
     expect(changedVariant.flagMetadata?.__dd_exposure_cache_hit).toBe(false)
   })
 
+  it('exposes once per flag and subject after the configuration ID format changes, then deduplicates again', async () => {
+    const tracking = createDatadogExposureLoggingHook(trackingConfig)
+    await tracking.initialize()
+    const subjects = ['subject-a', 'subject-b']
+    const client = OpenFeature.getClient(DOMAIN)
+    client.addHooks(...tracking.hooks)
+    const evaluateAll = async () => {
+      const hits: unknown[] = []
+      for (const targetingKey of subjects) {
+        await OpenFeature.setContext(DOMAIN, { targetingKey })
+        hits.push(client.getBooleanDetails('holdout-flag', false).flagMetadata?.__dd_exposure_cache_hit)
+      }
+      return hits
+    }
+
+    const previous = new DatadogCoreProvider({ exposureCache: tracking.exposureCache })
+    ;(previous as unknown as { computeConfigurationId: () => string }).computeConfigurationId = () =>
+      '39c9ef9b70c9c084978e7e4dac850e95'
+    previous.setConfiguration(rulesConfiguration())
+    await OpenFeature.setProviderAndWait(DOMAIN, previous, context)
+    expect(await evaluateAll()).toEqual([false, false])
+    expect(await evaluateAll()).toEqual([true, true])
+
+    const upgraded = new DatadogCoreProvider({ exposureCache: tracking.exposureCache })
+    upgraded.setConfiguration(rulesConfiguration())
+    await OpenFeature.setProviderAndWait(DOMAIN, upgraded, context)
+    expect(await evaluateAll()).toEqual([false, false])
+    expect(await evaluateAll()).toEqual([true, true])
+
+    jest.advanceTimersByTime(31_000)
+    await Promise.resolve()
+    expect(exposureEvents(fetchMock)).toHaveLength(4)
+    await tracking.shutdown()
+  })
+
   it('does not stamp or record a failed evaluation', async () => {
     const tracking = createDatadogExposureLoggingHook(trackingConfig)
     await tracking.initialize()

@@ -1,6 +1,6 @@
 import type { Configuration, EndpointBuilder, InitConfiguration } from '@datadog/browser-core'
 import { buildEndpointHost, display, validateAndBuildConfiguration } from '@datadog/browser-core'
-import type { FlagSelection, FlagsConfiguration } from '@datadog/flagging-core'
+import { ConfigurationLoadingPolicy, type FlagSelection, type FlagsConfiguration } from '@datadog/flagging-core'
 import type { EvaluationContext } from '@openfeature/web-sdk'
 import {
   createDebugLogger,
@@ -125,6 +125,13 @@ export interface FlaggingInitConfiguration
   initialFlagsConfiguration?: FlagsConfiguration
 
   /**
+   * Configuration loading policy (default: ConfigurationLoadingPolicy.DEFAULT).
+   * CONFIGURATION permits readiness from eligible cached configuration while the refresh continues.
+   * Cache matching, staleAfter, expireAfter and refetchAfter retain their existing rules.
+   */
+  configurationLoadingPolicy?: ConfigurationLoadingPolicy
+
+  /**
    * Custom headers to add to the request to the Datadog API.
    */
   customHeaders?: Record<string, string>
@@ -208,6 +215,8 @@ export interface FlaggingTrackingConfiguration extends Configuration {
 }
 
 export interface FlaggingConfiguration extends FlaggingTrackingConfiguration {
+  /** Resolved policy for the provider that manages configuration loading. */
+  readonly configurationLoadingPolicy: ConfigurationLoadingPolicy
   responseSigning?: ResponseSigningController
   /** Milliseconds, at least 0. undefined: no limit. */
   staleAfter?: number
@@ -356,6 +365,13 @@ export function validateAndBuildFlaggingConfiguration(
     display.warn(
       '`refetchAfter` is not less than `staleAfter` or `expireAfter`, so stored flags past those limits are refetched.'
     )
+  const clientReadyOn = initConfiguration.configurationLoadingPolicy?.clientReadyOn
+  if (clientReadyOn !== undefined && clientReadyOn !== 'FETCH' && clientReadyOn !== 'CONFIGURATION')
+    display.warn('`configurationLoadingPolicy.clientReadyOn` is not FETCH or CONFIGURATION, so FETCH is used.')
+  // Snapshot caller-owned policies so later mutations cannot change context-switch behaviour.
+  const configurationLoadingPolicy = ConfigurationLoadingPolicy.create(
+    clientReadyOn === 'CONFIGURATION' ? 'CONFIGURATION' : 'FETCH'
+  )
   // The public option, or the internal field of the integration tests (it also accepts test roots).
   const signingOptions =
     (initConfiguration as FlaggingInitConfiguration & InternalResponseSigningInit).internalResponseSigning ??
@@ -364,6 +380,7 @@ export function validateAndBuildFlaggingConfiguration(
     ? createResponseSigningController(signingOptions, { ...initConfiguration }, debug)
     : undefined
   return {
+    configurationLoadingPolicy,
     staleAfter,
     expireAfter,
     refetchAfter,

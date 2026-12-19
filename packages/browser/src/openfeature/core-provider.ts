@@ -6,12 +6,11 @@ import type {
 } from '@datadog/flagging-core'
 import {
   completeExposureDecision,
+  computeConfigurationId as computeStructuralConfigurationId,
   evaluate,
   type FlagsConfigurationError,
   getFlagsConfigurationError,
-  getMD5Hash,
 } from '@datadog/flagging-core'
-import { configurationToString } from '@datadog/flagging-core/rules-based'
 import type {
   EvaluationContext,
   FlagValueType,
@@ -121,13 +120,14 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     return this.flagsConfiguration
   }
 
+  /** The installed configuration must not be mutated afterwards: its ID is computed from it on first use. */
   setConfiguration(configuration: FlagsConfiguration): void {
     const hadEvaluatableConfiguration = this.canEvaluateCurrentContext()
     this.flagsConfiguration = configuration
-    this.flagsConfigurationId = this.computeConfigurationId(configuration)
+    this.flagsConfigurationId = undefined
     this.debug.event('configuration.installed', () => ({
       ...configurationDebugFields(configuration),
-      configurationId: this.flagsConfigurationId,
+      configurationId: this.getConfigurationId(),
       source: 'application',
       context: this.context,
     }))
@@ -151,7 +151,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
   protected debugEvaluationFields(): Record<string, unknown> {
     return {
       ...configurationSummaryFields(this.flagsConfiguration),
-      configurationId: this.flagsConfigurationId,
+      configurationId: this.getConfigurationId(),
       context: this.context,
       source: 'application_managed',
     }
@@ -225,7 +225,7 @@ export class DatadogCoreProvider extends DatadogProviderBase {
           diagnostics
         )
       ),
-      this.flagsConfigurationId
+      () => this.getConfigurationId()
     )
     // Stamp after the configuration id so the cache entry includes it; before
     // the SDK freezes the metadata for hooks.
@@ -242,26 +242,19 @@ export class DatadogCoreProvider extends DatadogProviderBase {
     )
   }
 
+  // Hashing re-encodes the whole configuration, so it waits for the first evaluation instead of delaying READY.
+  private getConfigurationId(): string | undefined {
+    const configuration = this.flagsConfiguration
+    if (this.flagsConfigurationId !== undefined || !configuration) return this.flagsConfigurationId
+    const id = this.computeConfigurationId(configuration)
+    // Hashing can run application code (a toJSON in the features object) that installs another configuration.
+    if (this.flagsConfiguration === configuration) this.flagsConfigurationId = id
+    return id
+  }
+
   private computeConfigurationId(configuration: FlagsConfiguration): string {
     try {
-      // Retrieval metadata and the UFC build timestamp can change without changing rules.
-      // The backend's semantic Fingerprint() also excludes the rules' CreatedAt.
-      return getMD5Hash(
-        configurationToString({
-          ...configuration,
-          precomputed: configuration.precomputed && {
-            ...configuration.precomputed,
-            fetchedAt: undefined,
-            etag: undefined,
-          },
-          rules: configuration.rules && {
-            ...configuration.rules,
-            response: { ...configuration.rules.response, createdAt: undefined },
-            fetchedAt: undefined,
-            etag: undefined,
-          },
-        })
-      )
+      return computeStructuralConfigurationId(configuration)
     } catch {
       this.fallbackConfigurationSequence += 1
       return `core-configuration-${this.fallbackConfigurationSequence}`

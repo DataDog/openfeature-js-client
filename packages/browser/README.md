@@ -44,6 +44,35 @@ the provider reuse flags it already has (see [Reuse recent flags without a reque
 A change to the effective context or assignment token starts a new download as well. Contexts that use custom JSON
 serialization skip deduplication.
 
+## Configuration loading policy
+
+By default, initialisation and context changes wait for the fetch/recovery path. To allow an eligible cached or
+initial configuration to make the client ready while the request continues:
+
+```typescript
+import { ConfigurationLoadingPolicy, DatadogProvider } from '@datadog/openfeature-browser'
+
+const provider = new DatadogProvider({
+  clientToken: 'pub_...',
+  site: 'datadoghq.com',
+  configurationLoadingPolicy: ConfigurationLoadingPolicy.create('CONFIGURATION'),
+})
+```
+
+`ConfigurationLoadingPolicy.DEFAULT` and `ConfigurationLoadingPolicy.create()` both select
+`{ clientReadyOn: 'FETCH' }`. A policy can also be supplied as `{ clientReadyOn: 'CONFIGURATION' }`.
+
+`CONFIGURATION` completes the wait only after eligible configuration and its evaluation context are installed.
+A successful fetch also satisfies it. A cache miss or ineligible entry continues through the existing fetch/recovery
+path. The background response applies to the current session; this option does not select next-launch-only updates
+or delay the request until after the cache read. An equivalent context update can join that pending request.
+
+Ordinary context matching, signing, assignment-token restrictions and `refetchAfter` request suppression still
+apply. Token-bound configurations retain the fetch/recovery path. Loading from cache alone does not mark flags
+`STALE`: `staleAfter` and `expireAfter` still govern their original age, and failed-fetch recovery retains its
+existing status behaviour. A later context change must install configuration for that requested context before
+completing; the previous context being ready is insufficient.
+
 ## Configuration
 
 ```javascript

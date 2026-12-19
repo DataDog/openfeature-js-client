@@ -1,5 +1,6 @@
 export * from './cache'
 export * from './configuration'
+export * from './configuration-loading-policy'
 export * from './evaluation'
 export * from './obfuscation'
 export * from './time'

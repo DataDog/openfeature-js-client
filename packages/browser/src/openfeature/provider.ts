@@ -5,11 +5,14 @@ import {
   acknowledgesExperimentationOptOut,
   canonicalizeFlagSelection,
   configMatchesContext,
+  type EnvironmentIdentity,
   evaluatePrecomputedConfiguration,
   experimentationOptOutPolicy,
   type FlagsConfiguration,
   type FlagTypeToValue,
   INVALID_EXPERIMENTATION_OPT_OUT,
+  precomputedEnvironmentIdentity,
+  withEnvironmentIdentity,
 } from '@datadog/flagging-core'
 import type {
   EvaluationContext,
@@ -98,6 +101,14 @@ const FRESH_CACHE_READ_TIMEOUT = Symbol('fresh cache read timeout')
  * downloaded with a token for a request without one: that request goes to the server.
  */
 type StoredFlagsConfiguration = FlagsConfiguration & { assignmentAuthorized?: boolean }
+
+type RetrievedConfiguration = {
+  config: FlagsConfiguration
+  /** True only for recovery after a failed fetch, not ordinary cache loading. */
+  fromCache: boolean
+  source: string
+  rejection?: unknown
+}
 
 const EXPIRED_MESSAGE = 'The flags are older than expireAfter'
 const STALE_AFTER_MESSAGE =
@@ -340,6 +351,7 @@ export class DatadogProvider extends DatadogProviderBase {
   async clearCachedData(): Promise<void> {
     this.debug.event('cache.clear_started', () => ({ state: this.status, contextRevision: this.contextRevision }))
     // Aborted updates must not delegate to their own pending promise, and must not persist their response.
+    this.#pendingContext = undefined
     this.latestContextUpdate = Promise.resolve()
     this.contextUpdateAbortController.abort(new DOMException('Cached flag data was cleared', 'AbortError'))
     this.contextUpdateAbortController = new AbortController()
@@ -461,179 +473,235 @@ export class DatadogProvider extends DatadogProviderBase {
         { once: true }
       )
 
-    // Important: OF SDK awaits for all onContextChange calls to exit
-    // before marking the provider as ready. Make sure to respect
-    // `signal`, so we don't block OF SDK unnecessarily.
-    // Publish the operation before synchronous event handlers or the custom fetch can reenter.
-    let startFetch!: () => void
-    const result = new Promise<Awaited<ReturnType<DatadogProvider['retrieveFlagsConfiguration']>>>(
-      (resolve, reject) => {
-        startFetch = () => {
-          if (signal.aborted) reject(signal.reason)
-          else resolve(this.retrieveFlagsConfiguration(evaluationContext, { signal, assignmentToken }))
+    // Cache and fetch share an installer. A final result takes precedence over a late cache read.
+    let finalResultAvailable = false
+    // A startup cache load does not introduce the first exposure-reset baseline.
+    let exposureBaseline = this.flagsConfiguration
+    let readyFromConfiguration = false
+    let resolveConfigurationReady!: () => void
+    const configurationReady = new Promise<void>((resolve) => {
+      resolveConfigurationReady = resolve
+    })
+    const installCandidate = async (
+      { config, fromCache, source, rejection }: RetrievedConfiguration,
+      early: boolean
+    ): Promise<void> => {
+      const obsolete = () => early && (finalResultAvailable || signal.aborted)
+      if (obsolete()) return
+      try {
+        await this.maybeClearExposureCache(config, { signal, previous: exposureBaseline })
+      } catch (error) {
+        // Exposure cache failures must not prevent configuration installation.
+        debug.event('cache.reset_failed', () => ({ cache: 'exposures', error, action: 'use_configuration' }))
+      }
+      if (obsolete()) return
+      // Recheck admission after exposure-cache reconciliation, without changing the fetch outcome.
+      if (
+        early &&
+        (!(this.expireLeft(config) > 0) ||
+          !this.canUseConfiguration(config, evaluationContext) ||
+          (this.configuration?.responseSigning?.mode === 'required' &&
+            !this.configuration.responseSigning.isVerified(config, evaluationContext)))
+      )
+        return
+      if (signal.aborted) {
+        debug.event('configuration.discarded', () => ({
+          reason: this.closed ? 'closed' : 'superseded',
+          currentRevision: this.contextRevision,
+        }))
+        // Follow the newer update, or the settled promise installed by onClose.
+        return this.latestContextUpdate
+      }
+
+      // If we get to here, we're the latest context update
+      // call. We should update our state atomically here in a
+      // single microtask (i.e., without any await/promise
+      // scheduling).
+      if (!early) this.#pendingContext = undefined
+
+      if (
+        this.configuration?.responseSigning?.mode === 'required' &&
+        !this.configuration.responseSigning.isVerified(config, evaluationContext)
+      ) {
+        debug.event('configuration.rejected', () => ({
+          reason: 'expired_proof',
+          stage: 'installation',
+          action: 'retain_previous_configuration',
+        }))
+        debug.event('provider.state_changed', () => ({
+          previousState: this.status,
+          state: ProviderStatus.ERROR,
+          reason: 'expired_proof',
+        }))
+        this.status = ProviderStatus.ERROR
+        const error = new ResponseVerificationError('expired-proof')
+        this.verificationError = error
+        this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
+        throw error
+      }
+      if (!(this.expireLeft(config) > 0)) {
+        debug.event('configuration.rejected', () => ({
+          reason: 'expire_after',
+          stage: 'installation',
+          action: 'retain_previous_configuration',
+        }))
+        debug.event('provider.state_changed', () => ({
+          previousState: this.status,
+          state: ProviderStatus.ERROR,
+          reason: 'expire_after',
+        }))
+        const signaled = this.expired
+        this.expired = true
+        this.status = ProviderStatus.ERROR
+        // The fetch failure that fell back to these flags is still a provider error.
+        if (fromCache) this.lifecycleTelemetry?.providerError()
+        // A typed authorization rejection is reported as itself, not as the age of its same-subject fallback.
+        if (rejection) {
+          this.assignmentSubjectIsolationRequired = true
+          this.events.emit(ProviderEvents.Error, toProviderErrorEvent(rejection))
+          throw rejection
         }
+        const error = new GeneralError(EXPIRED_MESSAGE)
+        // One expired PROVIDER_ERROR per episode: the timer or an evaluation may have signaled it already.
+        if (!signaled) this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
+        throw error
+      }
+      // A fresh hit can return the same configuration that this update already installed from cache.
+      if (!early && readyFromConfiguration && !fromCache && config === this.flagsConfiguration) return
+      const recoveredFromExpiry = this.proofExpirySignaled || this.expired
+      this.proofExpirySignaled = false
+      this.expired = false
+      // A fallback to the flags in use keeps their soft episode; other flags start a new one.
+      if (config !== this.flagsConfiguration) this.staleReached = false
+      this.configurationRevision++
+      this.configurationSource = source
+      this.flagsConfiguration = config
+      // Existing configurations still reset deduplication on later timestamp changes within this update.
+      if (exposureBaseline !== undefined) exposureBaseline = config
+      // Flags that are already past staleAfter are still served, with reason STALE.
+      const stale = this.staleReached || !(this.staleLeft(config) > 0)
+      if (stale && !this.staleReached) this.markStale()
+      this.scheduleAgeLimits()
+      if (this.configuration?.responseSigning?.isVerified(config, evaluationContext))
+        this.verifiedConfiguration = config
+      this.assignmentSubjectIsolationRequired = false
+      // Same-subject fallback can have older attributes. Keep its original
+      // context for evaluation and telemetry; do not relabel or re-cache it.
+      this.evaluationContext = fromCache ? (config.precomputed?.context ?? evaluationContext) : evaluationContext
+      const previousState = this.status
+      this.status = fromCache || stale ? ProviderStatus.STALE : ProviderStatus.READY
+      debug.event('configuration.installed', () => ({
+        ...configurationDebugFields(config),
+        source,
+        configurationRevision: this.configurationRevision,
+        fromCache,
+      }))
+      debug.event('provider.state_changed', () => ({
+        previousState,
+        state: this.status,
+        source,
+        configurationRevision: this.configurationRevision,
+      }))
+      // Report fallback errors only after the update survives cache reconciliation.
+      if (fromCache) this.lifecycleTelemetry?.providerError()
+      if (early) this.lifecycleTelemetry?.configurationReceived()
+      this.lifecycleTelemetry?.settle(config.precomputed ? (fromCache ? 'cached_fallback' : 'ready') : 'failed')
+      this.events.emit(ProviderEvents.ConfigurationChanged)
+      if (
+        (recoveredFromExpiry || (readyFromConfiguration && previousState !== ProviderStatus.READY)) &&
+        this.status === ProviderStatus.READY
+      )
+        this.events.emit(ProviderEvents.Ready)
+
+      if (this.status === ProviderStatus.STALE) {
+        // HACK: returning from onContextChange causes the OF SDK
+        // to overwrite its knowledge of provider status to READY
+        // (even if we emit Stale event or set our own status to
+        // STALE). Schedule a macrotask to notify the OF SDK of
+        // the stale status when it's ready.
+        setTimeout(() => {
+          if (this.status === ProviderStatus.STALE) {
+            this.events.emit(ProviderEvents.Stale)
+          }
+        }, 0)
+      }
+      if (early && !signal.aborted) {
+        readyFromConfiguration = true
+        resolveConfigurationReady()
+      }
+    }
+    // Serialise exposure-cache resets as well as the atomic configuration/context installations.
+    let installation = Promise.resolve()
+    const install = (candidate: RetrievedConfiguration, early = false) => {
+      const next = installation.then(() => installCandidate(candidate, early))
+      installation = next.catch(() => {})
+      return next
+    }
+    const handleError = (error: unknown): Promise<void> | never => {
+      if (signal.aborted) {
+        debug.event('configuration.discarded', () => ({
+          reason: this.closed ? 'closed' : 'superseded',
+          currentRevision: this.contextRevision,
+        }))
+        // Follow the newer update, or the settled promise installed by onClose.
+        return this.latestContextUpdate
+      } else {
+        // Otherwise, this is a legitimate error
+        this.#pendingContext = undefined
+        this.verificationError = error instanceof ResponseVerificationError ? error : undefined
+        this.assignmentSubjectIsolationRequired ||=
+          error instanceof GeneralError && error.message === ASSIGNMENT_AUTHORIZATION_FAILED
+        debug.event('configuration.failed', () => ({
+          error,
+          action: 'retain_previous_configuration',
+          ...this.debugEvaluationFields(),
+        }))
+        debug.event('provider.state_changed', () => ({
+          previousState: this.status,
+          state: ProviderStatus.ERROR,
+          error,
+        }))
+        this.status = ProviderStatus.ERROR
+        this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
+        throw error
+      }
+    }
+
+    // Publish the wait before synchronous event handlers or the custom fetch can reenter.
+    let startFetch!: () => void
+    const result = new Promise<RetrievedConfiguration>((resolve, reject) => {
+      startFetch = () => {
+        if (signal.aborted) reject(signal.reason)
+        else
+          resolve(
+            this.retrieveFlagsConfiguration(evaluationContext, {
+              signal,
+              assignmentToken,
+              onConfiguration:
+                this.configuration?.configurationLoadingPolicy.clientReadyOn === 'CONFIGURATION'
+                  ? (candidate) => install(candidate, true)
+                  : undefined,
+            })
+          )
+      }
+    })
+    const operation = result.then(
+      (candidate) => {
+        finalResultAvailable = true
+        return install(candidate)
+      },
+      (error) => {
+        finalResultAvailable = true
+        return handleError(error)
       }
     )
-    const operation = result
-      .then((result) =>
-        // Preserve the existing timestamp-based reset for experiment reporting.
-        // createdAt is a configuration timestamp, not an experiment revision.
-        this.maybeClearExposureCache(result.config, { signal }).then(
-          () => result,
-          // Ignore exposure cache errors. They should not prevent us from using the latest configuration.
-          (error) => {
-            debug.event('cache.reset_failed', () => ({ cache: 'exposures', error, action: 'use_configuration' }))
-            return result
-          }
-        )
-      )
-      .then(
-        ({ config, fromCache, source, rejection }) => {
-          if (signal.aborted) {
-            debug.event('configuration.discarded', () => ({
-              reason: this.closed ? 'closed' : 'superseded',
-              currentRevision: this.contextRevision,
-            }))
-            // Follow the newer update, or the settled promise installed by onClose.
-            return this.latestContextUpdate
-          }
+    // The race keeps observing refresh failures after cache-backed readiness completes.
+    const readiness =
+      this.configuration?.configurationLoadingPolicy.clientReadyOn === 'CONFIGURATION'
+        ? Promise.race([configurationReady, operation])
+        : operation
 
-          // If we get to here, we're the latest context update
-          // call. We should update our state atomically here in a
-          // single microtask (i.e., without any await/promise
-          // scheduling).
-          this.#pendingContext = undefined
-
-          if (
-            this.configuration?.responseSigning?.mode === 'required' &&
-            !this.configuration.responseSigning.isVerified(config, evaluationContext)
-          ) {
-            debug.event('configuration.rejected', () => ({
-              reason: 'expired_proof',
-              stage: 'installation',
-              action: 'retain_previous_configuration',
-            }))
-            debug.event('provider.state_changed', () => ({
-              previousState: this.status,
-              state: ProviderStatus.ERROR,
-              reason: 'expired_proof',
-            }))
-            this.status = ProviderStatus.ERROR
-            const error = new ResponseVerificationError('expired-proof')
-            this.verificationError = error
-            this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
-            throw error
-          }
-          if (!(this.expireLeft(config) > 0)) {
-            debug.event('configuration.rejected', () => ({
-              reason: 'expire_after',
-              stage: 'installation',
-              action: 'retain_previous_configuration',
-            }))
-            debug.event('provider.state_changed', () => ({
-              previousState: this.status,
-              state: ProviderStatus.ERROR,
-              reason: 'expire_after',
-            }))
-            const signaled = this.expired
-            this.expired = true
-            this.status = ProviderStatus.ERROR
-            // The fetch failure that fell back to these flags is still a provider error.
-            if (fromCache) this.lifecycleTelemetry?.providerError()
-            // A typed authorization rejection is reported as itself, not as the age of its same-subject fallback.
-            if (rejection) {
-              this.assignmentSubjectIsolationRequired = true
-              this.events.emit(ProviderEvents.Error, toProviderErrorEvent(rejection))
-              throw rejection
-            }
-            const error = new GeneralError(EXPIRED_MESSAGE)
-            // One expired PROVIDER_ERROR per episode: the timer or an evaluation may have signaled it already.
-            if (!signaled) this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
-            throw error
-          }
-          const recoveredFromExpiry = this.proofExpirySignaled || this.expired
-          this.proofExpirySignaled = false
-          this.expired = false
-          // A fallback to the flags in use keeps their soft episode; other flags start a new one.
-          if (config !== this.flagsConfiguration) this.staleReached = false
-          this.configurationRevision++
-          this.configurationSource = source
-          this.flagsConfiguration = config
-          // Flags that are already past staleAfter are still served, with reason STALE.
-          const stale = this.staleReached || !(this.staleLeft(config) > 0)
-          if (stale && !this.staleReached) this.markStale()
-          this.scheduleAgeLimits()
-          if (this.configuration?.responseSigning?.isVerified(config, evaluationContext))
-            this.verifiedConfiguration = config
-          this.assignmentSubjectIsolationRequired = false
-          // Same-subject fallback can have older attributes. Keep its original
-          // context for evaluation and telemetry; do not relabel or re-cache it.
-          this.evaluationContext = fromCache ? (config.precomputed?.context ?? evaluationContext) : evaluationContext
-          const previousState = this.status
-          this.status = fromCache || stale ? ProviderStatus.STALE : ProviderStatus.READY
-          debug.event('configuration.installed', () => ({
-            ...configurationDebugFields(config),
-            source,
-            configurationRevision: this.configurationRevision,
-            fromCache,
-          }))
-          debug.event('provider.state_changed', () => ({
-            previousState,
-            state: this.status,
-            source,
-            configurationRevision: this.configurationRevision,
-          }))
-          // Report fallback errors only after the update survives cache reconciliation.
-          if (fromCache) this.lifecycleTelemetry?.providerError()
-          this.lifecycleTelemetry?.settle(config.precomputed ? (fromCache ? 'cached_fallback' : 'ready') : 'failed')
-          this.events.emit(ProviderEvents.ConfigurationChanged)
-          if (recoveredFromExpiry && this.status === ProviderStatus.READY) this.events.emit(ProviderEvents.Ready)
-
-          if (this.status === ProviderStatus.STALE) {
-            // HACK: returning from onContextChange causes the OF SDK
-            // to overwrite its knowledge of provider status to READY
-            // (even if we emit Stale event or set our own status to
-            // STALE). Schedule a macrotask to notify the OF SDK of
-            // the stale status when it's ready.
-            setTimeout(() => {
-              if (this.status === ProviderStatus.STALE) {
-                this.events.emit(ProviderEvents.Stale)
-              }
-            }, 0)
-          }
-        },
-        (error) => {
-          if (signal.aborted) {
-            debug.event('configuration.discarded', () => ({
-              reason: this.closed ? 'closed' : 'superseded',
-              currentRevision: this.contextRevision,
-            }))
-            // Follow the newer update, or the settled promise installed by onClose.
-            return this.latestContextUpdate
-          } else {
-            // Otherwise, this is a legitimate error
-            this.#pendingContext = undefined
-            this.verificationError = error instanceof ResponseVerificationError ? error : undefined
-            this.assignmentSubjectIsolationRequired ||=
-              error instanceof GeneralError && error.message === ASSIGNMENT_AUTHORIZATION_FAILED
-            debug.event('configuration.failed', () => ({
-              error,
-              action: 'retain_previous_configuration',
-              ...this.debugEvaluationFields(),
-            }))
-            debug.event('provider.state_changed', () => ({
-              previousState: this.status,
-              state: ProviderStatus.ERROR,
-              error,
-            }))
-            this.status = ProviderStatus.ERROR
-            this.events.emit(ProviderEvents.Error, toProviderErrorEvent(error))
-            throw error
-          }
-        }
-      )
-
-    this.latestContextUpdate = operation
+    this.latestContextUpdate = readiness
     if (this.status === ProviderStatus.NOT_READY) {
       // we're initializing, no status changes necessary
     } else {
@@ -646,7 +714,7 @@ export class DatadogProvider extends DatadogProviderBase {
       new DOMException('Flag configuration fetch superseded by a newer context update', 'AbortError')
     )
     startFetch()
-    return operation
+    return readiness
   }
 
   /**
@@ -656,8 +724,16 @@ export class DatadogProvider extends DatadogProviderBase {
    */
   private async retrieveFlagsConfiguration(
     context: EvaluationContext,
-    { signal, assignmentToken }: { signal: AbortSignal; assignmentToken?: unknown }
-  ): Promise<{ config: FlagsConfiguration; fromCache: boolean; source: string; rejection?: unknown }> {
+    {
+      signal,
+      assignmentToken,
+      onConfiguration,
+    }: {
+      signal: AbortSignal
+      assignmentToken?: unknown
+      onConfiguration?: (candidate: RetrievedConfiguration) => Promise<void>
+    }
+  ): Promise<RetrievedConfiguration> {
     if (!this.configuration) {
       throw new Error('Invalid configuration')
     }
@@ -691,6 +767,28 @@ export class DatadogProvider extends DatadogProviderBase {
     }))
     const sourceOf = (config: FlagsConfiguration) =>
       config === this.verifiedConfiguration ? 'verified_memory' : config === retainedConfig ? memorySource : 'indexeddb'
+
+    if (onConfiguration && assignmentToken === undefined && !allowSameSubject) {
+      // Token-bound flags retain the existing fetch/recovery path.
+      void Promise.resolve(cachedConfigPromise)
+        .then(async (config) => {
+          if (
+            !config ||
+            signal.aborted ||
+            !this.canUseConfiguration(config, context) ||
+            (signing?.mode === 'required' && !signing.isVerified(config, context)) ||
+            this.authorizedFlags.has(config) ||
+            (config as StoredFlagsConfiguration).assignmentAuthorized === true ||
+            (sourceOf(config) === 'indexeddb' && (config as StoredFlagsConfiguration).assignmentAuthorized !== false) ||
+            !(this.expireLeft(config) > 0)
+          )
+            return
+          await onConfiguration({ config, fromCache: false, source: sourceOf(config) })
+        })
+        .catch((error) => {
+          debug.event('cache.load_failed', () => ({ error, action: 'continue_fetch' }))
+        })
+    }
 
     // Eligible stored flags younger than refetchAfter replace the request. A request with an assignment
     // token, or one that needs same-subject isolation, always goes to the server.
@@ -840,6 +938,22 @@ export class DatadogProvider extends DatadogProviderBase {
     )
   }
 
+  /**
+   * The environment of flags that expireAfter or proof expiry retired, for their defaults. Only flags this provider
+   * could serve to the requested context name it: not flags of another context, and under required signing, not flags
+   * without a verified proof for it.
+   */
+  private retiredEnvironment(): EnvironmentIdentity | undefined {
+    const config = this.flagsConfiguration
+    const context = this.requestedEvaluationContext
+    const signing = this.configuration?.responseSigning
+    const proven =
+      signing?.mode !== 'required' || signing.isVerified(config, context) || signing.isExpired(config, context)
+    return proven && this.canUseConfiguration(config, context)
+      ? precomputedEnvironmentIdentity(config?.precomputed?.response)
+      : undefined
+  }
+
   private effectiveTrackingContext(): EvaluationContext {
     return this.experimentationOptOutMode !== ExperimentationOptOutMode.Disabled
       ? this.requestedEvaluationContext
@@ -848,11 +962,11 @@ export class DatadogProvider extends DatadogProviderBase {
 
   private async maybeClearExposureCache(
     newFlagsConfiguration: FlagsConfiguration,
-    { signal }: { signal: AbortSignal }
+    { signal, previous }: { signal: AbortSignal; previous: FlagsConfiguration | undefined }
   ): Promise<void> {
     await waitWithAbort(signal, this.exposureCacheReady)
 
-    const prevCreatedAt = this.flagsConfiguration?.precomputed?.response.data.attributes.createdAt
+    const prevCreatedAt = previous?.precomputed?.response.data.attributes.createdAt
     const newCreatedAt = newFlagsConfiguration.precomputed?.response.data.attributes.createdAt
     if (prevCreatedAt !== undefined && prevCreatedAt !== newCreatedAt) {
       this.debug.event('cache.reset', () => ({
@@ -1012,12 +1126,15 @@ export class DatadogProvider extends DatadogProviderBase {
     }
     if (this.signalExpired())
       return bindEvaluationTelemetryResult(
-        {
-          value: defaultValue,
-          reason: StandardResolutionReasons.ERROR,
-          errorCode: ErrorCode.GENERAL,
-          errorMessage: EXPIRED_MESSAGE,
-        },
+        withEnvironmentIdentity<ResolutionDetails<FlagTypeToValue<T>>>(
+          {
+            value: defaultValue,
+            reason: StandardResolutionReasons.ERROR,
+            errorCode: ErrorCode.GENERAL,
+            errorMessage: EXPIRED_MESSAGE,
+          },
+          this.retiredEnvironment()
+        ),
         this.telemetryPolicy,
         this.requestedEvaluationContext
       )
@@ -1048,12 +1165,16 @@ export class DatadogProvider extends DatadogProviderBase {
     }
     const verificationMessage = expired ? expiryMessage : unverified ? this.verificationError?.message : undefined
     const result: ResolutionDetails<FlagTypeToValue<T>> = verificationMessage
-      ? {
-          value: defaultValue,
-          reason: StandardResolutionReasons.ERROR,
-          errorCode: ErrorCode.GENERAL,
-          errorMessage: verificationMessage,
-        }
+      ? withEnvironmentIdentity<ResolutionDetails<FlagTypeToValue<T>>>(
+          {
+            value: defaultValue,
+            reason: StandardResolutionReasons.ERROR,
+            errorCode: ErrorCode.GENERAL,
+            errorMessage: verificationMessage,
+          },
+          // A never-verified response does not name the environment; an expired proof's flags were verified.
+          expired ? this.retiredEnvironment() : undefined
+        )
       : omitEvaluationTimestamp(
           evaluatePrecomputedConfiguration(
             unverified ? undefined : this.flagsConfiguration,

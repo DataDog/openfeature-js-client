@@ -1,5 +1,20 @@
 # Datadog OpenFeature Core Library
 
+## Configuration loading policy
+
+The default entry point exports the shared `ConfigurationLoadingPolicy` interface and companion factory:
+
+```ts
+import { ConfigurationLoadingPolicy } from '@datadog/flagging-core'
+
+const policy = ConfigurationLoadingPolicy.create('CONFIGURATION')
+// { clientReadyOn: 'CONFIGURATION' }
+```
+
+`ConfigurationLoadingPolicy.DEFAULT` and an omitted factory argument select `FETCH`.
+The policy and factory results are immutable. Cache eligibility and freshness remain provider concerns.
+The browser provider accepts it through `configurationLoadingPolicy`; Node/server integration is deferred.
+
 ## Configuration parsing entry points
 
 The default `@datadog/flagging-core` entry point parses precomputed configuration without
