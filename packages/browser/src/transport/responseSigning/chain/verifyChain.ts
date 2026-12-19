@@ -37,7 +37,10 @@ const MAX_INTERMEDIATES = 6
  */
 const MAX_LEAF_LIFETIME_SECONDS = 120 * 86_400 + 300
 
-/** The RFC 9421 `created` and `expires` of the proof, Unix seconds. Every certificate validity must contain them. */
+/**
+ * The RFC 9421 `created` and `expires` of the proof, Unix seconds. The validity of the leaf and of each intermediate
+ * must contain them. webpki does not check the validity of the pinned root.
+ */
 export interface ProofWindow {
   created: number
   expires: number

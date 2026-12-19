@@ -758,7 +758,8 @@ export function checkProfile(decoded: DecodedCertificate, role: Role, index = 0)
     purposes = node.items.map(({ content }) => oidText(content))
   }
   const basicValue = value('2.5.29.19')
-  // libdd-rc does not check the keyUsage bits of any certificate, nor the basicConstraints or the EKU of the root.
+  // libdd-rc does not check the keyUsage bits of any certificate, nor the basicConstraints of the root. A root EKU must
+  // be a non-empty list of OIDs (root-eku), but its purposes are not checked.
   if (role === 'leaf') {
     if (basicValue) {
       const { cA, pathLength } = parseBasicConstraints(basicValue, 'leaf-basic-constraints')
