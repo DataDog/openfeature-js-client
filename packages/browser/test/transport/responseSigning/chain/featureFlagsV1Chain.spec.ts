@@ -22,7 +22,7 @@ const FILES: Record<string, { sha256: string; cases: number }> = {
   'v1-fuzz-regressions.json': { sha256: 'bf8ba24f5139fd28c54538f02dca6f68a862e6549e59c4113e5fda89a0091c68', cases: 6 },
   'v1-integers.json': { sha256: '6916c1e847dee33826073eaca58263ca15dc05fb3a34ccf20140ad5cf299d112', cases: 63 },
   'v1-limbo.json': { sha256: '41b548aa59eea304c0b19a426b0a0e96d574f728cc809d98078f73c10e74563c', cases: 4 },
-  'v1-rc-profile.json': { sha256: '50f51ebb7896294d40c53a8719122a97246cb30da012bc98b950ce7b9f8c3359', cases: 218 },
+  'v1-rc-profile.json': { sha256: 'ded9c76aa7f484d5542b82f3d07bb9ffaaf6b98d1339b2dbfc4e59a3f652b8de', cases: 218 },
   'v1-rules.json': { sha256: '6d545cdba4cdb3c707ecd7c2b4fd6dd879b34eb49b58b7893aa09d0e8db9ac2d', cases: 95 },
   'v1-validity.json': { sha256: '6b60753a765f4956332167a52e28663252cc4156762c9ff787f04903bad2ff1e', cases: 32 },
   'v1-wycheproof-p1363.json': {

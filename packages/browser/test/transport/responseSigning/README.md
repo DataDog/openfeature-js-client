@@ -1,7 +1,7 @@
 # Response signing fixtures
 
 The v1 profile corpus comes from the `../../ffe-response-signing-v1-data` submodule,
-pinned to DataDog/ffe-system-test-data#107 at `214118a5dc3a77fda018e28f8aadf134736d677f`.
+pinned to DataDog/ffe-system-test-data main at `54ccf0b81cb428ea34b1bd58ce737e8dd31d0ea9` (the #107 merge commit).
 Initialize it with `git submodule update --init packages/browser/test/ffe-response-signing-v1-data`
 from the repository root.
 
