@@ -577,6 +577,48 @@ describe('background updates', () => {
       expect(provider.status).toBe(ProviderStatus.STALE)
     })
 
+    it.each(['succeeds', 'fails'])(
+      'uses the stored flags when they expire during a request that %s',
+      async (result) => {
+        const { provider, events } = await start()
+        const refresh = provider.onContextChange({}, context)
+        await flush()
+        jest.advanceTimersByTime(500)
+        expect(value(provider)).toBe('green')
+        expect(events).toEqual([ProviderEvents.ConfigurationChanged])
+        if (result === 'succeeds') requests[2].resolve(response('yellow'))
+        else requests[2].reject(new TypeError('Failed to fetch'))
+        await refresh
+        await flush()
+        expect(value(provider)).toBe('green')
+        expect(provider.status).toBe(result === 'succeeds' ? ProviderStatus.READY : ProviderStatus.STALE)
+        expect(events).not.toContain(ProviderEvents.Error)
+      }
+    )
+
+    it('uses the stored flags when a request fails after the expiry and before the timer ran', async () => {
+      const { provider, now, events } = await start()
+      const refresh = provider.onContextChange({}, context)
+      await flush()
+      jest.setSystemTime(now + 1100)
+      requests[2].reject(new TypeError('Failed to fetch'))
+      await refresh
+      expect(value(provider)).toBe('green')
+      expect(provider.status).toBe(ProviderStatus.STALE)
+      expect(events).not.toContain(ProviderEvents.Error)
+    })
+
+    it('applies the response for a new user when the stored flags take over during its request', async () => {
+      const { provider } = await start()
+      const change = provider.onContextChange(context, { targetingKey: 'user-2' })
+      await flush()
+      jest.advanceTimersByTime(500)
+      requests[2].resolve(response('yellow'))
+      await change
+      expect(value(provider)).toBe('yellow')
+      expect(provider.status).toBe(ProviderStatus.READY)
+    })
+
     it('does not use the stored flags of a previous user', async () => {
       const { provider, now } = await start({
         configurationLoadingPolicy: ConfigurationLoadingPolicy.create('CONFIGURATION'),

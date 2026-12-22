@@ -113,7 +113,7 @@ type RetrievedConfiguration = {
 
 const EXPIRED_MESSAGE = 'The flags are older than expireAfter'
 const STALE_AFTER_MESSAGE =
-  'Flags reached `staleAfter`. The client serves them with reason STALE until a new response arrives.'
+  'Flags reached `staleAfter`. The client serves them with reason STALE until newer flags replace them.'
 
 // We need to use a class here to properly implement the OpenFeature Provider interface
 // which requires class methods and properties. This is a valid exception to the no-classes rule.
@@ -859,9 +859,10 @@ export class DatadogProvider extends DatadogProviderBase {
       (signing?.mode !== 'required' || signing.isVerified(config, context))
     // `onClose` stops the timer, so the flags in use can have expired since then.
     this.useDeferredAfterExpiry()
-    const retainedConfig = this.flagsConfiguration
+    let retainedConfig = this.flagsConfiguration
+    const deferredConfig = this.deferred?.config
 
-    const memorySource = this.configurationSource === 'initial_configuration' ? 'initial_configuration' : 'memory'
+    let memorySource = this.configurationSource === 'initial_configuration' ? 'initial_configuration' : 'memory'
     // Prefer verified memory, then current config, before persistent cache.
     const verifiedMemoryEligible =
       signing?.isVerified(this.verifiedConfiguration, context) && canUse(this.verifiedConfiguration)
@@ -1009,6 +1010,12 @@ export class DatadogProvider extends DatadogProviderBase {
         sameSubjectRequired: allowSameSubject,
         signingMode: signing?.mode ?? 'off',
       }))
+      // The stored response can replace the flags in use while this request runs. Do not fall back to the expired flags.
+      if (!signal.aborted) this.useDeferredAfterExpiry()
+      if (deferredConfig && this.flagsConfiguration === deferredConfig) {
+        retainedConfig = deferredConfig
+        memorySource = 'memory'
+      }
       // Try to recover with current/cached config
       try {
         const fallback =

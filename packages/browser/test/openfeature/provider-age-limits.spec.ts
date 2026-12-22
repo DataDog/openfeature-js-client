@@ -559,7 +559,7 @@ describe('DatadogProvider age limits', () => {
   describe('staleAfter', () => {
     const SOFT = 30_000
     const STALE_LOG =
-      'Flags reached `staleAfter`. The client serves them with reason STALE until a new response arrives.'
+      'Flags reached `staleAfter`. The client serves them with reason STALE until newer flags replace them.'
     const WARNING = '`staleAfter` is not less than `expireAfter`, so flags expire before they become stale.'
     let info: jest.SpyInstance
     let warn: jest.SpyInstance

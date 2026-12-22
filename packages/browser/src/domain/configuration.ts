@@ -199,7 +199,8 @@ export interface FlaggingInitConfiguration
   /**
    * Age in milliseconds at which served flags become stale (default: no limit). The age counts from when the request
    * for the flags was sent, also for flags from the persisted cache. Past this age, evaluations still return the flag
-   * values, with reason STALE, and the provider changes to STALE until a new response arrives.
+   * values, with reason STALE, and the provider changes to STALE until newer flags replace them. With `backgroundUpdates:
+   * 'applyOnNextLaunch'`, a stored response does not replace them.
    * A negative value or NaN is treated as 0. Infinity, or a value that is not a number, means no limit.
    */
   staleAfter?: number
@@ -207,8 +208,9 @@ export interface FlaggingInitConfiguration
   /**
    * Age in milliseconds at which served flags expire (default: no limit). The age counts from when the request for the
    * flags was sent, also for flags from the persisted cache. Past this age, evaluations return default values and the
-   * provider changes to ERROR until a new response arrives. The provider fetches only at initialization and on context
-   * changes, so change the context more often than this limit.
+   * provider changes to ERROR until a new response arrives. With `backgroundUpdates: 'applyOnNextLaunch'`, the newest
+   * stored response for the same context is used instead, if there is one and it is younger than this limit. The provider
+   * fetches only at initialization and on context changes, so change the context more often than this limit.
    * A negative value or NaN is treated as 0. Infinity, or a value that is not a number, means no limit.
    */
   expireAfter?: number
