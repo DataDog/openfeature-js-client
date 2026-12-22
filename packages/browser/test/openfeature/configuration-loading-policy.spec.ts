@@ -36,7 +36,8 @@ describe('configuration loading policy', () => {
     trackExposures: false,
     enableFlagEvaluationTracking: false,
     enableRumFeatureFlagTracking: false,
-    configurationLoadingPolicy: ConfigurationLoadingPolicy.create('CONFIGURATION'),
+    // These tests cover the replacement of cached flags in the same page. background-updates.spec.ts covers the default.
+    configurationLoadingPolicy: ConfigurationLoadingPolicy.create('CONFIGURATION', { backgroundUpdates: 'IMMEDIATE' }),
   }
   const logger = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() }
   const configuration = (ctx = context, value = 'red', fetchedAt = Date.now()): FlagsConfiguration => {
@@ -61,7 +62,11 @@ describe('configuration loading policy', () => {
   let network: ReturnType<typeof deferred<Response>>
   let fetch: jest.Mock
   const create = (extra: Partial<FlaggingInitConfiguration> = {}) => {
-    const provider = new DatadogProvider({ ...options, flagConfigurationFetch: fetch, ...extra })
+    const provider = new DatadogProvider({
+      ...options,
+      flagConfigurationFetch: fetch,
+      ...extra,
+    })
     providers.push(provider)
     return provider
   }
@@ -474,7 +479,9 @@ describe('configuration loading policy', () => {
       const provider = create({
         initialFlagsConfiguration: configuration(),
         refetchAfter: 60_000,
-        configurationLoadingPolicy: ConfigurationLoadingPolicy.create(clientReadyOn),
+        configurationLoadingPolicy: ConfigurationLoadingPolicy.create(clientReadyOn, {
+          backgroundUpdates: 'IMMEDIATE',
+        }),
       })
       await provider.initialize(context)
       expect(provider.status).toBe(ProviderStatus.READY)

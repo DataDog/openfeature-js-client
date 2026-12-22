@@ -6,6 +6,7 @@ import { TextDecoder, TextEncoder } from 'node:util'
 import * as browserCore from '@datadog/browser-core'
 import { display } from '@datadog/browser-core'
 import { ProviderStatus } from '@openfeature/web-sdk'
+import { IndexedDBFlagsCache } from '../../../src/cache/indexeddb-flags-cache'
 import type { DebugLogger } from '../../../src/debug'
 import type { FlaggingInitConfiguration } from '../../../src/domain/configuration'
 import { DatadogProvider } from '../../../src/openfeature/provider'
@@ -157,6 +158,84 @@ test('required refreshes an equal context once the current proof expires', async
 
   expect(assignmentCalls()).toHaveLength(2)
   expect(subject.status).toBe(ProviderStatus.READY)
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
+})
+
+test('required applies each refresh with NEXT_LAUNCH, so a new proof extends the flags in use', async () => {
+  const warn = jest.spyOn(display, 'warn').mockImplementation(() => {})
+  const refreshedAt = FIXTURE_NOW + 200
+  global.fetch = edge({ now: refreshedAt }).mockImplementationOnce(edge())
+  const subject = provider('required', {
+    configurationLoadingPolicy: { clientReadyOn: 'FETCH', backgroundUpdates: 'NEXT_LAUNCH' },
+  })
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('backgroundUpdates'))
+  await subject.initialize(context)
+  jest.mocked(Date.now).mockReturnValue(refreshedAt * 1000)
+  await subject.onContextChange(context, { ...context })
+  // The first proof has expired here.
+  jest.mocked(Date.now).mockReturnValue((FIXTURE_NOW + 301) * 1000)
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
+})
+
+test('required uses IMMEDIATE without a warning when CONFIGURATION selects the default', () => {
+  const warn = jest.spyOn(display, 'warn').mockImplementation(() => {})
+  const subject = provider('required', { configurationLoadingPolicy: { clientReadyOn: 'CONFIGURATION' } })
+  expect(subject['configuration']?.backgroundUpdates).toBe('IMMEDIATE')
+  expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('backgroundUpdates'))
+})
+
+test('observe returns to the newest stored flags of a context, not to the older ones with a proof', async () => {
+  const saved = new Map<string, string>()
+  jest
+    .spyOn(IndexedDBFlagsCache.prototype, 'get')
+    .mockImplementation(async (ctx) => JSON.parse(saved.get(JSON.stringify(ctx)) ?? 'null') ?? undefined)
+  jest
+    .spyOn(IndexedDBFlagsCache.prototype, 'set')
+    .mockImplementation((flags, ctx) => void saved.set(JSON.stringify(ctx), JSON.stringify(flags)))
+  const off = payload.replace('"variationValue":true', '"variationValue":false')
+  const other = { targetingKey: 'user-456' }
+  const unsigned = (signed: ReturnType<typeof signResponse>) => {
+    signed.headers.delete('signature')
+    signed.headers.delete('signature-input')
+  }
+  global.fetch = edge({ now: FIXTURE_NOW + 70 }, unsigned)
+    .mockImplementationOnce(edge())
+    .mockImplementationOnce(edge({ now: FIXTURE_NOW + 60, body: off }))
+  const subject = provider('observe', {
+    configurationLoadingPolicy: { clientReadyOn: 'FETCH', backgroundUpdates: 'NEXT_LAUNCH' },
+  })
+  await subject.initialize(context)
+  jest.mocked(Date.now).mockReturnValue((FIXTURE_NOW + 60) * 1000)
+  await subject.onContextChange(context, { ...context })
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
+  jest.mocked(Date.now).mockReturnValue((FIXTURE_NOW + 70) * 1000)
+  await subject.onContextChange(context, other)
+  global.fetch = jest.fn(async () => {
+    throw new TypeError('Failed to fetch')
+  })
+  await subject.onContextChange(other, { ...context })
+  expect(subject.resolveBooleanEvaluation('critical', true, {}, logger)).toMatchObject({
+    value: false,
+    variant: 'on',
+  })
+})
+
+test('observe falls back to the stored flags that replaced expired ones, not to the expired proof', async () => {
+  global.fetch = edge({ now: FIXTURE_NOW + 60 }).mockImplementationOnce(edge())
+  const subject = provider('observe', {
+    configurationLoadingPolicy: { clientReadyOn: 'FETCH', backgroundUpdates: 'NEXT_LAUNCH' },
+    expireAfter: 100_000,
+  })
+  await subject.initialize(context)
+  jest.mocked(Date.now).mockReturnValue((FIXTURE_NOW + 60) * 1000)
+  await subject.onContextChange(context, { ...context })
+  jest.mocked(Date.now).mockReturnValue((FIXTURE_NOW + 101) * 1000)
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
+  global.fetch = jest.fn(async () => {
+    throw new TypeError('Failed to fetch')
+  })
+  await subject.onContextChange(context, { ...context })
+  expect(subject.status).toBe(ProviderStatus.STALE)
   expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
 })
 

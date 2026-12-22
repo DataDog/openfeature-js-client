@@ -106,14 +106,14 @@ function forge(
     notBefore: new Date((NOW - 3600 - (issuer === 'self' ? 1000 : 0)) * 1000),
     notAfter: new Date((NOW + lifetime) * 1000),
   })
-  // New key identifiers for the fresh key: an SKI, and an AKI that names the issuer SKI (a root has no AKI).
-  // `replace` and `remove` can change or drop them.
+  // New key identifiers for the fresh key: an SKI, and an AKI that names the issuer SKI (a root names its own SKI, as
+  // R1 does). `replace` and `remove` can change or drop them.
   const ski = new Uint8Array(
     createHash('sha1')
       .update(spki.subarray(spki.length - 65))
       .digest()
   )
-  const identifiers = [skiExtension(ski), ...(issuer === 'self' ? [] : [akiExtension(issuer.ski)])]
+  const identifiers = [skiExtension(ski), akiExtension(issuer === 'self' ? ski : issuer.ski)]
   const dropped = new Set([...remove, ...replace.map((e) => e.extnID)])
   const extensions = (tbs.extensions || []).filter((e) => !['2.5.29.14', '2.5.29.35'].includes(e.extnID))
   tbs.extensions = new Extensions([...extensions, ...identifiers].filter((e) => !dropped.has(e.extnID)).concat(replace))
@@ -221,8 +221,8 @@ describe('limits', () => {
     accepts({ root: [caBasic(3)], intermediates: [[caBasic(0)], [caBasic(1)], [caBasic(2)]] }))
   test('six intermediates are accepted', () =>
     accepts({ root: [caBasic(6)], intermediates: [0, 1, 2, 3, 4, 5].map((pathLength) => [caBasic(pathLength)]) }))
-  test('a root pathLen below the intermediate count is rejected', () =>
-    rejects({ root: [caBasic(1)] }, 'root-path-length'))
+  // webpki does not check the basicConstraints of a trust anchor.
+  test('a root pathLen below the intermediate count is accepted', () => accepts({ root: [caBasic(1)] }))
   test.each(['leaf', 'intermediate'])('a %s of 4097 bytes is certificate-size', async (role) => {
     const nodes = chain()
     const large = new Uint8Array(4097)
@@ -257,13 +257,18 @@ describe('limits', () => {
 })
 
 describe('time', () => {
+  // RFC 5280 section 4.1.2.5: the validity includes notAfter.
+  test('a time at the leaf notAfter is accepted', async () => {
+    expect(await verifyNodes(chain(), NOW + LEAF_LIFETIME)).toMatchObject({ ok: true })
+  })
   test.each([
     ['before the leaf notBefore', NOW - 3601],
-    ['at the leaf notAfter', NOW + LEAF_LIFETIME],
+    ['after the leaf notAfter', NOW + LEAF_LIFETIME + 1],
   ])('a time %s is certificate-time', async (_name, now) => {
     expect(await verifyNodes(chain(), now)).toEqual({ ok: false, reason: 'expired-proof', rule: 'certificate-time' })
   })
-  test('a time after the root notAfter is certificate-time', async () => {
+  // webpki does not check the validity of a trust anchor.
+  test('a time after the root notAfter is accepted', async () => {
     const nodes = chain()
     nodes.root = forge(templates.root, 'self', [caBasic(2)], [], 1)
     // The new root has a new key and SKI, so the old chain does not reach it. Re-issue the chain under the short root.
@@ -272,13 +277,11 @@ describe('time', () => {
       reason: 'invalid-certificate',
       rule: 'key-identifier',
     })
-    const upper = forge(templates.upper, nodes.root, [caBasic(1)], [], 1)
-    const lower = forge(templates.lower, upper, [caBasic(0)], [], 1)
-    const leaf = forge(templates.leaf, lower, [eku(CODE_SIGNING)], [], 1)
-    expect(await verifyNodes({ root: nodes.root, intermediates: [lower, upper], leaf }, NOW + 1)).toEqual({
-      ok: false,
-      reason: 'expired-proof',
-      rule: 'certificate-time',
+    const upper = forge(templates.upper, nodes.root, [caBasic(1)])
+    const lower = forge(templates.lower, upper, [caBasic(0)])
+    const leaf = forge(templates.leaf, lower, [eku(CODE_SIGNING)], [], LEAF_LIFETIME)
+    expect(await verifyNodes({ root: nodes.root, intermediates: [lower, upper], leaf }, NOW + 2)).toMatchObject({
+      ok: true,
     })
   })
   test.each([
@@ -305,12 +308,14 @@ describe('certificate profile', () => {
   // X.690 11.2.2: DER omits every trailing zero bit of a named-bit list.
   test('canonical leaf KeyUsage digitalSignature (03 02 07 80) is accepted', () =>
     accepts({ leaf: [eku(CODE_SIGNING), rawExtension('2.5.29.15', '03020780')] }))
-  test('nonminimal leaf KeyUsage digitalSignature (03 03 00 80 00) is rejected', () =>
-    rejects({ leaf: [eku(CODE_SIGNING), rawExtension('2.5.29.15', '0303008000')] }, 'leaf-key-usage'))
-  test('leaf basicConstraints with an explicit default cA FALSE (30 03 01 01 00) is rejected', () =>
-    rejects({ leaf: [eku(CODE_SIGNING), rawExtension('2.5.29.19', '3003010100')] }, 'leaf-basic-constraints'))
-  test('nonminimal root KeyUsage (03 03 01 06 00) is rejected', () =>
-    rejects({ root: [caBasic(2), rawExtension('2.5.29.15', '0303010600')] }, 'certificate-encoding'))
+  // libdd-rc does not check the keyUsage of any certificate.
+  test('nonminimal leaf KeyUsage digitalSignature (03 03 00 80 00) is accepted', () =>
+    accepts({ leaf: [eku(CODE_SIGNING), rawExtension('2.5.29.15', '0303008000')] }))
+  // webpki accepts an encoded cA FALSE, although DER leaves out a default value.
+  test('leaf basicConstraints with an explicit default cA FALSE (30 03 01 01 00) is accepted', () =>
+    accepts({ leaf: [eku(CODE_SIGNING), rawExtension('2.5.29.19', '3003010100')] }))
+  test('nonminimal root KeyUsage (03 03 01 06 00) is accepted', () =>
+    accepts({ root: [caBasic(2), rawExtension('2.5.29.15', '0303010600')] }))
   test('intermediate EKU with codeSigning and a private OID is accepted', () =>
     accepts({ intermediates: [[caBasic(0), eku(CODE_SIGNING, PRIVATE_EKU)], [caBasic(1)]] }))
   // webpki checks the EKU of each certificate that has one, and anyExtendedKeyUsage is not a wildcard.
@@ -336,15 +341,15 @@ describe('certificate profile', () => {
   ])('leaf EKU %s is accepted: the leaf EKU contains codeSigning', (_name, purposes) =>
     accepts({ leaf: [eku(...purposes)] })
   )
-  // webpki does not check the EKU of a trust anchor. The profile accepts codeSigning or anyExtendedKeyUsage.
+  // webpki does not check the EKU of a trust anchor.
   test.each([
     ['codeSigning', [CODE_SIGNING]],
     ['anyExtendedKeyUsage', [ANY_EKU]],
-  ])('root EKU %s is accepted', (_name, purposes) => accepts({ root: [caBasic(2), eku(...purposes)] }))
-  test.each([
     ['private OID', [PRIVATE_EKU]],
     ['serverAuth', ['1.3.6.1.5.5.7.3.1']],
-  ])('root EKU %s only is rejected', (_name, purposes) => rejects({ root: [caBasic(2), eku(...purposes)] }, 'root-eku'))
+  ])('root EKU %s is accepted', (_name, purposes) => accepts({ root: [caBasic(2), eku(...purposes)] }))
+  test('a root EKU that is not a list of OIDs is root-eku', () =>
+    rejects({ root: [caBasic(2), ext('2.5.29.37', false, new ExtendedKeyUsage([]))] }, 'root-eku'))
   test('root without pathLen is accepted', () => accepts({ root: [caBasic()] }))
   // webpki reads a pathLenConstraint as one octet.
   test('intermediate pathLen 255 is accepted', () => accepts({ intermediates: [[caBasic(255)], [caBasic(255)]] }))
@@ -357,11 +362,15 @@ describe('certificate profile', () => {
       { intermediates: [[rawExtension('2.5.29.19', `308180${'0101ff'}027b01${'00'.repeat(122)}`)], [caBasic(1)]] },
       'intermediate-path-length'
     ))
-  test('a non-critical intermediate basicConstraints is rejected', () =>
-    rejects({ intermediates: [[caBasic(0, false)], [caBasic(1)]] }, 'intermediate-basic-constraints'))
-  test('root pathLen 256 is rejected', () => rejects({ root: [caBasic(256)] }, 'root-path-length'))
-  // libdd-rc: the leaf and each intermediate have an SKI and an AKI of 16 to 64 bytes; the root has an SKI.
-  test('root without AKI is accepted', () => accepts({}))
+  // libdd-rc accepts a basicConstraints that is not critical, and no pathLenConstraint.
+  test('a non-critical intermediate basicConstraints is accepted', () =>
+    accepts({ intermediates: [[caBasic(0, false)], [caBasic(1)]] }))
+  test('an intermediate without pathLen is accepted', () => accepts({ intermediates: [[caBasic()], [caBasic()]] }))
+  test('an intermediate basicConstraints with cA FALSE is rejected', () =>
+    rejects({ intermediates: [[caBasic(0, true, false)], [caBasic(1)]] }, 'intermediate-basic-constraints'))
+  test('root pathLen 256 is accepted', () => accepts({ root: [caBasic(256)] }))
+  // libdd-rc: every certificate, the pinned root included, has an SKI and an AKI of 16 to 64 bytes.
+  test('root without AKI is rejected', () => rejects({ rootRemove: ['2.5.29.35'] }, 'key-identifier'))
   test('root without SKI is rejected', () => rejects({ rootRemove: ['2.5.29.14'] }, 'key-identifier'))
   test.each([
     ['leaf SKI', { leafRemove: ['2.5.29.14'] }],
@@ -644,13 +653,19 @@ describe('feature-flags-v1 algorithm rules', () => {
     ])('a %s key is rejected', (_name, spki) => {
       expect(() => parseCertificate(vary(role, { spki: spki() }), role)).toThrow(new ChainError('certificate-encoding'))
     })
+    test('a serial of 21 octets is certificate-serial', () => {
+      const serial = new Uint8Array([0, ...new Uint8Array(20).fill(0x80)])
+      expect(() => parseCertificate(vary(role, { serial }), role)).not.toThrow()
+      expect(validSerial(decodeCertificate(vary(role, { serial }), role === 'anchor'))).toBe(false)
+    })
+    // libdd-rc accepts a zero serial, a negative serial and a redundant leading octet.
     test.each([
       ['zero', new Uint8Array([0])],
       ['negative', new Uint8Array([0x80])],
-      ['21 octets', new Uint8Array([0, ...new Uint8Array(20).fill(0x80)])],
-    ])('a %s serial is certificate-serial', (_name, serial) => {
-      expect(() => parseCertificate(vary(role, { serial }), role)).not.toThrow()
-      expect(validSerial(decodeCertificate(vary(role, { serial })))).toBe(false)
+      ['non-minimal', new Uint8Array([0, 1])],
+      ['20-octet', new Uint8Array(20).fill(0x7f)],
+    ])('a %s serial is accepted', (_name, serial) => {
+      expect(validSerial(parseCertificate(vary(role, { serial }), role))).toBe(true)
     })
   })
 
@@ -702,16 +717,16 @@ describe('endpoint table', () => {
     expect(certificate.verify(certificate.publicKey)).toBe(true)
     const anchor = parseCertificate(decodeBase64(root.certificateDerBase64, 4096), 'anchor')
     expect(Buffer.from(anchor.ski).toString('hex')).toBe(root.subjectKeyIdentifier)
-    // No pathLenConstraint. Self-signed: the AKI is its own SKI.
-    expect(anchor.pathLength).toBeUndefined()
-    expect(Buffer.from(anchor.aki!).toString('hex')).toBe(root.subjectKeyIdentifier)
+    // Self-signed: the AKI is its own SKI.
+    expect(Buffer.from(anchor.aki).toString('hex')).toBe(root.subjectKeyIdentifier)
   })
   test('the us1 staging chain (leaf, A1, S1) verifies under the staging root, inside the leaf validity', async () => {
     const at = (iso: string) => Date.parse(iso) / 1000
     for (const [now, expected] of [
       [at('2026-12-08T00:00:00Z'), { ok: true }],
       [at('2027-03-07T16:18:11Z'), { ok: true }],
-      [at('2027-03-07T16:18:12Z'), { ok: false, reason: 'expired-proof', rule: 'certificate-time' }],
+      [at('2027-03-07T16:18:12Z'), { ok: true }],
+      [at('2027-03-07T16:18:13Z'), { ok: false, reason: 'expired-proof', rule: 'certificate-time' }],
     ] as const) {
       expect(
         await verifyChain(
@@ -743,7 +758,8 @@ describe('endpoint table', () => {
         })
       const endpoint = `${origin}/precompute-assignments`
       expect(await verifyAt(endpoint, at('2026-12-09T00:00:00Z'))).toMatchObject({ ok: true })
-      expect(await verifyAt(endpoint, at(notAfter))).toMatchObject({
+      expect(await verifyAt(endpoint, at(notAfter))).toMatchObject({ ok: true })
+      expect(await verifyAt(endpoint, at(notAfter) + 1)).toMatchObject({
         ok: false,
         reason: 'expired-proof',
         rule: 'certificate-time',
@@ -878,17 +894,14 @@ describe('errors that are not chain rule failures', () => {
 })
 
 describe('boundaries', () => {
-  test('a leaf that outlives its issuer is rejected: a 72 h leaf under a 24 h intermediate[0]; a 22 h leaf is accepted', async () => {
+  // libdd-rc does not nest the validity periods: each certificate must contain the time and the proof window.
+  test('a leaf that outlives its issuer is accepted: a 72 h leaf under a 24 h intermediate[0]', async () => {
     const build = (leafLifetime: number) =>
       verify({}, (nodes) => {
         nodes.intermediates[0] = forge(templates.lower, nodes.intermediates[1], [caBasic(0)], [], 24 * 3600)
         nodes.leaf = forge(templates.leaf, nodes.intermediates[0], [eku(CODE_SIGNING)], [], leafLifetime)
       })
-    expect(await build(LEAF_LIFETIME)).toEqual({
-      ok: false,
-      reason: 'invalid-certificate',
-      rule: 'validity-containment',
-    })
+    expect(await build(LEAF_LIFETIME)).toMatchObject({ ok: true })
     expect(await build(22 * 3600)).toMatchObject({ ok: true })
   })
   test('a proof window that expires exactly at the leaf notAfter is accepted', async () => {
@@ -958,20 +971,21 @@ describe('endpoint table: schemes, credentials and host forms', () => {
 })
 
 describe('CA SAN', () => {
-  // An intermediate has no SAN, critical or not (intermediate-san). The SAN of the pinned root is not checked.
+  // The SAN of an intermediate and of the pinned root has no rule, except its value type: a SEQUENCE, as webpki
+  // and x509-parser read it.
   const dnsSan = (critical: boolean) =>
     new Extension({
       extnID: '2.5.29.17',
       critical,
       extnValue: new OctetString(Buffer.from(`3014${'8212'}${Buffer.from(HOST).toString('hex')}`, 'hex')),
     })
-  test.each([false, true])('a well-formed SAN on intermediate[0] (critical %s) is rejected', (critical) =>
-    rejects({ intermediates: [[caBasic(0), dnsSan(critical)], [caBasic(1)]] }, 'intermediate-san')
+  test.each([false, true])('a well-formed SAN on intermediate[0] (critical %s) is accepted', (critical) =>
+    accepts({ intermediates: [[caBasic(0), dnsSan(critical)], [caBasic(1)]] })
   )
-  test('a critical NULL SAN on intermediate[1] is rejected', () =>
-    rejects({ intermediates: [[caBasic(0)], [caBasic(1), rawExtension('2.5.29.17', '0500')]] }, 'intermediate-san'))
-  test('a critical NULL SAN on the root is not checked', () =>
-    accepts({ root: [caBasic(2), rawExtension('2.5.29.17', '0500')] }))
+  test('a critical NULL SAN on intermediate[1] is certificate-encoding', () =>
+    rejects({ intermediates: [[caBasic(0)], [caBasic(1), rawExtension('2.5.29.17', '0500')]] }, 'certificate-encoding'))
+  test('a critical NULL SAN on the root is certificate-encoding', () =>
+    rejects({ root: [caBasic(2), rawExtension('2.5.29.17', '0500')] }, 'certificate-encoding'))
 })
 
 describe('leaf SAN names', () => {
@@ -991,7 +1005,7 @@ describe('leaf SAN names', () => {
       extnValue: new OctetString(tlv(0x30, Buffer.concat(names.map((name) => tlv(0x82, Buffer.from(name)))))),
     })
   }
-  // RFC 5280 preferred name syntax (PROFILE.md "DNS names"): stricter than webpki, which allows `_`.
+  // PROFILE.md "DNS names": as webpki reads them, with `_` and a leading `*` label.
   const label60 = 'a'.repeat(60)
   const label63 = 'a'.repeat(63)
   test.each([
@@ -1003,8 +1017,8 @@ describe('leaf SAN names', () => {
     `${'a'.repeat(64)}.${HOST}`,
     `${[label60, label60, label60, label60].join('.')}.${HOST}`,
     `${[label63, label63, label63, 'a'.repeat(43)].join('.')}.${HOST}`,
-    `a_b.${HOST}`,
-    `*.${HOST}`,
+    `*.*.${HOST}`,
+    `a*.${HOST}`,
     `a b.${HOST}`,
     `\u00e9.${HOST}`,
   ])('a SAN entry %s is rejected', (name) => rejects({ leaf: [eku(CODE_SIGNING), san(HOST, name)] }, 'leaf-san'))
@@ -1013,6 +1027,8 @@ describe('leaf SAN names', () => {
     `A-B.${HOST}`,
     `${label63}.${HOST}`,
     `${[label63, label63, label63, 'a'.repeat(42)].join('.')}.${HOST}`,
+    `a_b.${HOST}`,
+    `*.${HOST}`,
   ])('a SAN entry %s is accepted', (name) => accepts({ leaf: [eku(CODE_SIGNING), san(HOST, name)] }))
   test('a SAN with the host and a second valid name is accepted', () =>
     accepts({ leaf: [eku(CODE_SIGNING), san(HOST, `api.${HOST}`)] }))
@@ -1053,7 +1069,7 @@ describe('strict DER', () => {
 })
 
 describe('each layer on its own', () => {
-  // A SET keeps its order through the schema round trip, so only the strict DER reader rejects an unsorted one.
+  // As in webpki, a name RDN SET can be in any order.
   const subject = (...names: [string, string][]) =>
     new Name([
       new RelativeDistinguishedName(
@@ -1066,12 +1082,7 @@ describe('each layer on its own', () => {
   const ORGANIZATION = '2.5.4.10'
   test.each([
     ['in DER order is accepted', [ORGANIZATION, 'x'], [COMMON_NAME, 'response signing leaf'], { ok: true }],
-    [
-      'out of DER order is rejected (strict DER only)',
-      [COMMON_NAME, 'response signing leaf'],
-      [ORGANIZATION, 'x'],
-      ENCODING_REJECT,
-    ],
+    ['out of DER order is accepted', [COMMON_NAME, 'response signing leaf'], [ORGANIZATION, 'x'], { ok: true }],
   ] as const)('a leaf subject RDN SET %s', async (_name, first, second, expected) => {
     expect(
       await verify({}, (nodes) => {
@@ -1081,15 +1092,15 @@ describe('each layer on its own', () => {
       })
     ).toMatchObject(expected)
   })
-  // The DER reader accepts an explicit DEFAULT value; only the schema round trip rejects it.
-  test('an explicit default critical FALSE on the leaf SKI extension is rejected (round trip only)', async () => {
+  // As in webpki, an encoded critical FALSE is accepted, although DER leaves out a default value.
+  test('an explicit default critical FALSE on the leaf SKI extension is accepted', async () => {
     expect(
       await verify({}, (nodes) => {
         const ski = Buffer.from(nodes.leaf.ski).toString('hex')
         // 04 16 04 14 <20-byte SKI> becomes 01 01 00 04 13 04 11 <17-byte SKI>: same length, valid DER, not canonical.
         patchLeaf(nodes, `0603551d0e04160414${ski}`, `0603551d0e01010004130411${ski.slice(0, 34)}`)
       })
-    ).toEqual(ENCODING_REJECT)
+    ).toMatchObject({ ok: true })
   })
 })
 
@@ -1115,7 +1126,7 @@ describe('browser codes and the reference order', () => {
     }
   })
   test('with several roots, the path ends at the root that the chain reaches, in either order', async () => {
-    const nodes = chain({ root: [caBasic(2), eku(PRIVATE_EKU)] })
+    const nodes = chain({ rootRemove: ['2.5.29.35'] })
     const other = b64(chain().root)
     for (const roots of [
       [other, b64(nodes.root)],
@@ -1129,7 +1140,7 @@ describe('browser codes and the reference order', () => {
           NOW,
           AT_NOW
         )
-      ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'root-eku' })
+      ).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'key-identifier' })
     }
   })
 })
@@ -1176,25 +1187,51 @@ describe('names and DER bounds of the reference reader (ci/response_signing_cert
     const content = '0500'.repeat(count)
     return `3082${(content.length / 2).toString(16).padStart(4, '0')}${content}`
   }
-  const privateExtension = (hex: string) =>
+  const tlvHex = (tag: string, hex: string) => {
+    const size = hex.length / 2
+    const length =
+      size < 128
+        ? size.toString(16).padStart(2, '0')
+        : size < 256
+          ? `81${size.toString(16)}`
+          : `82${size.toString(16).padStart(4, '0')}`
+    return `${tag}${length}${hex}`
+  }
+  /**
+   * A leaf SAN with the host and an otherName that holds `hex`. The reader counts the SAN SEQUENCE, the dNSName and the
+   * otherName: `hex` starts at depth 2, and has 509 nodes at most.
+   */
+  const sanWith = (hex: string) =>
     new Extension({
-      extnID: '1.3.6.1.4.1.99999.2',
+      extnID: '2.5.29.17',
       critical: false,
-      extnValue: new OctetString(Buffer.from(hex, 'hex')),
+      extnValue: new OctetString(
+        Buffer.from(tlvHex('30', tlvHex('82', Buffer.from(HOST).toString('hex')) + tlvHex('a0', hex)), 'hex')
+      ),
     })
-  test('a noncritical extension value nested to depth 24 is accepted', () =>
-    accepts({ leaf: [eku(CODE_SIGNING), privateExtension(nested(25))] }))
-  test('a noncritical extension value nested to depth 25 is certificate-encoding', () =>
-    rejects({ leaf: [eku(CODE_SIGNING), privateExtension(nested(26))] }, 'certificate-encoding'))
-  test('a noncritical extension value of 400 nodes is accepted', () =>
-    accepts({ leaf: [eku(CODE_SIGNING), privateExtension(sequenceOfNulls(399))] }))
-  test('a noncritical extension value of 512 nodes is accepted', () =>
-    accepts({ leaf: [eku(CODE_SIGNING), privateExtension(sequenceOfNulls(511))] }))
-  test('a noncritical extension value of 513 nodes is certificate-encoding', () =>
-    rejects({ leaf: [eku(CODE_SIGNING), privateExtension(sequenceOfNulls(512))] }, 'certificate-encoding'))
+  test('a leaf SAN value nested to depth 24 is accepted', () =>
+    accepts({ leaf: [eku(CODE_SIGNING), sanWith(nested(23))] }))
+  test('a leaf SAN value nested to depth 25 is certificate-encoding', () =>
+    rejects({ leaf: [eku(CODE_SIGNING), sanWith(nested(24))] }, 'certificate-encoding'))
+  test('a leaf SAN value of 512 nodes is accepted', () =>
+    accepts({ leaf: [eku(CODE_SIGNING), sanWith(sequenceOfNulls(508))] }))
+  test('a leaf SAN value of 513 nodes is certificate-encoding', () =>
+    rejects({ leaf: [eku(CODE_SIGNING), sanWith(sequenceOfNulls(509))] }, 'certificate-encoding'))
+  // libdd-rc does not read the value of an extension that it does not know: any bytes are accepted there.
+  test('a noncritical private extension value of 513 nodes is accepted', () =>
+    accepts({
+      leaf: [
+        eku(CODE_SIGNING),
+        new Extension({
+          extnID: '1.3.6.1.4.1.99999.2',
+          critical: false,
+          extnValue: new OctetString(Buffer.from(sequenceOfNulls(512), 'hex')),
+        }),
+      ],
+    }))
 })
 
-describe('strict DER in a noncritical private extension value (PROFILE.md Check order 2.1)', () => {
+describe('a noncritical private extension value is not read (PROFILE.md "Chain and certificate rules")', () => {
   const privateValue = (hex: string) =>
     new Extension({
       extnID: '1.3.6.1.4.1.99999.3',
@@ -1206,9 +1243,7 @@ describe('strict DER in a noncritical private extension value (PROFILE.md Check 
     ['a long-form length below 128 (30 81 02)', '3081020500'],
     ['a long-form length with a leading zero octet (30 82 00 80)', `30820080${'0500'.repeat(64)}`],
     ['a high-tag-number form (1f 01 00)', '30031f0100'],
-  ])('%s is certificate-encoding', (_name, hex) =>
-    rejects({ leaf: [eku(CODE_SIGNING), privateValue(hex)] }, 'certificate-encoding')
-  )
+  ])('%s is accepted', (_name, hex) => accepts({ leaf: [eku(CODE_SIGNING), privateValue(hex)] }))
 })
 
 describe('check order (PROFILE.md Check order 2.4, 6 and 7)', () => {
@@ -1229,7 +1264,7 @@ describe('check order (PROFILE.md Check order 2.4, 6 and 7)', () => {
   test('certificate-time is checked before certificate-serial', async () => {
     const nodes = chain()
     nodes.leaf = resign(nodes.leaf, nodes.intermediates[0].privateKey, (tbs) => {
-      tbs.serialNumber = new Uint8Array([0]).buffer
+      tbs.serialNumber = new Uint8Array(21).fill(1).buffer
     })
     expect(await verifyNodes(nodes)).toEqual({ ok: false, reason: 'invalid-certificate', rule: 'certificate-serial' })
     expect(await verifyNodes(nodes, BEFORE_EVERY_NOT_BEFORE)).toEqual({
@@ -1238,11 +1273,6 @@ describe('check order (PROFILE.md Check order 2.4, 6 and 7)', () => {
       rule: 'certificate-time',
     })
   })
-  test('intermediate-path-length is checked before intermediate-key-usage', () =>
-    rejects(
-      { intermediates: [[caBasic(0)], [caBasic(0), rawExtension('2.5.29.15', '03020780')]] },
-      'intermediate-path-length'
-    ))
 })
 
 // libdd-rc has one set of roots: the path ends at the root whose SKI is the next AKI, and no other root is checked.
@@ -1257,7 +1287,7 @@ describe('several bundled roots', () => {
     )
   test('a root off the path that fails its own profile is not checked', async () => {
     const nodes = chain()
-    const badRoot = forge(templates.root, 'self', [caBasic(2), eku(PRIVATE_EKU)])
+    const badRoot = forge(templates.root, 'self', [caBasic(2), rawExtension('1.3.6.1.4.1.99999.2', '0500')])
     expect(await run(nodes, [b64(badRoot), b64(nodes.root)])).toMatchObject({
       ok: true,
       anchorKey: pin(nodes.root.der),
