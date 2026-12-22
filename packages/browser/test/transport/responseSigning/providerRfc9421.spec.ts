@@ -6,6 +6,7 @@ import { TextDecoder, TextEncoder } from 'node:util'
 import * as browserCore from '@datadog/browser-core'
 import { display } from '@datadog/browser-core'
 import { ProviderStatus } from '@openfeature/web-sdk'
+import { IndexedDBFlagsCache } from '../../../src/cache/indexeddb-flags-cache'
 import type { DebugLogger } from '../../../src/debug'
 import type { FlaggingInitConfiguration } from '../../../src/domain/configuration'
 import { DatadogProvider } from '../../../src/openfeature/provider'
@@ -179,6 +180,40 @@ test('required uses applyImmediately without a warning when CONFIGURATION select
   const subject = provider('required', { configurationLoadingPolicy: { clientReadyOn: 'CONFIGURATION' } })
   expect(subject['configuration']?.backgroundUpdates).toBe('applyImmediately')
   expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('backgroundUpdates'))
+})
+
+test('observe returns to the newest stored flags of a context, not to the older ones with a proof', async () => {
+  const saved = new Map<string, string>()
+  jest
+    .spyOn(IndexedDBFlagsCache.prototype, 'get')
+    .mockImplementation(async (ctx) => JSON.parse(saved.get(JSON.stringify(ctx)) ?? 'null') ?? undefined)
+  jest
+    .spyOn(IndexedDBFlagsCache.prototype, 'set')
+    .mockImplementation((flags, ctx) => void saved.set(JSON.stringify(ctx), JSON.stringify(flags)))
+  const off = payload.replace('"variationValue":true', '"variationValue":false')
+  const other = { targetingKey: 'user-456' }
+  const unsigned = (signed: ReturnType<typeof signResponse>) => {
+    signed.headers.delete('signature')
+    signed.headers.delete('signature-input')
+  }
+  global.fetch = edge({ now: FIXTURE_NOW + 70 }, unsigned)
+    .mockImplementationOnce(edge())
+    .mockImplementationOnce(edge({ now: FIXTURE_NOW + 60, body: off }))
+  const subject = provider('observe', { backgroundUpdates: 'applyOnNextLaunch' })
+  await subject.initialize(context)
+  jest.mocked(Date.now).mockReturnValue((FIXTURE_NOW + 60) * 1000)
+  await subject.onContextChange(context, { ...context })
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
+  jest.mocked(Date.now).mockReturnValue((FIXTURE_NOW + 70) * 1000)
+  await subject.onContextChange(context, other)
+  global.fetch = jest.fn(async () => {
+    throw new TypeError('Failed to fetch')
+  })
+  await subject.onContextChange(other, { ...context })
+  expect(subject.resolveBooleanEvaluation('critical', true, {}, logger)).toMatchObject({
+    value: false,
+    variant: 'on',
+  })
 })
 
 test('observe falls back to the stored flags that replaced expired ones, not to the expired proof', async () => {

@@ -234,15 +234,21 @@ Past `staleAfter`:
 - From `READY`, the provider changes to `STALE` and emits `PROVIDER_STALE` one time. It logs one info message.
 - During a context change, the status stays `RECONCILING`, and the provider emits no `PROVIDER_STALE`. Evaluations can
   still return `STALE`. When the change ends, the status comes from the result: `READY` for a response younger than
-  `staleAfter`, and `STALE` for an older response or for a fallback after a failed fetch.
+  `staleAfter`, and `STALE` for an older response or for a fallback after a failed fetch. If the page keeps its flags
+  and stores the response (`backgroundUpdates: 'applyOnNextLaunch'`), the age of the flags in use decides the status.
 - A response that arrives already past `staleAfter`, but younger than `expireAfter`, is installed and cached. The
   initialize or context change call succeeds, and the provider changes to `STALE`.
 - After a failed refresh, the provider is already `STALE` while it serves the previous flags. Those flags keep their
   reason until they reach `staleAfter`, and then return `STALE`. The provider emits no new event.
-- Only a new response younger than `staleAfter` restores `READY`. With `backgroundUpdates: 'applyOnNextLaunch'`, a
-  response that is only stored does not.
+- Once the flags in use are past `staleAfter`, only newer flags that replace them restore `READY`. A response that is
+  only stored does not. If the provider is `STALE` only because a refresh failed, the next successful response restores
+  `READY`, also when it is only stored.
 
 Past `expireAfter`:
+
+With `backgroundUpdates: 'applyOnNextLaunch'`, the provider first looks for the newest response that it stored for the
+same context while the page was open. If that response has not expired, it replaces the flags in use, and the provider
+emits `PROVIDER_CONFIGURATION_CHANGED`. Otherwise, and with `'applyImmediately'`:
 
 - The provider changes to `ERROR`, emits `PROVIDER_ERROR`, and returns default values with reason `ERROR` and error code
   `GENERAL`. This also happens while a refresh is still in flight. A new successful response restores `READY`, or
@@ -296,6 +302,8 @@ const provider = new DatadogProvider({
   changes made on the server reach the application at the first initialization or context change after the stored flags
   reach `refetchAfter`. Until then, `setContext` with the same context does not refresh the flags.
 - Flags used this way have status `READY`.
+- With `backgroundUpdates: 'applyOnNextLaunch'`, `refetchAfter` counts from the newest stored response. The page still
+  keeps its flags, and their own age decides the status, so it can be `STALE` although no request is sent.
 - Before it sends a request, the provider can read the persisted cache to look for flags to reuse. It waits for that
   read for at most 100 ms. When no stored flags can be used, this wait delays the request.
 - The provider fetches as usual when it has no flags for the context, when the stored flags have no fetch time or a

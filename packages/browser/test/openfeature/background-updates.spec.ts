@@ -31,8 +31,11 @@ describe('background updates', () => {
     configurationFromString(
       JSON.stringify({ version: 1, precomputed: { response: payload(value), context: ctx, fetchedAt } })
     )
-  const response = (value: string) =>
-    new Response(payload(value, 1), { status: 200, headers: { 'content-type': 'application/vnd.api+json' } })
+  const response = (value: string, createdAtOffset = 1) =>
+    new Response(payload(value, createdAtOffset), {
+      status: 200,
+      headers: { 'content-type': 'application/vnd.api+json' },
+    })
 
   let providers: DatadogProvider[]
   let requests: Array<{ resolve: (value: Response) => void; reject: (reason: unknown) => void }>
@@ -489,6 +492,18 @@ describe('background updates', () => {
     expect(value(provider)).toBe('blue')
   })
 
+  it('applies a token response over stored flags of an earlier version', async () => {
+    const { provider } = createWithClock({})
+    jest.mocked(IndexedDBFlagsCache.prototype.get).mockResolvedValue(stored('red'))
+    const started = provider.initialize(context)
+    await flush()
+    requests[0].reject(new TypeError('Failed to fetch'))
+    await started
+    expect(value(provider)).toBe('red')
+    await update(provider, { ...context, dd_assignment_token: 'token' }, 'blue')
+    expect(value(provider)).toBe('blue')
+  })
+
   it('counts refetchAfter from the stored response', async () => {
     const { provider } = createWithClock({ refetchAfter: 1000, staleAfter: 1500 })
     await update(provider, context, 'blue', true)
@@ -641,6 +656,64 @@ describe('background updates', () => {
       await change
       expect(value(provider)).toBe('yellow')
       expect(provider.status).toBe(ProviderStatus.READY)
+    })
+
+    it('requests the stored flags again after an assignment token was rejected', async () => {
+      const { provider } = await start({ refetchAfter: 550 })
+      await fail(provider, { ...context, dd_assignment_token: 'bad' }, unauthorized())
+      jest.advanceTimersByTime(500)
+      expect(value(provider)).toBe('green')
+      const sent = requests.length
+      await update(provider, context, 'yellow')
+      expect(requests).toHaveLength(sent + 1)
+    })
+
+    it('stays READY when a reuse of the stored flags followed a failed refresh', async () => {
+      const { provider } = await start({ refetchAfter: 550 })
+      await fail(provider, { ...context, dd_assignment_token: 'token' }, new TypeError('Failed to fetch'))
+      expect(provider.status).toBe(ProviderStatus.STALE)
+      const sent = requests.length
+      await provider.onContextChange({}, context)
+      expect(requests).toHaveLength(sent)
+      expect(provider.status).toBe(ProviderStatus.READY)
+      jest.advanceTimersByTime(500)
+      expect(value(provider)).toBe('green')
+      expect(provider.status).toBe(ProviderStatus.READY)
+    })
+
+    it.each([
+      ['clears', 2, 1],
+      ['does not clear', 1, 0],
+    ])('%s exposure deduplication when createdAt moves to %d', async (_name, createdAtOffset, calls) => {
+      const { provider } = createWithClock({ expireAfter: 1000 })
+      const clear = jest.spyOn(provider['exposureCache']!, 'clear')
+      await update(provider, context, 'blue', true)
+      jest.advanceTimersByTime(600)
+      const refresh = provider.onContextChange({}, context)
+      await flush()
+      requests[1].resolve(response('green', createdAtOffset))
+      await refresh
+      expect(clear).not.toHaveBeenCalled()
+      jest.advanceTimersByTime(500)
+      expect(value(provider)).toBe('green')
+      expect(clear).toHaveBeenCalledTimes(calls)
+    })
+
+    it.each(['setContext', 'clearCachedData'])('emits no Ready when a change handler calls %s', async (call) => {
+      const { provider, events } = await start({ staleAfter: 700 })
+      jest.advanceTimersByTime(200)
+      expect(provider.status).toBe(ProviderStatus.STALE)
+      let handled = false
+      provider.events.addHandler(ProviderEvents.ConfigurationChanged, () => {
+        if (handled) return
+        handled = true
+        if (call === 'setContext') void provider.onContextChange(context, { targetingKey: 'user-2' }).catch(() => {})
+        else void provider.clearCachedData()
+      })
+      jest.advanceTimersByTime(300)
+      expect(handled).toBe(true)
+      expect(events).toContain(ProviderEvents.ConfigurationChanged)
+      expect(events).not.toContain(ProviderEvents.Ready)
     })
 
     it('does not use the stored flags of a previous user', async () => {
