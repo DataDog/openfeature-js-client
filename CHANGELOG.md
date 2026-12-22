@@ -11,7 +11,7 @@
 **Features:**
 
 - Add `clearCachedData()` to `DatadogProvider`. It deletes the flags that the provider stores in IndexedDB for every evaluation context of its client token, and its exposure deduplication cache. It also removes the flags from memory, and evaluations return defaults with `PROVIDER_NOT_READY` until the next context update. Add the static `DatadogProvider.clearAllCachedData()`, which deletes the stored data of all client tokens without a provider instance. Use them on logout or account deletion ([#525](https://github.com/DataDog/openfeature-js-client/pull/525)) [BROWSER]
-- Add the `backgroundUpdates` option to `DatadogProvider`. With `'applyOnNextLaunch'`, a page keeps the flags in use for the same evaluation context, and the fetched flags apply from the next page load. A flag that you turn off stays on in pages that are already open. The default, `'applyImmediately'`, does not change the current behavior [BROWSER]
+- Add the `backgroundUpdates` option to `DatadogProvider`. With `'applyOnNextLaunch'`, a page keeps the flags in use for the same evaluation context, and the fetched flags apply from the next page load. A flag that you turn off stays on in pages that are already open. The default, `'applyImmediately'`, does not change the current behavior ([#556](https://github.com/DataDog/openfeature-js-client/pull/556)) [BROWSER]
 
 **Performance:**
 
