@@ -174,6 +174,22 @@ test('required applies each refresh with applyOnNextLaunch, so a new proof exten
   expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
 })
 
+test('observe falls back to the stored flags that replaced expired ones, not to the expired proof', async () => {
+  global.fetch = edge({ now: FIXTURE_NOW + 60 }).mockImplementationOnce(edge())
+  const subject = provider('observe', { backgroundUpdates: 'applyOnNextLaunch', expireAfter: 100_000 })
+  await subject.initialize(context)
+  jest.mocked(Date.now).mockReturnValue((FIXTURE_NOW + 60) * 1000)
+  await subject.onContextChange(context, { ...context })
+  jest.mocked(Date.now).mockReturnValue((FIXTURE_NOW + 101) * 1000)
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
+  global.fetch = jest.fn(async () => {
+    throw new TypeError('Failed to fetch')
+  })
+  await subject.onContextChange(context, { ...context })
+  expect(subject.status).toBe(ProviderStatus.STALE)
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
+})
+
 test('required serves the verified flags for at most the 300 s proof window, with no timer', async () => {
   global.fetch = edge()
   const subject = provider('required')

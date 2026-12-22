@@ -300,4 +300,305 @@ describe('background updates', () => {
     expect(requests).toHaveLength(2)
     expect(value(provider)).toBe('red')
   })
+
+  const FETCH = { configurationLoadingPolicy: ConfigurationLoadingPolicy.DEFAULT }
+  const createWithClock = (extra: Partial<FlaggingInitConfiguration>) => {
+    const now = Date.now()
+    jest.useFakeTimers({ now, doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'] })
+    const provider = create({ ...FETCH, ...extra })
+    jest.spyOn(provider['tracking'], 'initialize').mockResolvedValue(undefined)
+    // An IndexedDB read would wait for the fake timers.
+    jest.spyOn(IndexedDBFlagsCache.prototype, 'get').mockResolvedValue(undefined)
+    return { provider, now }
+  }
+
+  it('applies the response when the flags expired by the device clock before the timer ran', async () => {
+    const { provider, now } = createWithClock({ expireAfter: 1000 })
+    await update(provider, context, 'blue', true)
+    jest.setSystemTime(now + 2000)
+    await update(provider, context, 'green')
+    // Installed by the update, not later by the evaluation.
+    expect(provider['deferred']).toBeUndefined()
+    expect(value(provider)).toBe('green')
+  })
+
+  it('applies the response after close when the flags expired and the clock was set back', async () => {
+    const { provider, now } = createWithClock({ expireAfter: 1000 })
+    await update(provider, context, 'blue', true)
+    await provider.onClose()
+    jest.advanceTimersByTime(2000)
+    jest.setSystemTime(now)
+    await update(provider, context, 'green', true)
+    expect(value(provider)).toBe('green')
+  })
+
+  it('applies the response after an evaluation found expired flags and the clock was set back', async () => {
+    const { provider, now } = createWithClock({ expireAfter: 1000 })
+    await update(provider, context, 'blue', true)
+    jest.setSystemTime(now + 2000)
+    expect(value(provider)).toBe('default')
+    jest.setSystemTime(now)
+    await update(provider, context, 'green')
+    expect(provider.status).toBe(ProviderStatus.READY)
+    expect(value(provider)).toBe('green')
+  })
+
+  it('becomes STALE when kept flags passed staleAfter before the timer ran', async () => {
+    const { provider, now } = createWithClock({ staleAfter: 1000 })
+    await update(provider, context, 'blue', true)
+    jest.setSystemTime(now + 2000)
+    await update(provider, context, 'green')
+    expect(provider.status).toBe(ProviderStatus.STALE)
+    expect(provider['staleReached']).toBe(true)
+    expect(value(provider)).toBe('blue')
+  })
+
+  it('stays STALE when the clock is set back after staleAfter', async () => {
+    const { provider, now } = createWithClock({ staleAfter: 1000 })
+    await update(provider, context, 'blue', true)
+    jest.advanceTimersByTime(1100)
+    expect(provider.status).toBe(ProviderStatus.STALE)
+    jest.setSystemTime(now)
+    await update(provider, context, 'green')
+    expect(provider.status).toBe(ProviderStatus.STALE)
+  })
+
+  it('does not use same-subject fallback after a refreshed token was stored', async () => {
+    const provider = create({ initialFlagsConfiguration: stored() })
+    await provider.initialize(context)
+    await flush()
+    await update(provider, { ...context, dd_assignment_token: 'token-1' }, 'blue')
+    await update(provider, { ...context, dd_assignment_token: 'token-2' }, 'green')
+    expect(value(provider)).toBe('blue')
+    const failed = expect(provider.onContextChange(context, { ...context, plan: 'basic' })).rejects.toThrow()
+    await flush()
+    requests[requests.length - 1].reject(new TypeError('Failed to fetch'))
+    await failed
+    expect(provider.status).toBe(ProviderStatus.ERROR)
+  })
+
+  it('does not complete a newer update when a superseded response is stored', async () => {
+    const other = { ...context, targetingKey: 'user-2' }
+    const provider = create(FETCH)
+    await update(provider, context, 'blue', true)
+    const newer: Promise<void>[] = []
+    jest.spyOn(provider['flagsCache']!, 'set').mockImplementationOnce(() => {
+      newer.push(provider.onContextChange(context, other))
+    })
+    const older = provider.onContextChange(context, { ...context })
+    await flush()
+    requests[1].resolve(response('green'))
+    await settle()
+    expect(provider.status).toBe(ProviderStatus.RECONCILING)
+    newer.push(provider.onContextChange(context, { ...other }))
+    await flush()
+    expect(requests).toHaveLength(3)
+    requests[2].resolve(response('yellow'))
+    await Promise.all([older, ...newer])
+    expect(value(provider)).toBe('yellow')
+  })
+
+  it('reports a ready initialization when a new initialize keeps the flags', async () => {
+    const provider = create(FETCH)
+    await update(provider, context, 'blue', true)
+    await provider.onClose()
+    const started = provider.initialize(context)
+    const settled = jest.spyOn(provider['lifecycleTelemetry']!, 'settle')
+    await flush()
+    requests[1].resolve(response('green'))
+    await started
+    expect(value(provider)).toBe('blue')
+    expect(settled).toHaveBeenCalledWith('ready')
+  })
+  const unauthorized = () =>
+    new Response(JSON.stringify({ errors: [{ code: 'ASSIGNMENT_AUTHORIZATION_FAILED' }] }), { status: 401 })
+  const fail = async (provider: DatadogProvider, ctx: object, answer: Response | Error) => {
+    const sent = requests.length
+    const done = provider.onContextChange({}, ctx as never).catch(() => {})
+    await flush()
+    if (answer instanceof Response) requests[sent].resolve(answer)
+    else requests[sent].reject(answer)
+    await done
+    await flush()
+  }
+  const contextless = () => {
+    const config = stored('generic')
+    delete (config.precomputed as { context?: unknown }).context
+    return config
+  }
+
+  it('applies the response over initial flags that have no context', async () => {
+    const provider = create({ initialFlagsConfiguration: contextless() })
+    await provider.initialize(context)
+    expect(value(provider)).toBe('generic')
+    requests[0].resolve(response('blue'))
+    await settle()
+    expect(value(provider)).toBe('blue')
+    const other = create({ ...FETCH, initialFlagsConfiguration: contextless() })
+    const start = other.initialize(context)
+    await flush()
+    requests[1].reject(new TypeError('Failed to fetch'))
+    await start
+    await update(other, { targetingKey: 'user-2' }, 'green')
+    expect(value(other)).toBe('green')
+    expect(other['evaluationContext']).toEqual({ targetingKey: 'user-2' })
+  })
+
+  it('applies the response for a valid token after a rejected one', async () => {
+    const provider = create(FETCH)
+    await update(provider, context, 'blue', true)
+    await fail(provider, { ...context, dd_assignment_token: 'bad' }, unauthorized())
+    expect(value(provider)).toBe('blue')
+    await update(provider, { ...context, dd_assignment_token: 'good' }, 'green')
+    expect(value(provider)).toBe('green')
+  })
+
+  it('applies the response over stored flags that may come from a token download of an earlier version', async () => {
+    jest.spyOn(IndexedDBFlagsCache.prototype, 'get').mockResolvedValue(stored())
+    const provider = create(FETCH)
+    const start = provider.initialize(context)
+    await flush()
+    requests[0].reject(new TypeError('Failed to fetch'))
+    await start
+    expect(value(provider)).toBe('red')
+    await update(provider, context, 'blue')
+    expect(value(provider)).toBe('blue')
+  })
+
+  it('counts refetchAfter from the stored response', async () => {
+    const { provider } = createWithClock({ refetchAfter: 1000, staleAfter: 1500 })
+    await update(provider, context, 'blue', true)
+    jest.advanceTimersByTime(1600)
+    await update(provider, context, 'green')
+    expect(requests).toHaveLength(2)
+    jest.advanceTimersByTime(900)
+    await provider.onContextChange(context, { ...context })
+    expect(requests).toHaveLength(2)
+    expect(value(provider)).toBe('blue')
+    expect(provider.status).toBe(ProviderStatus.STALE)
+    jest.advanceTimersByTime(200)
+    await update(provider, context, 'yellow')
+    expect(requests).toHaveLength(3)
+  })
+
+  it('reuses the stored response age after a rejection and an accepted request without a token', async () => {
+    const { provider } = createWithClock({ refetchAfter: 1000 })
+    await update(provider, context, 'blue', true)
+    jest.advanceTimersByTime(1100)
+    await fail(provider, context, unauthorized())
+    await update(provider, context, 'green')
+    expect(value(provider)).toBe('blue')
+    await provider.onContextChange(context, { ...context })
+    expect(requests).toHaveLength(3)
+  })
+
+  describe('when the flags in use expire after a stored response', () => {
+    const start = async (extra: Partial<FlaggingInitConfiguration> = {}) => {
+      const created = createWithClock({ expireAfter: 1000, ...extra })
+      await update(created.provider, context, 'blue', true)
+      jest.advanceTimersByTime(600)
+      await update(created.provider, context, 'green')
+      expect(value(created.provider)).toBe('blue')
+      const events: string[] = []
+      for (const event of [
+        ProviderEvents.ConfigurationChanged,
+        ProviderEvents.Ready,
+        ProviderEvents.Stale,
+        ProviderEvents.Error,
+      ] as const)
+        created.provider.events.addHandler(event, () => void events.push(event))
+      return { ...created, events }
+    }
+
+    it('uses the stored flags at once, until they expire too', async () => {
+      const { provider, events } = await start()
+      jest.advanceTimersByTime(500)
+      expect(events).toEqual([ProviderEvents.ConfigurationChanged])
+      expect(provider.status).toBe(ProviderStatus.READY)
+      expect(value(provider)).toBe('green')
+      expect(requests).toHaveLength(2)
+      jest.advanceTimersByTime(600)
+      expect(provider.status).toBe(ProviderStatus.ERROR)
+      expect(value(provider)).toBe('default')
+    })
+
+    it('uses the stored flags in the evaluation that finds the expiry', async () => {
+      const { provider, now } = await start()
+      jest.setSystemTime(now + 1100)
+      expect(value(provider)).toBe('green')
+    })
+
+    it('does not extend the stored flags when the clock is set back', async () => {
+      const { provider, now } = await start()
+      jest.setSystemTime(now)
+      jest.advanceTimersByTime(500)
+      expect(value(provider)).toBe('green')
+      jest.advanceTimersByTime(600)
+      expect(value(provider)).toBe('default')
+    })
+
+    it('does not use stored flags that expired before the timer ran', async () => {
+      const { provider, now } = await start()
+      jest.setSystemTime(now + 5000)
+      expect(value(provider)).toBe('default')
+      expect(provider.status).toBe(ProviderStatus.ERROR)
+    })
+
+    it('stays STALE after a later failed refresh', async () => {
+      const { provider, events } = await start()
+      await fail(provider, context, new TypeError('Failed to fetch'))
+      jest.advanceTimersByTime(500)
+      expect(value(provider)).toBe('green')
+      expect(provider.status).toBe(ProviderStatus.STALE)
+      expect(events).not.toContain(ProviderEvents.Error)
+    })
+
+    it('returns from STALE to READY when the stored flags are younger than staleAfter', async () => {
+      const { provider, events } = await start({ staleAfter: 700 })
+      jest.advanceTimersByTime(200)
+      expect(provider.status).toBe(ProviderStatus.STALE)
+      jest.advanceTimersByTime(300)
+      expect(provider.status).toBe(ProviderStatus.READY)
+      expect(events).toEqual([ProviderEvents.Stale, ProviderEvents.ConfigurationChanged, ProviderEvents.Ready])
+      jest.advanceTimersByTime(300)
+      expect(provider.status).toBe(ProviderStatus.STALE)
+      expect(value(provider)).toBe('green')
+    })
+
+    it('uses the stored flags when a new initialize fails after close', async () => {
+      const { provider } = await start()
+      await provider.onClose()
+      jest.advanceTimersByTime(500)
+      const started = provider.initialize(context)
+      await flush()
+      requests[2].reject(new TypeError('Failed to fetch'))
+      await started
+      expect(value(provider)).toBe('green')
+      expect(provider.status).toBe(ProviderStatus.STALE)
+    })
+
+    it('does not use the stored flags of a previous user', async () => {
+      const { provider, now } = await start({
+        configurationLoadingPolicy: ConfigurationLoadingPolicy.create('CONFIGURATION'),
+      })
+      // The flags of user-2 expire at 800 ms, before the stored flags of user-1.
+      const other = { targetingKey: 'user-2' }
+      const cached = Object.assign(stored('yellow', other, now - 200), { assignmentAuthorized: false })
+      jest.mocked(IndexedDBFlagsCache.prototype.get).mockResolvedValue(cached)
+      await provider.onContextChange(context, other)
+      expect(value(provider)).toBe('yellow')
+      jest.advanceTimersByTime(300)
+      expect(value(provider)).toBe('default')
+      expect(provider.status).toBe(ProviderStatus.ERROR)
+    })
+
+    it('does not use the stored flags after clearCachedData', async () => {
+      const { provider } = await start()
+      // The IndexedDB part does not complete with fake timers. The flags in memory are removed synchronously.
+      void provider.clearCachedData()
+      jest.advanceTimersByTime(500)
+      await fail(provider, context, new TypeError('Failed to fetch'))
+      expect(value(provider)).toBe('default')
+    })
+  })
 })

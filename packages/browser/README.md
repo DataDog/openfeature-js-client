@@ -88,13 +88,19 @@ const provider = new DatadogProvider({
 ```
 
 - `'applyImmediately'` (default): fetched flags replace the flags in use.
-- `'applyOnNextLaunch'`: fetched flags are stored and used from the next page load.
+- `'applyOnNextLaunch'`: fetched flags are stored for the next page load.
 
-With `'applyOnNextLaunch'`, a flag that you turn off stays on in pages that are already open, and a page can stay
-open for days. Keep the default if a change must reach open pages.
+With `'applyOnNextLaunch'`, a flag that you turn off stays on in open pages, and a page can stay open for days. With
+the `CONFIGURATION` loading policy, it also stays on in the next page, or after a change of context, that starts from
+flags stored before the change. Keep the default if a change must reach users quickly.
 
-Fetched flags still apply at once on a first visit, after the evaluation context changes, and after the flags in use
-expire. With `expireAfter`, the flags in use keep their original age, so they can expire while the page is open.
+- Fetched flags still apply at once when the page has no usable flags for the evaluation context, for example on a
+  first visit.
+- If you pass `initialFlagsConfiguration` for the same context, it is used instead of the stored flags. Pass current
+  flags on each page load, or omit it. Initial flags without a context are replaced by the first response.
+- A stored response does not renew the flags in use. With `staleAfter`, they still become `STALE` at their original
+  age. With `expireAfter`, the page changes to the newest stored flags when the flags in use expire.
+- If the browser cannot store the response, the next page can start from older stored flags.
 
 When `experimentalResponseSigning` has mode `'required'`, the provider always uses `'applyImmediately'`.
 
@@ -228,7 +234,8 @@ Past `staleAfter`:
   initialize or context change call succeeds, and the provider changes to `STALE`.
 - After a failed refresh, the provider is already `STALE` while it serves the previous flags. Those flags keep their
   reason until they reach `staleAfter`, and then return `STALE`. The provider emits no new event.
-- Only a new response younger than `staleAfter` restores `READY`.
+- Only a new response younger than `staleAfter` restores `READY`. With `backgroundUpdates: 'applyOnNextLaunch'`, a
+  response that is only stored does not.
 
 Past `expireAfter`:
 

@@ -139,15 +139,19 @@ export interface FlaggingInitConfiguration
    * (default: 'applyImmediately').
    *
    * - 'applyImmediately': the fetched flags replace the flags in use, and the provider emits `ConfigurationChanged`.
-   * - 'applyOnNextLaunch': the flags in use keep their values until the next page load. The provider stores the
-   *   fetched flags for that page load and does not emit `ConfigurationChanged`.
+   * - 'applyOnNextLaunch': the flags in use keep their values. The provider stores the fetched flags for the next
+   *   page load, and storing them does not emit `ConfigurationChanged`.
    *
-   * With 'applyOnNextLaunch', a flag that you turn off stays on in pages that are already open. A page can stay open
-   * for days. Use 'applyImmediately' if a change must reach open pages.
+   * With 'applyOnNextLaunch', a flag that you turn off stays on in open pages, and a page can stay open for days. With
+   * the CONFIGURATION loading policy, it also stays on in the next page, or after a change of context, that starts from
+   * flags stored before the change. Use 'applyImmediately' if a change must reach users quickly.
    *
-   * In both modes, fetched flags apply at once when no usable flags are in use: on a first visit, after a change of
-   * evaluation context, and after the flags in use expire. `expireAfter` counts from when the flags in use were
-   * fetched, so a stored refresh does not extend it.
+   * In both modes, fetched flags apply at once when no usable flags for the evaluation context are in use. Initial flags
+   * without a context do not count as flags for the context, so the first response replaces them.
+   *
+   * A stored response does not renew the flags in use: `staleAfter` and `expireAfter` count from when the flags in use
+   * were fetched. When they expire, the provider uses the newest stored response, if it has not expired, and emits
+   * `ConfigurationChanged`.
    *
    * `experimentalResponseSigning` with mode 'required' always uses 'applyImmediately': it stores no flags, and the
    * flags in use need the proof of each new response.
