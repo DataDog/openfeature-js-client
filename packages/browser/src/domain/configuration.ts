@@ -110,9 +110,6 @@ export interface FlaggingTrackingInitConfiguration extends InitConfiguration, De
   flagEvaluationTrackingInterval?: number
 }
 
-/** When a fetched configuration replaces flags that are already in use for the same evaluation context. */
-export type BackgroundUpdates = 'applyImmediately' | 'applyOnNextLaunch'
-
 /**
  * Init Configuration for the online Flagging provider.
  */
@@ -131,32 +128,12 @@ export interface FlaggingInitConfiguration
    * Configuration loading policy (default: ConfigurationLoadingPolicy.DEFAULT).
    * CONFIGURATION permits readiness from eligible cached configuration while the refresh continues.
    * Cache matching, staleAfter, expireAfter and refetchAfter retain their existing rules.
+   *
+   * `backgroundUpdates` in the policy selects when fetched flags replace flags that are already in use.
+   * `experimentalResponseSigning` with mode 'required' always uses IMMEDIATE: it stores no flags, and the flags in use
+   * need the proof of each new response.
    */
   configurationLoadingPolicy?: ConfigurationLoadingPolicy
-
-  /**
-   * When a fetched configuration replaces flags that are already in use for the same evaluation context. The default is
-   * 'applyOnNextLaunch' with the CONFIGURATION loading policy, and 'applyImmediately' with FETCH.
-   *
-   * - 'applyImmediately': the fetched flags replace the flags in use, and the provider emits `ConfigurationChanged`.
-   * - 'applyOnNextLaunch': the flags in use keep their values. The provider stores the fetched flags for the next
-   *   page load, and storing them does not emit `ConfigurationChanged`.
-   *
-   * With 'applyOnNextLaunch', a flag that you turn off stays on in open pages, and a page can stay open for days. With
-   * the CONFIGURATION loading policy, it also stays on in the next page, or after a change of context, that starts from
-   * flags stored before the change. Use 'applyImmediately' if a change must reach users quickly.
-   *
-   * In both modes, fetched flags apply at once when no usable flags for the evaluation context are in use. Initial flags
-   * without a context do not count as flags for the context, so the first response replaces them.
-   *
-   * A stored response does not renew the flags in use: `staleAfter` and `expireAfter` count from when the flags in use
-   * were fetched. When they expire, the provider uses the newest stored response, if it has not expired, and emits
-   * `ConfigurationChanged`.
-   *
-   * `experimentalResponseSigning` with mode 'required' always uses 'applyImmediately': it stores no flags, and the
-   * flags in use need the proof of each new response.
-   */
-  backgroundUpdates?: BackgroundUpdates
 
   /**
    * Custom headers to add to the request to the Datadog API.
@@ -199,8 +176,8 @@ export interface FlaggingInitConfiguration
   /**
    * Age in milliseconds at which served flags become stale (default: no limit). The age counts from when the request
    * for the flags was sent, also for flags from the persisted cache. Past this age, evaluations still return the flag
-   * values, with reason STALE, and the provider changes to STALE until newer flags replace them. With `backgroundUpdates:
-   * 'applyOnNextLaunch'`, a stored response does not replace them.
+   * values, with reason STALE, and the provider changes to STALE until newer flags replace them. With
+   * `backgroundUpdates: 'NEXT_LAUNCH'`, a stored response does not replace them.
    * A negative value or NaN is treated as 0. Infinity, or a value that is not a number, means no limit.
    */
   staleAfter?: number
@@ -208,7 +185,7 @@ export interface FlaggingInitConfiguration
   /**
    * Age in milliseconds at which served flags expire (default: no limit). The age counts from when the request for the
    * flags was sent, also for flags from the persisted cache. Past this age, evaluations return default values and the
-   * provider changes to ERROR until a new response arrives. With `backgroundUpdates: 'applyOnNextLaunch'`, the newest
+   * provider changes to ERROR until a new response arrives. With `backgroundUpdates: 'NEXT_LAUNCH'`, the newest
    * stored response for the same context is used instead, if there is one and it is younger than this limit. The provider
    * fetches only at initialization and on context changes, so change the context more often than this limit.
    * A negative value or NaN is treated as 0. Infinity, or a value that is not a number, means no limit.
@@ -246,7 +223,8 @@ export interface FlaggingTrackingConfiguration extends Configuration {
 export interface FlaggingConfiguration extends FlaggingTrackingConfiguration {
   /** Resolved policy for the provider that manages configuration loading. */
   readonly configurationLoadingPolicy: ConfigurationLoadingPolicy
-  readonly backgroundUpdates: BackgroundUpdates
+  /** Resolved from the policy, its default and the signing mode. */
+  readonly backgroundUpdates: NonNullable<ConfigurationLoadingPolicy['backgroundUpdates']>
   responseSigning?: ResponseSigningController
   /** Milliseconds, at least 0. undefined: no limit. */
   staleAfter?: number
@@ -403,21 +381,22 @@ export function validateAndBuildFlaggingConfiguration(
     clientReadyOn === 'CONFIGURATION' ? 'CONFIGURATION' : 'FETCH'
   )
   // FETCH keeps the behavior that it had before this option existed.
-  let backgroundUpdates: BackgroundUpdates =
-    configurationLoadingPolicy.clientReadyOn === 'CONFIGURATION' ? 'applyOnNextLaunch' : 'applyImmediately'
-  const requestedUpdates = initConfiguration.backgroundUpdates
-  if (requestedUpdates === 'applyImmediately' || requestedUpdates === 'applyOnNextLaunch')
-    backgroundUpdates = requestedUpdates
+  let backgroundUpdates: FlaggingConfiguration['backgroundUpdates'] =
+    configurationLoadingPolicy.clientReadyOn === 'CONFIGURATION' ? 'NEXT_LAUNCH' : 'IMMEDIATE'
+  const requestedUpdates = initConfiguration.configurationLoadingPolicy?.backgroundUpdates
+  if (requestedUpdates === 'IMMEDIATE' || requestedUpdates === 'NEXT_LAUNCH') backgroundUpdates = requestedUpdates
   else if (requestedUpdates !== undefined)
-    display.warn(`\`backgroundUpdates\` is not applyImmediately or applyOnNextLaunch, so ${backgroundUpdates} is used.`)
+    display.warn(
+      `\`configurationLoadingPolicy.backgroundUpdates\` is not IMMEDIATE or NEXT_LAUNCH, so ${backgroundUpdates} is used.`
+    )
   // The public option, or the internal field of the integration tests (it also accepts test roots).
   const signingOptions =
     (initConfiguration as FlaggingInitConfiguration & InternalResponseSigningInit).internalResponseSigning ??
     (initConfiguration.experimentalResponseSigning && { mode: initConfiguration.experimentalResponseSigning.mode })
   if (signingOptions?.mode === 'required') {
-    backgroundUpdates = 'applyImmediately'
-    if (requestedUpdates === 'applyOnNextLaunch')
-      display.warn('`backgroundUpdates` is applyImmediately when response signing is required.')
+    backgroundUpdates = 'IMMEDIATE'
+    if (requestedUpdates === 'NEXT_LAUNCH')
+      display.warn('`configurationLoadingPolicy.backgroundUpdates` is IMMEDIATE when response signing is required.')
   }
   const responseSigning = signingOptions
     ? createResponseSigningController(signingOptions, { ...initConfiguration }, debug)

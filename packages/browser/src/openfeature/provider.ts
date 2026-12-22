@@ -158,7 +158,7 @@ export class DatadogProvider extends DatadogProviderBase {
   /** Persisted flags of an earlier version, which does not record whether a token was used. */
   private readonly unmarkedFlags = new WeakSet<FlagsConfiguration>()
   /**
-   * The newest response that `applyOnNextLaunch` stored for the evaluation context of the flags in use, with the
+   * The newest response that `NEXT_LAUNCH` stored for the evaluation context of the flags in use, with the
    * monotonic deadlines of its age limits. It replaces the flags in use when they expire.
    */
   private deferred:
@@ -739,14 +739,14 @@ export class DatadogProvider extends DatadogProviderBase {
   }
 
   /**
-   * Whether `applyOnNextLaunch` keeps the flags in use instead of a response for `context`. It does not keep flags of
+   * Whether `NEXT_LAUNCH` keeps the flags in use instead of a response for `context`. It does not keep flags of
    * another context, flags that are too old, or flags downloaded with a different kind of authorization than this
    * request.
    */
   private keepsFlagsInUse(context: EvaluationContext, assignmentToken: string | undefined): boolean {
     const config = this.flagsConfiguration
     return (
-      this.configuration?.backgroundUpdates === 'applyOnNextLaunch' &&
+      this.configuration?.backgroundUpdates === 'NEXT_LAUNCH' &&
       config !== undefined &&
       // Revision 0 is `initialFlagsConfiguration` before any update installed it: the client was never ready with it.
       this.configurationRevision > 0 &&
@@ -792,7 +792,7 @@ export class DatadogProvider extends DatadogProviderBase {
   }
 
   /**
-   * When the flags in use are past `expireAfter`, replaces them with the newer response that `applyOnNextLaunch`
+   * When the flags in use are past `expireAfter`, replaces them with the newer response that `NEXT_LAUNCH`
    * stored for the same context. Returns whether it did.
    */
   private useDeferredAfterExpiry(expired = false): boolean {

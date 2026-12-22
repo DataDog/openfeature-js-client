@@ -161,11 +161,13 @@ test('required refreshes an equal context once the current proof expires', async
   expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
 })
 
-test('required applies each refresh with applyOnNextLaunch, so a new proof extends the flags in use', async () => {
+test('required applies each refresh with NEXT_LAUNCH, so a new proof extends the flags in use', async () => {
   const warn = jest.spyOn(display, 'warn').mockImplementation(() => {})
   const refreshedAt = FIXTURE_NOW + 200
   global.fetch = edge({ now: refreshedAt }).mockImplementationOnce(edge())
-  const subject = provider('required', { backgroundUpdates: 'applyOnNextLaunch' })
+  const subject = provider('required', {
+    configurationLoadingPolicy: { clientReadyOn: 'FETCH', backgroundUpdates: 'NEXT_LAUNCH' },
+  })
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('backgroundUpdates'))
   await subject.initialize(context)
   jest.mocked(Date.now).mockReturnValue(refreshedAt * 1000)
@@ -175,10 +177,10 @@ test('required applies each refresh with applyOnNextLaunch, so a new proof exten
   expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
 })
 
-test('required uses applyImmediately without a warning when CONFIGURATION selects the default', () => {
+test('required uses IMMEDIATE without a warning when CONFIGURATION selects the default', () => {
   const warn = jest.spyOn(display, 'warn').mockImplementation(() => {})
   const subject = provider('required', { configurationLoadingPolicy: { clientReadyOn: 'CONFIGURATION' } })
-  expect(subject['configuration']?.backgroundUpdates).toBe('applyImmediately')
+  expect(subject['configuration']?.backgroundUpdates).toBe('IMMEDIATE')
   expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('backgroundUpdates'))
 })
 
@@ -199,7 +201,9 @@ test('observe returns to the newest stored flags of a context, not to the older 
   global.fetch = edge({ now: FIXTURE_NOW + 70 }, unsigned)
     .mockImplementationOnce(edge())
     .mockImplementationOnce(edge({ now: FIXTURE_NOW + 60, body: off }))
-  const subject = provider('observe', { backgroundUpdates: 'applyOnNextLaunch' })
+  const subject = provider('observe', {
+    configurationLoadingPolicy: { clientReadyOn: 'FETCH', backgroundUpdates: 'NEXT_LAUNCH' },
+  })
   await subject.initialize(context)
   jest.mocked(Date.now).mockReturnValue((FIXTURE_NOW + 60) * 1000)
   await subject.onContextChange(context, { ...context })
@@ -218,7 +222,10 @@ test('observe returns to the newest stored flags of a context, not to the older 
 
 test('observe falls back to the stored flags that replaced expired ones, not to the expired proof', async () => {
   global.fetch = edge({ now: FIXTURE_NOW + 60 }).mockImplementationOnce(edge())
-  const subject = provider('observe', { backgroundUpdates: 'applyOnNextLaunch', expireAfter: 100_000 })
+  const subject = provider('observe', {
+    configurationLoadingPolicy: { clientReadyOn: 'FETCH', backgroundUpdates: 'NEXT_LAUNCH' },
+    expireAfter: 100_000,
+  })
   await subject.initialize(context)
   jest.mocked(Date.now).mockReturnValue((FIXTURE_NOW + 60) * 1000)
   await subject.onContextChange(context, { ...context })

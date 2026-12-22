@@ -3,7 +3,6 @@ import type { FlagsConfiguration } from '@datadog/flagging-core'
 import { OpenFeature, ProviderEvents, ProviderStatus, StandardResolutionReasons } from '@openfeature/web-sdk'
 import { IDBObjectStore } from 'fake-indexeddb'
 import {
-  type BackgroundUpdates,
   ConfigurationLoadingPolicy,
   configurationFromString,
   DatadogProvider,
@@ -39,17 +38,26 @@ describe('background updates', () => {
 
   let providers: DatadogProvider[]
   let requests: Array<{ resolve: (value: Response) => void; reject: (reason: unknown) => void }>
-  const create = (extra: Partial<FlaggingInitConfiguration> = {}) => {
+  type BackgroundUpdates = ConfigurationLoadingPolicy['backgroundUpdates']
+  /** `backgroundUpdates` is a shorthand for the same field of the policy. */
+  type Options = Partial<FlaggingInitConfiguration> & { backgroundUpdates?: BackgroundUpdates }
+  const create = (extra: Options = {}) => {
+    const { backgroundUpdates, configurationLoadingPolicy, ...options }: Options = {
+      backgroundUpdates: 'NEXT_LAUNCH',
+      configurationLoadingPolicy: ConfigurationLoadingPolicy.create('CONFIGURATION'),
+      ...extra,
+    }
     const provider = new DatadogProvider({
       clientToken: 'background-updates',
       site: INTAKE_SITE_STAGING,
       trackExposures: false,
       enableFlagEvaluationTracking: false,
       enableRumFeatureFlagTracking: false,
-      configurationLoadingPolicy: ConfigurationLoadingPolicy.create('CONFIGURATION'),
-      backgroundUpdates: 'applyOnNextLaunch',
+      configurationLoadingPolicy: backgroundUpdates
+        ? ConfigurationLoadingPolicy.create(configurationLoadingPolicy?.clientReadyOn, { backgroundUpdates })
+        : configurationLoadingPolicy,
       flagConfigurationFetch: () => new Promise<Response>((resolve, reject) => requests.push({ resolve, reject })),
-      ...extra,
+      ...options,
     })
     providers.push(provider)
     return provider
@@ -87,10 +95,10 @@ describe('background updates', () => {
   })
 
   describe.each([
-    [undefined, 'applyImmediately'],
-    [ConfigurationLoadingPolicy.DEFAULT, 'applyImmediately'],
-    [ConfigurationLoadingPolicy.create('FETCH'), 'applyImmediately'],
-    [ConfigurationLoadingPolicy.create('CONFIGURATION'), 'applyOnNextLaunch'],
+    [undefined, 'IMMEDIATE'],
+    [ConfigurationLoadingPolicy.DEFAULT, 'IMMEDIATE'],
+    [ConfigurationLoadingPolicy.create('FETCH'), 'IMMEDIATE'],
+    [ConfigurationLoadingPolicy.create('CONFIGURATION'), 'NEXT_LAUNCH'],
   ] as const)('with the loading policy %j', (configurationLoadingPolicy, expected) => {
     it(`defaults to ${expected}`, () => {
       const provider = create({ backgroundUpdates: undefined, configurationLoadingPolicy })
@@ -98,13 +106,13 @@ describe('background updates', () => {
       expect(display.warn).not.toHaveBeenCalled()
     })
 
-    it.each(['applyImmediately', 'applyOnNextLaunch'] as const)('uses %s when it is set', (backgroundUpdates) => {
+    it.each(['IMMEDIATE', 'NEXT_LAUNCH'] as const)('uses %s when it is set', (backgroundUpdates) => {
       const provider = create({ backgroundUpdates, configurationLoadingPolicy })
       expect(provider['configuration']?.backgroundUpdates).toBe(backgroundUpdates)
     })
 
     it(`warns and uses ${expected} for an unknown value`, () => {
-      const provider = create({ backgroundUpdates: 'nextLaunch' as BackgroundUpdates, configurationLoadingPolicy })
+      const provider = create({ backgroundUpdates: 'next' as BackgroundUpdates, configurationLoadingPolicy })
       expect(provider['configuration']?.backgroundUpdates).toBe(expected)
       expect(display.warn).toHaveBeenCalledWith(expect.stringContaining(`so ${expected} is used`))
     })
@@ -125,8 +133,8 @@ describe('background updates', () => {
     expect(value(provider)).toBe('green')
   })
 
-  it('replaces the flags in use with applyImmediately', async () => {
-    const provider = create({ backgroundUpdates: 'applyImmediately', initialFlagsConfiguration: stored() })
+  it('replaces the flags in use with IMMEDIATE', async () => {
+    const provider = create({ backgroundUpdates: 'IMMEDIATE', initialFlagsConfiguration: stored() })
     await provider.initialize(context)
     const changed = changes(provider)
     requests[0].resolve(response('blue'))
@@ -329,7 +337,7 @@ describe('background updates', () => {
   })
 
   const FETCH = { configurationLoadingPolicy: ConfigurationLoadingPolicy.DEFAULT }
-  const createWithClock = (extra: Partial<FlaggingInitConfiguration>) => {
+  const createWithClock = (extra: Options) => {
     const now = Date.now()
     jest.useFakeTimers({ now, doNotFake: ['queueMicrotask', 'nextTick', 'setImmediate'] })
     const provider = create({ ...FETCH, ...extra })
@@ -532,7 +540,7 @@ describe('background updates', () => {
   })
 
   describe('when the flags in use expire after a stored response', () => {
-    const start = async (extra: Partial<FlaggingInitConfiguration> = {}) => {
+    const start = async (extra: Options = {}) => {
       const created = createWithClock({ expireAfter: 1000, ...extra })
       await update(created.provider, context, 'blue', true)
       jest.advanceTimersByTime(600)

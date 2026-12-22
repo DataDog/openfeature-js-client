@@ -12,6 +12,15 @@ const policy = ConfigurationLoadingPolicy.create('CONFIGURATION')
 ```
 
 `ConfigurationLoadingPolicy.DEFAULT` and an omitted factory argument select `FETCH`.
+
+`backgroundUpdates` selects when fetched flags replace flags that are already in use:
+
+```ts
+ConfigurationLoadingPolicy.create('CONFIGURATION', { backgroundUpdates: 'IMMEDIATE' })
+```
+
+Without it, `CONFIGURATION` uses `NEXT_LAUNCH` and `FETCH` uses `IMMEDIATE`.
+
 The policy and factory results are immutable. Cache eligibility and freshness remain provider concerns.
 The browser provider accepts it through `configurationLoadingPolicy`; Node/server integration is deferred.
 
