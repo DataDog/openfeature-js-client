@@ -748,4 +748,130 @@ describe('background updates', () => {
       expect(value(provider)).toBe('default')
     })
   })
+
+  it('stores a deferred response when the context changes at once', async () => {
+    const first = create(FETCH)
+    await update(first, context, 'red', true)
+    await settle()
+    await update(first, { ...context }, 'blue')
+    await update(first, { targetingKey: 'user-2' }, 'green')
+    await settle()
+    const next = create()
+    await next.initialize(context)
+    expect(next['configurationSource']).toBe('indexeddb')
+    expect(value(next)).toBe('blue')
+  })
+
+  it('keeps flags loaded from IndexedDB, and each launch or return starts from the newest response', async () => {
+    const saved = async (expected: string) => {
+      for (let i = 0; i < 20; i++) {
+        const config = await new IndexedDBFlagsCache('background-updates').get(context)
+        const attributes = config?.precomputed?.response.data.attributes as
+          { flags: Record<string, { variationValue?: unknown }> } | undefined
+        if (attributes?.flags['string-flag'].variationValue === expected) return
+        await settle()
+      }
+      throw new Error(`${expected} was not stored`)
+    }
+    const first = create()
+    await update(first, context, 'blue', true)
+    await saved('blue')
+    await first.onClose()
+
+    const second = create()
+    await second.initialize(context)
+    expect(second['configurationSource']).toBe('indexeddb')
+    expect(value(second)).toBe('blue')
+    const changed = changes(second)
+    requests[1].resolve(response('green', 2))
+    await saved('green')
+    await settle()
+    expect(value(second)).toBe('blue')
+    expect(second.status).toBe(ProviderStatus.READY)
+    expect(changed).not.toHaveBeenCalled()
+
+    const other = { ...context, targetingKey: 'user-2' }
+    await update(second, other, 'yellow')
+    expect(value(second)).toBe('yellow')
+    await second.onContextChange(other, context)
+    expect(second['configurationSource']).toBe('indexeddb')
+    expect(value(second)).toBe('green')
+    requests[3].resolve(response('purple', 3))
+    await saved('purple')
+    await settle()
+    expect(value(second)).toBe('green')
+
+    const third = create()
+    await third.initialize(context)
+    expect(value(third)).toBe('purple')
+  })
+
+  it.each([
+    ['without a token', false],
+    ['with a token', true],
+  ])('keeps fallback flags that were downloaded %s until the authorization changes', async (_name, authorized) => {
+    jest
+      .spyOn(IndexedDBFlagsCache.prototype, 'get')
+      .mockResolvedValue(Object.assign(stored(), { assignmentAuthorized: authorized }))
+    const withToken = (token: string) => ({ ...context, dd_assignment_token: token })
+    const provider = create(FETCH)
+    const start = provider.initialize(authorized ? withToken('token-1') : context)
+    await flush()
+    requests[0].reject(new TypeError('Failed to fetch'))
+    await start
+    expect(provider.status).toBe(ProviderStatus.STALE)
+    expect(value(provider)).toBe('red')
+    await update(provider, authorized ? withToken('token-2') : context, 'blue')
+    expect(value(provider)).toBe('red')
+    expect(provider.status).toBe(ProviderStatus.READY)
+    await update(provider, authorized ? context : withToken('token-1'), 'green')
+    expect(value(provider)).toBe('green')
+  })
+
+  it.each([
+    ['an evaluation', 'IMMEDIATE'],
+    ['an evaluation', 'NEXT_LAUNCH'],
+    ['close', 'IMMEDIATE'],
+    ['close', 'NEXT_LAUNCH'],
+  ] as const)(
+    'CONFIGURATION replaces flags that expired before %s when the clock is set back, with %s',
+    async (how, backgroundUpdates) => {
+      const { provider, now } = createWithClock({
+        configurationLoadingPolicy: ConfigurationLoadingPolicy.create('CONFIGURATION'),
+        backgroundUpdates,
+        expireAfter: 1000,
+      })
+      await update(provider, context, 'blue', true)
+      if (how === 'close') {
+        await provider.onClose()
+        jest.advanceTimersByTime(2000)
+      } else {
+        jest.setSystemTime(now + 2000)
+        expect(value(provider)).toBe('default')
+      }
+      jest.setSystemTime(now)
+      await update(provider, context, 'green', how === 'close')
+      await flush()
+      expect(value(provider)).toBe('green')
+    }
+  )
+
+  it('applies the response when context equality is not provable', async () => {
+    const provider = create(FETCH)
+    const ctx = (n: number) => ({ targetingKey: 'user-1', page: new URL(`https://example.test/${n}`) })
+    await update(provider, ctx(1), 'blue', true)
+    await update(provider, ctx(2), 'green')
+    await settle()
+    expect(value(provider)).toBe('green')
+  })
+
+  it('names the value in use when the value is unknown and signing is required', () => {
+    const provider = create({
+      backgroundUpdates: 'next' as BackgroundUpdates,
+      experimentalResponseSigning: { mode: 'required' },
+    })
+    expect(provider['configuration']?.backgroundUpdates).toBe('IMMEDIATE')
+    expect(display.warn).toHaveBeenCalledWith(expect.stringContaining('so IMMEDIATE is used'))
+    expect(display.warn).not.toHaveBeenCalledWith(expect.stringContaining('so NEXT_LAUNCH is used'))
+  })
 })

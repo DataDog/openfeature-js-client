@@ -105,6 +105,13 @@ With `'NEXT_LAUNCH'`:
 - A stored response does not renew the flags in use. With `staleAfter`, they still become `STALE` at their original
   age. With `expireAfter`, the page changes to the newest stored flags when the flags in use expire.
 - If the browser cannot store the response, the next page can start from older stored flags.
+- With `FETCH`, the first response applies, also over `initialFlagsConfiguration`. If that fetch fails and the page falls
+  back to stored flags, later responses for the same context are usually only stored. A response still applies at once
+  if an earlier SDK version stored those flags.
+- Adding or removing an assignment token applies the response at once. A refreshed token for the same context does not.
+- Do not call `setContext` from a `PROVIDER_STALE` handler to refresh flags. If the response is only
+  stored, the provider can emit `PROVIDER_STALE` again after the call, and the handler can loop. Use `'IMMEDIATE'` for
+  this.
 
 When `experimentalResponseSigning` has mode `'required'`, the provider always uses `'IMMEDIATE'`.
 
@@ -163,8 +170,10 @@ are sent as `sha256_` followed by the lowercase SHA-256 digest of their exact UT
 `context.evaluation` is omitted. Empty keys remain empty; absent or malformed keys are omitted
 without losing the evaluation count. Datadog service/RUM metadata is retained.
 
-Cached configurations retain their setting until a normal refresh succeeds. A refresh does not
-change evaluations already queued for upload. Older configurations without the setting use protected
+Cached configurations retain their setting until a newer configuration replaces them. With
+`backgroundUpdates: 'NEXT_LAUNCH'`, a successful refresh is usually only stored. Open pages, and possibly the next page,
+then keep the earlier setting. Use `'IMMEDIATE'` if a privacy change must apply after the next successful refresh. A refresh
+does not change evaluations already queued for upload. Older configurations without the setting use protected
 telemetry. With full data enabled, evaluation context is copied before buffering.
 
 In both modes, telemetry errors contain stable codes rather than exception messages; unknown errors
@@ -299,7 +308,9 @@ const provider = new DatadogProvider({
   the provider logs a warning, and flags past those limits are fetched as usual.
 - The provider checks the age only on initialization and on context changes. It does not refetch on a timer. Flag
   changes made on the server reach the application at the first initialization or context change after the stored flags
-  reach `refetchAfter`. Until then, `setContext` with the same context does not refresh the flags.
+  reach `refetchAfter`. With `backgroundUpdates: 'NEXT_LAUNCH'`, that request usually only stores the changes when
+  the page already uses flags for the context, and they usually apply on the next page load. Until then, `setContext`
+  with the same context does not refresh the flags.
 - Flags used this way have status `READY`.
 - With `backgroundUpdates: 'NEXT_LAUNCH'`, `refetchAfter` counts from the newest stored response. The page still
   keeps its flags, and their own age decides the status, so it can be `STALE` although no request is sent.

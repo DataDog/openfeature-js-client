@@ -199,8 +199,9 @@ export interface FlaggingInitConfiguration
    * otherwise the persisted cache. If they are younger than this age, it uses them and sends no request. Otherwise it
    * fetches as usual. The age counts from when the request for the flags was sent. Flags with no fetch time, or a fetch
    * time in the future, are always fetched again. Flags past `staleAfter` or `expireAfter` are also fetched again, so
-   * set this option lower than both, or to Infinity. Infinity reuses stored flags of any age until they reach
-   * `staleAfter` or `expireAfter`; without either limit, they are never fetched again. The provider waits at most 100 ms
+   * set this option lower than both, or to Infinity. With `backgroundUpdates: 'NEXT_LAUNCH'`, the age of the newest
+   * stored response decides this, not the age of the flags in use. Infinity reuses stored flags of any age until they
+   * reach `staleAfter` or `expireAfter`; without either limit, they are never fetched again. The provider waits at most 100 ms
    * for the persisted cache before it sends the request. Requests that carry a usable assignment token always fetch.
    * Flags the provider downloads with an assignment token are not reused this way. Flags kept after an authorization
    * rejection are not reused while the provider keeps them in memory; a later read of the same flags from the persisted
@@ -380,24 +381,23 @@ export function validateAndBuildFlaggingConfiguration(
   const configurationLoadingPolicy = ConfigurationLoadingPolicy.create(
     clientReadyOn === 'CONFIGURATION' ? 'CONFIGURATION' : 'FETCH'
   )
-  // FETCH keeps the behavior that it had before this option existed.
-  let backgroundUpdates: FlaggingConfiguration['backgroundUpdates'] =
-    configurationLoadingPolicy.clientReadyOn === 'CONFIGURATION' ? 'NEXT_LAUNCH' : 'IMMEDIATE'
-  const requestedUpdates = initConfiguration.configurationLoadingPolicy?.backgroundUpdates
-  if (requestedUpdates === 'IMMEDIATE' || requestedUpdates === 'NEXT_LAUNCH') backgroundUpdates = requestedUpdates
-  else if (requestedUpdates !== undefined)
-    display.warn(
-      `\`configurationLoadingPolicy.backgroundUpdates\` is not IMMEDIATE or NEXT_LAUNCH, so ${backgroundUpdates} is used.`
-    )
   // The public option, or the internal field of the integration tests (it also accepts test roots).
   const signingOptions =
     (initConfiguration as FlaggingInitConfiguration & InternalResponseSigningInit).internalResponseSigning ??
     (initConfiguration.experimentalResponseSigning && { mode: initConfiguration.experimentalResponseSigning.mode })
-  if (signingOptions?.mode === 'required') {
-    backgroundUpdates = 'IMMEDIATE'
-    if (requestedUpdates === 'NEXT_LAUNCH')
+  const signingRequired = signingOptions?.mode === 'required'
+  // FETCH keeps the behavior that it had before this option existed.
+  let backgroundUpdates: FlaggingConfiguration['backgroundUpdates'] =
+    configurationLoadingPolicy.clientReadyOn === 'CONFIGURATION' && !signingRequired ? 'NEXT_LAUNCH' : 'IMMEDIATE'
+  const requestedUpdates = initConfiguration.configurationLoadingPolicy?.backgroundUpdates
+  if (requestedUpdates === 'IMMEDIATE' || requestedUpdates === 'NEXT_LAUNCH') {
+    if (!signingRequired) backgroundUpdates = requestedUpdates
+    else if (requestedUpdates === 'NEXT_LAUNCH')
       display.warn('`configurationLoadingPolicy.backgroundUpdates` is IMMEDIATE when response signing is required.')
-  }
+  } else if (requestedUpdates !== undefined)
+    display.warn(
+      `\`configurationLoadingPolicy.backgroundUpdates\` is not IMMEDIATE or NEXT_LAUNCH, so ${backgroundUpdates} is used.`
+    )
   const responseSigning = signingOptions
     ? createResponseSigningController(signingOptions, { ...initConfiguration }, debug)
     : undefined

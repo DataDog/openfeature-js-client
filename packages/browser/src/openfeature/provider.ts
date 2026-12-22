@@ -207,6 +207,8 @@ export class DatadogProvider extends DatadogProviderBase {
   private latestContextUpdate: Promise<void> = Promise.resolve()
   #pendingContext: { key: string; assignmentToken: string | undefined } | undefined
   private contextUpdateAbortController: AbortController = new AbortController()
+  /** `clearCachedData` and `onClose` cancel the write of an accepted response. A newer context update does not. */
+  private cacheWriteAbortController = new AbortController()
 
   constructor(options: FlaggingInitConfiguration) {
     super(options)
@@ -277,6 +279,7 @@ export class DatadogProvider extends DatadogProviderBase {
       staleAfterMs: this.configuration?.staleAfter,
       expireAfterMs: this.configuration?.expireAfter,
       refetchAfterMs: this.configuration?.refetchAfter,
+      backgroundUpdates: this.configuration?.backgroundUpdates,
       signingMode: this.configuration?.responseSigning?.mode ?? 'off',
       contextRevision: this.contextRevision,
       configurationRevision: this.configurationRevision,
@@ -331,6 +334,8 @@ export class DatadogProvider extends DatadogProviderBase {
     this.#pendingContext = undefined
     this.latestContextUpdate = Promise.resolve()
     this.contextUpdateAbortController.abort()
+    this.cacheWriteAbortController.abort()
+    this.cacheWriteAbortController = new AbortController()
     try {
       await this.tracking.shutdown()
     } finally {
@@ -367,6 +372,8 @@ export class DatadogProvider extends DatadogProviderBase {
     this.latestContextUpdate = Promise.resolve()
     this.contextUpdateAbortController.abort(new DOMException('Cached flag data was cleared', 'AbortError'))
     this.contextUpdateAbortController = new AbortController()
+    this.cacheWriteAbortController.abort()
+    this.cacheWriteAbortController = new AbortController()
     clearTimeout(this.ageTimer)
     this.ageTimer = undefined
     this.expired = false
@@ -501,7 +508,13 @@ export class DatadogProvider extends DatadogProviderBase {
     ): Promise<void> => {
       const obsolete = () => early && (finalResultAvailable || signal.aborted)
       if (obsolete()) return
-      if (source === 'network' && !signal.aborted && this.keepsFlagsInUse(evaluationContext, assignmentToken)) {
+      if (
+        source === 'network' &&
+        !signal.aborted &&
+        // Without a context key, the contexts cannot be proven equal.
+        key !== undefined &&
+        this.keepsFlagsInUse(evaluationContext, assignmentToken)
+      ) {
         this.deferConfiguration(config, debug)
         return
       }
@@ -515,7 +528,8 @@ export class DatadogProvider extends DatadogProviderBase {
       // Recheck admission after exposure-cache reconciliation, without changing the fetch outcome.
       if (
         early &&
-        (!(this.expireLeft(config) > 0) ||
+        ((config === this.flagsConfiguration && (this.expired || performance.now() >= this.expireDeadline)) ||
+          !(this.expireLeft(config) > 0) ||
           !this.canUseConfiguration(config, evaluationContext) ||
           (this.configuration?.responseSigning?.mode === 'required' &&
             !this.configuration.responseSigning.isVerified(config, evaluationContext)))
@@ -761,7 +775,7 @@ export class DatadogProvider extends DatadogProviderBase {
     )
   }
 
-  /** Completes a context update with the flags in use. `retrieveFlagsConfiguration` already stored the response. */
+  /** Completes a context update with the flags in use. `retrieveFlagsConfiguration` started the write of the response. */
   private deferConfiguration(config: FlagsConfiguration, debug: DebugLogger): void {
     this.#pendingContext = undefined
     const now = performance.now()
@@ -780,7 +794,7 @@ export class DatadogProvider extends DatadogProviderBase {
     this.armAgeTimer()
     debug.event('configuration.deferred', () => ({
       ...configurationDebugFields(config),
-      reason: 'apply_on_next_launch',
+      reason: 'next_launch',
       configurationRevision: this.configurationRevision,
     }))
     debug.event('provider.state_changed', () => ({ previousState, state: this.status, source: 'network' }))
@@ -1016,7 +1030,13 @@ export class DatadogProvider extends DatadogProviderBase {
       const stored: StoredFlagsConfiguration = { ...config, assignmentAuthorized: assignmentToken !== undefined }
       // A response already past expireAfter is not installed, so do not persist it.
       if (this.expireLeft(config) > 0)
-        this.flagsCache?.set(stored, context, optedOut, signal, ...(debug.enabled ? ([debug] as const) : ([] as const)))
+        this.flagsCache?.set(
+          stored,
+          context,
+          optedOut,
+          this.cacheWriteAbortController.signal,
+          ...(debug.enabled ? ([debug] as const) : ([] as const))
+        )
       return { config, fromCache: false, source: 'network' }
     } catch (err) {
       const rejected = err instanceof GeneralError && err.message === ASSIGNMENT_AUTHORIZATION_FAILED
