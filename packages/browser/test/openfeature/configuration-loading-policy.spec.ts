@@ -61,7 +61,13 @@ describe('configuration loading policy', () => {
   let network: ReturnType<typeof deferred<Response>>
   let fetch: jest.Mock
   const create = (extra: Partial<FlaggingInitConfiguration> = {}) => {
-    const provider = new DatadogProvider({ ...options, flagConfigurationFetch: fetch, ...extra })
+    // These tests cover the replacement of cached flags in the same page. background-updates.spec.ts covers the default.
+    const provider = new DatadogProvider({
+      ...options,
+      backgroundUpdates: 'applyImmediately',
+      flagConfigurationFetch: fetch,
+      ...extra,
+    })
     providers.push(provider)
     return provider
   }

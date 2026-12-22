@@ -64,8 +64,8 @@ const provider = new DatadogProvider({
 
 `CONFIGURATION` completes the wait only after eligible configuration and its evaluation context are installed.
 A successful fetch also satisfies it. A cache miss or ineligible entry continues through the existing fetch/recovery
-path. This option does not delay the request until after the cache read. By default, the background response applies
-to the current session; see [Keep the same flags until the next page load](#keep-the-same-flags-until-the-next-page-load). An equivalent context update can join that pending request.
+path. This option does not delay the request until after the cache read. By default, the background response is
+stored for the next page load; see [Choose when fetched flags apply](#choose-when-fetched-flags-apply). An equivalent context update can join that pending request.
 
 Ordinary context matching, signing, assignment-token restrictions and `refetchAfter` request suppression still
 apply. Token-bound configurations retain the fetch/recovery path. Loading from cache alone does not mark flags
@@ -73,26 +73,31 @@ apply. Token-bound configurations retain the fetch/recovery path. Loading from c
 existing status behaviour. A later context change must install configuration for that requested context before
 completing; the previous context being ready is insufficient.
 
-### Keep the same flags until the next page load
+### Choose when fetched flags apply
 
-By default, a fetched configuration replaces the flags in use as soon as it arrives. To start from stored flags and
-keep their values while the page is open, set `backgroundUpdates`:
+`backgroundUpdates` selects what happens when a fetch completes and the page already uses flags for the same evaluation
+context:
+
+- `'applyOnNextLaunch'`: the page keeps its flags. The fetched flags are stored for the next page load. This is the
+  default with `CONFIGURATION`.
+- `'applyImmediately'`: the fetched flags replace the flags in use. This is the default with `FETCH`.
+
+To start from stored flags and apply the fetched flags in the same page, set `'applyImmediately'`:
 
 ```typescript
 const provider = new DatadogProvider({
   clientToken: 'pub_...',
   site: 'datadoghq.com',
   configurationLoadingPolicy: ConfigurationLoadingPolicy.create('CONFIGURATION'),
-  backgroundUpdates: 'applyOnNextLaunch',
+  backgroundUpdates: 'applyImmediately',
 })
 ```
 
-- `'applyImmediately'` (default): fetched flags replace the flags in use.
-- `'applyOnNextLaunch'`: fetched flags are stored for the next page load.
-
 With `'applyOnNextLaunch'`, a flag that you turn off stays on in open pages, and a page can stay open for days. With
 the `CONFIGURATION` loading policy, it also stays on in the next page, or after a change of context, that starts from
-flags stored before the change. Keep the default if a change must reach users quickly.
+flags stored before the change. Use `'applyImmediately'` if a change must reach users quickly.
+
+With `'applyOnNextLaunch'`:
 
 - Fetched flags still apply at once when the page has no usable flags for the evaluation context, for example on a
   first visit.

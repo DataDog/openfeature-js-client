@@ -83,19 +83,43 @@ describe('background updates', () => {
     await DatadogProvider.clearAllCachedData()
   })
 
-  it.each(['FETCH', 'CONFIGURATION'] as const)('defaults to applyImmediately with %s', (clientReadyOn) => {
-    const provider = create({
-      backgroundUpdates: undefined,
-      configurationLoadingPolicy: ConfigurationLoadingPolicy.create(clientReadyOn),
+  describe.each([
+    [undefined, 'applyImmediately'],
+    [ConfigurationLoadingPolicy.DEFAULT, 'applyImmediately'],
+    [ConfigurationLoadingPolicy.create('FETCH'), 'applyImmediately'],
+    [ConfigurationLoadingPolicy.create('CONFIGURATION'), 'applyOnNextLaunch'],
+  ] as const)('with the loading policy %j', (configurationLoadingPolicy, expected) => {
+    it(`defaults to ${expected}`, () => {
+      const provider = create({ backgroundUpdates: undefined, configurationLoadingPolicy })
+      expect(provider['configuration']?.backgroundUpdates).toBe(expected)
+      expect(display.warn).not.toHaveBeenCalled()
     })
-    expect(provider['configuration']?.backgroundUpdates).toBe('applyImmediately')
-    expect(display.warn).not.toHaveBeenCalled()
+
+    it.each(['applyImmediately', 'applyOnNextLaunch'] as const)('uses %s when it is set', (backgroundUpdates) => {
+      const provider = create({ backgroundUpdates, configurationLoadingPolicy })
+      expect(provider['configuration']?.backgroundUpdates).toBe(backgroundUpdates)
+    })
+
+    it(`warns and uses ${expected} for an unknown value`, () => {
+      const provider = create({ backgroundUpdates: 'nextLaunch' as BackgroundUpdates, configurationLoadingPolicy })
+      expect(provider['configuration']?.backgroundUpdates).toBe(expected)
+      expect(display.warn).toHaveBeenCalledWith(expect.stringContaining(`so ${expected} is used`))
+    })
   })
 
-  it('warns and uses applyImmediately for an unknown value', () => {
-    const provider = create({ backgroundUpdates: 'nextLaunch' as BackgroundUpdates })
-    expect(provider['configuration']?.backgroundUpdates).toBe('applyImmediately')
-    expect(display.warn).toHaveBeenCalledWith(expect.stringContaining('backgroundUpdates'))
+  it('keeps stored flags by default with the CONFIGURATION loading policy', async () => {
+    const provider = create({ backgroundUpdates: undefined, initialFlagsConfiguration: stored() })
+    await provider.initialize(context)
+    requests[0].resolve(response('blue'))
+    await settle()
+    expect(value(provider)).toBe('red')
+  })
+
+  it('applies each response by default without a loading policy', async () => {
+    const provider = create({ backgroundUpdates: undefined, configurationLoadingPolicy: undefined })
+    await update(provider, context, 'blue', true)
+    await update(provider, { ...context }, 'green')
+    expect(value(provider)).toBe('green')
   })
 
   it('replaces the flags in use with applyImmediately', async () => {

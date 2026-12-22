@@ -174,6 +174,13 @@ test('required applies each refresh with applyOnNextLaunch, so a new proof exten
   expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
 })
 
+test('required uses applyImmediately without a warning when CONFIGURATION selects the default', () => {
+  const warn = jest.spyOn(display, 'warn').mockImplementation(() => {})
+  const subject = provider('required', { configurationLoadingPolicy: { clientReadyOn: 'CONFIGURATION' } })
+  expect(subject['configuration']?.backgroundUpdates).toBe('applyImmediately')
+  expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('backgroundUpdates'))
+})
+
 test('observe falls back to the stored flags that replaced expired ones, not to the expired proof', async () => {
   global.fetch = edge({ now: FIXTURE_NOW + 60 }).mockImplementationOnce(edge())
   const subject = provider('observe', { backgroundUpdates: 'applyOnNextLaunch', expireAfter: 100_000 })

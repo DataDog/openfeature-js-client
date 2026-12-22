@@ -135,8 +135,8 @@ export interface FlaggingInitConfiguration
   configurationLoadingPolicy?: ConfigurationLoadingPolicy
 
   /**
-   * When a fetched configuration replaces flags that are already in use for the same evaluation context
-   * (default: 'applyImmediately').
+   * When a fetched configuration replaces flags that are already in use for the same evaluation context. The default is
+   * 'applyOnNextLaunch' with the CONFIGURATION loading policy, and 'applyImmediately' with FETCH.
    *
    * - 'applyImmediately': the fetched flags replace the flags in use, and the provider emits `ConfigurationChanged`.
    * - 'applyOnNextLaunch': the flags in use keep their values. The provider stores the fetched flags for the next
@@ -402,28 +402,29 @@ export function validateAndBuildFlaggingConfiguration(
   const configurationLoadingPolicy = ConfigurationLoadingPolicy.create(
     clientReadyOn === 'CONFIGURATION' ? 'CONFIGURATION' : 'FETCH'
   )
-  const { backgroundUpdates } = initConfiguration
-  if (
-    backgroundUpdates !== undefined &&
-    backgroundUpdates !== 'applyImmediately' &&
-    backgroundUpdates !== 'applyOnNextLaunch'
-  )
-    display.warn('`backgroundUpdates` is not applyImmediately or applyOnNextLaunch, so applyImmediately is used.')
+  // FETCH keeps the behavior that it had before this option existed.
+  let backgroundUpdates: BackgroundUpdates =
+    configurationLoadingPolicy.clientReadyOn === 'CONFIGURATION' ? 'applyOnNextLaunch' : 'applyImmediately'
+  const requestedUpdates = initConfiguration.backgroundUpdates
+  if (requestedUpdates === 'applyImmediately' || requestedUpdates === 'applyOnNextLaunch')
+    backgroundUpdates = requestedUpdates
+  else if (requestedUpdates !== undefined)
+    display.warn(`\`backgroundUpdates\` is not applyImmediately or applyOnNextLaunch, so ${backgroundUpdates} is used.`)
   // The public option, or the internal field of the integration tests (it also accepts test roots).
   const signingOptions =
     (initConfiguration as FlaggingInitConfiguration & InternalResponseSigningInit).internalResponseSigning ??
     (initConfiguration.experimentalResponseSigning && { mode: initConfiguration.experimentalResponseSigning.mode })
-  if (backgroundUpdates === 'applyOnNextLaunch' && signingOptions?.mode === 'required')
-    display.warn('`backgroundUpdates` is applyImmediately when response signing is required.')
+  if (signingOptions?.mode === 'required') {
+    backgroundUpdates = 'applyImmediately'
+    if (requestedUpdates === 'applyOnNextLaunch')
+      display.warn('`backgroundUpdates` is applyImmediately when response signing is required.')
+  }
   const responseSigning = signingOptions
     ? createResponseSigningController(signingOptions, { ...initConfiguration }, debug)
     : undefined
   return {
     configurationLoadingPolicy,
-    backgroundUpdates:
-      backgroundUpdates === 'applyOnNextLaunch' && signingOptions?.mode !== 'required'
-        ? 'applyOnNextLaunch'
-        : 'applyImmediately',
+    backgroundUpdates,
     staleAfter,
     expireAfter,
     refetchAfter,
