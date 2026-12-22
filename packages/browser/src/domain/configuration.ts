@@ -110,6 +110,9 @@ export interface FlaggingTrackingInitConfiguration extends InitConfiguration, De
   flagEvaluationTrackingInterval?: number
 }
 
+/** When a fetched configuration replaces flags that are already in use for the same evaluation context. */
+export type BackgroundUpdates = 'applyImmediately' | 'applyOnNextLaunch'
+
 /**
  * Init Configuration for the online Flagging provider.
  */
@@ -130,6 +133,26 @@ export interface FlaggingInitConfiguration
    * Cache matching, staleAfter, expireAfter and refetchAfter retain their existing rules.
    */
   configurationLoadingPolicy?: ConfigurationLoadingPolicy
+
+  /**
+   * When a fetched configuration replaces flags that are already in use for the same evaluation context
+   * (default: 'applyImmediately').
+   *
+   * - 'applyImmediately': the fetched flags replace the flags in use, and the provider emits `ConfigurationChanged`.
+   * - 'applyOnNextLaunch': the flags in use keep their values until the next page load. The provider stores the
+   *   fetched flags for that page load and does not emit `ConfigurationChanged`.
+   *
+   * With 'applyOnNextLaunch', a flag that you turn off stays on in pages that are already open. A page can stay open
+   * for days. Use 'applyImmediately' if a change must reach open pages.
+   *
+   * In both modes, fetched flags apply at once when no usable flags are in use: on a first visit, after a change of
+   * evaluation context, and after the flags in use expire. `expireAfter` counts from when the flags in use were
+   * fetched, so a stored refresh does not extend it.
+   *
+   * `experimentalResponseSigning` with mode 'required' always uses 'applyImmediately': it stores no flags, and the
+   * flags in use need the proof of each new response.
+   */
+  backgroundUpdates?: BackgroundUpdates
 
   /**
    * Custom headers to add to the request to the Datadog API.
@@ -217,6 +240,7 @@ export interface FlaggingTrackingConfiguration extends Configuration {
 export interface FlaggingConfiguration extends FlaggingTrackingConfiguration {
   /** Resolved policy for the provider that manages configuration loading. */
   readonly configurationLoadingPolicy: ConfigurationLoadingPolicy
+  readonly backgroundUpdates: BackgroundUpdates
   responseSigning?: ResponseSigningController
   /** Milliseconds, at least 0. undefined: no limit. */
   staleAfter?: number
@@ -372,15 +396,28 @@ export function validateAndBuildFlaggingConfiguration(
   const configurationLoadingPolicy = ConfigurationLoadingPolicy.create(
     clientReadyOn === 'CONFIGURATION' ? 'CONFIGURATION' : 'FETCH'
   )
+  const { backgroundUpdates } = initConfiguration
+  if (
+    backgroundUpdates !== undefined &&
+    backgroundUpdates !== 'applyImmediately' &&
+    backgroundUpdates !== 'applyOnNextLaunch'
+  )
+    display.warn('`backgroundUpdates` is not applyImmediately or applyOnNextLaunch, so applyImmediately is used.')
   // The public option, or the internal field of the integration tests (it also accepts test roots).
   const signingOptions =
     (initConfiguration as FlaggingInitConfiguration & InternalResponseSigningInit).internalResponseSigning ??
     (initConfiguration.experimentalResponseSigning && { mode: initConfiguration.experimentalResponseSigning.mode })
+  if (backgroundUpdates === 'applyOnNextLaunch' && signingOptions?.mode === 'required')
+    display.warn('`backgroundUpdates` is applyImmediately when response signing is required.')
   const responseSigning = signingOptions
     ? createResponseSigningController(signingOptions, { ...initConfiguration }, debug)
     : undefined
   return {
     configurationLoadingPolicy,
+    backgroundUpdates:
+      backgroundUpdates === 'applyOnNextLaunch' && signingOptions?.mode !== 'required'
+        ? 'applyOnNextLaunch'
+        : 'applyImmediately',
     staleAfter,
     expireAfter,
     refetchAfter,

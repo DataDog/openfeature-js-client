@@ -160,6 +160,20 @@ test('required refreshes an equal context once the current proof expires', async
   expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
 })
 
+test('required applies each refresh with applyOnNextLaunch, so a new proof extends the flags in use', async () => {
+  const warn = jest.spyOn(display, 'warn').mockImplementation(() => {})
+  const refreshedAt = FIXTURE_NOW + 200
+  global.fetch = edge({ now: refreshedAt }).mockImplementationOnce(edge())
+  const subject = provider('required', { backgroundUpdates: 'applyOnNextLaunch' })
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining('backgroundUpdates'))
+  await subject.initialize(context)
+  jest.mocked(Date.now).mockReturnValue(refreshedAt * 1000)
+  await subject.onContextChange(context, { ...context })
+  // The first proof has expired here.
+  jest.mocked(Date.now).mockReturnValue((FIXTURE_NOW + 301) * 1000)
+  expect(subject.resolveBooleanEvaluation('critical', false, {}, logger).value).toBe(true)
+})
+
 test('required serves the verified flags for at most the 300 s proof window, with no timer', async () => {
   global.fetch = edge()
   const subject = provider('required')

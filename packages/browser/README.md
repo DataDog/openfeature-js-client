@@ -64,14 +64,39 @@ const provider = new DatadogProvider({
 
 `CONFIGURATION` completes the wait only after eligible configuration and its evaluation context are installed.
 A successful fetch also satisfies it. A cache miss or ineligible entry continues through the existing fetch/recovery
-path. The background response applies to the current session; this option does not select next-launch-only updates
-or delay the request until after the cache read. An equivalent context update can join that pending request.
+path. This option does not delay the request until after the cache read. By default, the background response applies
+to the current session; see [Keep the same flags until the next page load](#keep-the-same-flags-until-the-next-page-load). An equivalent context update can join that pending request.
 
 Ordinary context matching, signing, assignment-token restrictions and `refetchAfter` request suppression still
 apply. Token-bound configurations retain the fetch/recovery path. Loading from cache alone does not mark flags
 `STALE`: `staleAfter` and `expireAfter` still govern their original age, and failed-fetch recovery retains its
 existing status behaviour. A later context change must install configuration for that requested context before
 completing; the previous context being ready is insufficient.
+
+### Keep the same flags until the next page load
+
+By default, a fetched configuration replaces the flags in use as soon as it arrives. To start from stored flags and
+keep their values while the page is open, set `backgroundUpdates`:
+
+```typescript
+const provider = new DatadogProvider({
+  clientToken: 'pub_...',
+  site: 'datadoghq.com',
+  configurationLoadingPolicy: ConfigurationLoadingPolicy.create('CONFIGURATION'),
+  backgroundUpdates: 'applyOnNextLaunch',
+})
+```
+
+- `'applyImmediately'` (default): fetched flags replace the flags in use.
+- `'applyOnNextLaunch'`: fetched flags are stored and used from the next page load.
+
+With `'applyOnNextLaunch'`, a flag that you turn off stays on in pages that are already open, and a page can stay
+open for days. Keep the default if a change must reach open pages.
+
+Fetched flags still apply at once on a first visit, after the evaluation context changes, and after the flags in use
+expire. With `expireAfter`, the flags in use keep their original age, so they can expire while the page is open.
+
+When `experimentalResponseSigning` has mode `'required'`, the provider always uses `'applyImmediately'`.
 
 ## Configuration
 

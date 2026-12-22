@@ -37,6 +37,7 @@ import {
   bindDebugSignal,
   configurationDebugFields,
   configurationSummaryFields,
+  type DebugLogger,
   debugForSignal,
   registerDebugLogger,
 } from '../debug'
@@ -488,6 +489,10 @@ export class DatadogProvider extends DatadogProviderBase {
     ): Promise<void> => {
       const obsolete = () => early && (finalResultAvailable || signal.aborted)
       if (obsolete()) return
+      if (source === 'network' && !signal.aborted && this.keepsFlagsInUse(evaluationContext, assignmentToken)) {
+        this.deferConfiguration(config, debug)
+        return
+      }
       try {
         await this.maybeClearExposureCache(config, { signal, previous: exposureBaseline })
       } catch (error) {
@@ -613,18 +618,7 @@ export class DatadogProvider extends DatadogProviderBase {
       )
         this.events.emit(ProviderEvents.Ready)
 
-      if (this.status === ProviderStatus.STALE) {
-        // HACK: returning from onContextChange causes the OF SDK
-        // to overwrite its knowledge of provider status to READY
-        // (even if we emit Stale event or set our own status to
-        // STALE). Schedule a macrotask to notify the OF SDK of
-        // the stale status when it's ready.
-        setTimeout(() => {
-          if (this.status === ProviderStatus.STALE) {
-            this.events.emit(ProviderEvents.Stale)
-          }
-        }, 0)
-      }
+      if (this.status === ProviderStatus.STALE) this.emitStaleAfterContextChange()
       if (early && !signal.aborted) {
         readyFromConfiguration = true
         resolveConfigurationReady()
@@ -715,6 +709,57 @@ export class DatadogProvider extends DatadogProviderBase {
     )
     startFetch()
     return readiness
+  }
+
+  /**
+   * Whether `applyOnNextLaunch` keeps the flags in use instead of a response for `context`. It does not keep flags of
+   * another context, flags that are too old, or flags downloaded with a different kind of authorization than this
+   * request.
+   */
+  private keepsFlagsInUse(context: EvaluationContext, assignmentToken: string | undefined): boolean {
+    const config = this.flagsConfiguration
+    return (
+      this.configuration?.backgroundUpdates === 'applyOnNextLaunch' &&
+      config !== undefined &&
+      // Revision 0 is `initialFlagsConfiguration` before any update installed it: the client was never ready with it.
+      this.configurationRevision > 0 &&
+      this.canUseConfiguration(config, context) &&
+      this.authorizedFlags.has(config) === (assignmentToken !== undefined) &&
+      !this.expired &&
+      this.expireLeft(config) > 0 &&
+      performance.now() < this.expireDeadline
+    )
+  }
+
+  /** Completes a context update with the flags in use. `retrieveFlagsConfiguration` already stored the response. */
+  private deferConfiguration(config: FlagsConfiguration, debug: DebugLogger): void {
+    this.#pendingContext = undefined
+    this.assignmentSubjectIsolationRequired = false
+    const previousState = this.status
+    const stale = this.staleReached || !(this.staleLeft() > 0)
+    if (stale && !this.staleReached) this.markStale()
+    this.status = stale ? ProviderStatus.STALE : ProviderStatus.READY
+    // `onClose` stops the timer and keeps the flags. The deadlines of the flags in use do not change.
+    this.armAgeTimer()
+    debug.event('configuration.deferred', () => ({
+      ...configurationDebugFields(config),
+      reason: 'apply_on_next_launch',
+      configurationRevision: this.configurationRevision,
+    }))
+    debug.event('provider.state_changed', () => ({ previousState, state: this.status, source: 'network' }))
+    this.lifecycleTelemetry?.settle('ready')
+    if (stale && previousState !== ProviderStatus.STALE) this.emitStaleAfterContextChange()
+  }
+
+  /**
+   * HACK: returning from onContextChange causes the OF SDK to overwrite its knowledge of provider status to READY
+   * (even if we emit Stale event or set our own status to STALE). Schedule a macrotask to notify the OF SDK of the
+   * stale status when it's ready.
+   */
+  private emitStaleAfterContextChange(): void {
+    setTimeout(() => {
+      if (this.status === ProviderStatus.STALE) this.events.emit(ProviderEvents.Stale)
+    }, 0)
   }
 
   /**
