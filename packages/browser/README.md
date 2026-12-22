@@ -64,14 +64,56 @@ const provider = new DatadogProvider({
 
 `CONFIGURATION` completes the wait only after eligible configuration and its evaluation context are installed.
 A successful fetch also satisfies it. A cache miss or ineligible entry continues through the existing fetch/recovery
-path. The background response applies to the current session; this option does not select next-launch-only updates
-or delay the request until after the cache read. An equivalent context update can join that pending request.
+path. This option does not delay the request until after the cache read. By default, the background response is
+stored for the next page load; see [Choose when fetched flags apply](#choose-when-fetched-flags-apply). An equivalent context update can join that pending request.
 
 Ordinary context matching, signing, assignment-token restrictions and `refetchAfter` request suppression still
 apply. Token-bound configurations retain the fetch/recovery path. Loading from cache alone does not mark flags
 `STALE`: `staleAfter` and `expireAfter` still govern their original age, and failed-fetch recovery retains its
 existing status behaviour. A later context change must install configuration for that requested context before
 completing; the previous context being ready is insufficient.
+
+### Choose when fetched flags apply
+
+`backgroundUpdates` in the loading policy selects what happens when a fetch completes and the page already uses flags
+for the same evaluation context:
+
+- `'NEXT_LAUNCH'`: the page keeps its flags. The fetched flags are stored for the next page load. This is the default with
+  `CONFIGURATION`.
+- `'IMMEDIATE'`: the fetched flags replace the flags in use. This is the default with `FETCH`.
+
+To start from stored flags and apply the fetched flags in the same page, set `'IMMEDIATE'`:
+
+```typescript
+const provider = new DatadogProvider({
+  clientToken: 'pub_...',
+  site: 'datadoghq.com',
+  configurationLoadingPolicy: ConfigurationLoadingPolicy.create('CONFIGURATION', { backgroundUpdates: 'IMMEDIATE' }),
+})
+```
+
+With `'NEXT_LAUNCH'`, a flag that you turn off stays on in open pages, and a page can stay open for days. With
+the `CONFIGURATION` loading policy, it also stays on in the next page, or after a change of context, that starts from
+flags stored before the change. Use `'IMMEDIATE'` if a change must reach users quickly.
+
+With `'NEXT_LAUNCH'`:
+
+- Fetched flags still apply at once when the page has no usable flags for the evaluation context, for example on a
+  first visit.
+- If you pass `initialFlagsConfiguration` for the same context, it is used instead of the stored flags. Pass current
+  flags on each page load, or omit it. Initial flags without a context are replaced by the first response.
+- A stored response does not renew the flags in use. With `staleAfter`, they still become `STALE` at their original
+  age. With `expireAfter`, the page changes to the newest stored flags when the flags in use expire.
+- If the browser cannot store the response, the next page can start from older stored flags.
+- With `FETCH`, the first response applies, also over `initialFlagsConfiguration`. If that fetch fails and the page falls
+  back to stored flags, later responses for the same context are usually only stored. A response still applies at once
+  if an earlier SDK version stored those flags.
+- Adding or removing an assignment token applies the response at once. A refreshed token for the same context does not.
+- Do not call `setContext` from a `PROVIDER_STALE` handler to refresh flags. If the response is only
+  stored, the provider can emit `PROVIDER_STALE` again after the call, and the handler can loop. Use `'IMMEDIATE'` for
+  this.
+
+When `experimentalResponseSigning` has mode `'required'`, the provider always uses `'IMMEDIATE'`.
 
 ## Configuration
 
@@ -128,8 +170,10 @@ are sent as `sha256_` followed by the lowercase SHA-256 digest of their exact UT
 `context.evaluation` is omitted. Empty keys remain empty; absent or malformed keys are omitted
 without losing the evaluation count. Datadog service/RUM metadata is retained.
 
-Cached configurations retain their setting until a normal refresh succeeds. A refresh does not
-change evaluations already queued for upload. Older configurations without the setting use protected
+Cached configurations retain their setting until a newer configuration replaces them. With
+`backgroundUpdates: 'NEXT_LAUNCH'`, a successful refresh is usually only stored. Open pages, and possibly the next page,
+then keep the earlier setting. Use `'IMMEDIATE'` if a privacy change must apply after the next successful refresh. A refresh
+does not change evaluations already queued for upload. Older configurations without the setting use protected
 telemetry. With full data enabled, evaluation context is copied before buffering.
 
 In both modes, telemetry errors contain stable codes rather than exception messages; unknown errors
@@ -198,14 +242,21 @@ Past `staleAfter`:
 - From `READY`, the provider changes to `STALE` and emits `PROVIDER_STALE` one time. It logs one info message.
 - During a context change, the status stays `RECONCILING`, and the provider emits no `PROVIDER_STALE`. Evaluations can
   still return `STALE`. When the change ends, the status comes from the result: `READY` for a response younger than
-  `staleAfter`, and `STALE` for an older response or for a fallback after a failed fetch.
+  `staleAfter`, and `STALE` for an older response or for a fallback after a failed fetch. If the page keeps its flags
+  and stores the response (`backgroundUpdates: 'NEXT_LAUNCH'`), the age of the flags in use decides the status.
 - A response that arrives already past `staleAfter`, but younger than `expireAfter`, is installed and cached. The
   initialize or context change call succeeds, and the provider changes to `STALE`.
 - After a failed refresh, the provider is already `STALE` while it serves the previous flags. Those flags keep their
   reason until they reach `staleAfter`, and then return `STALE`. The provider emits no new event.
-- Only a new response younger than `staleAfter` restores `READY`.
+- Once the flags in use are past `staleAfter`, only newer flags that replace them restore `READY`. A response that is
+  only stored does not. If the provider is `STALE` only because a refresh failed, the next successful response restores
+  `READY`, also when it is only stored.
 
 Past `expireAfter`:
+
+With `backgroundUpdates: 'NEXT_LAUNCH'`, the provider first looks for the newest response that it stored for the
+same context while the page was open. If that response has not expired, it replaces the flags in use, and the provider
+emits `PROVIDER_CONFIGURATION_CHANGED`. Otherwise, and with `'IMMEDIATE'`:
 
 - The provider changes to `ERROR`, emits `PROVIDER_ERROR`, and returns default values with reason `ERROR` and error code
   `GENERAL`. This also happens while a refresh is still in flight. A new successful response restores `READY`, or
@@ -257,8 +308,12 @@ const provider = new DatadogProvider({
   the provider logs a warning, and flags past those limits are fetched as usual.
 - The provider checks the age only on initialization and on context changes. It does not refetch on a timer. Flag
   changes made on the server reach the application at the first initialization or context change after the stored flags
-  reach `refetchAfter`. Until then, `setContext` with the same context does not refresh the flags.
+  reach `refetchAfter`. With `backgroundUpdates: 'NEXT_LAUNCH'`, that request usually only stores the changes when
+  the page already uses flags for the context, and they usually apply on the next page load. Until then, `setContext`
+  with the same context does not refresh the flags.
 - Flags used this way have status `READY`.
+- With `backgroundUpdates: 'NEXT_LAUNCH'`, `refetchAfter` counts from the newest stored response. The page still
+  keeps its flags, and their own age decides the status, so it can be `STALE` although no request is sent.
 - Before it sends a request, the provider can read the persisted cache to look for flags to reuse. It waits for that
   read for at most 100 ms. When no stored flags can be used, this wait delays the request.
 - The provider fetches as usual when it has no flags for the context, when the stored flags have no fetch time or a
