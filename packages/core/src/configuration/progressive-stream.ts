@@ -1,6 +1,7 @@
 /**
  * One step of a progressive configuration stream. `all_flags_complete` is emitted only when the stream's end record
  * arrived, so a stream that stops early is recognisable as one that never yields it.
+ * @internal
  */
 export type ProgressiveEvent<Header, Flags> =
   | { type: 'header'; header: Header }
@@ -11,6 +12,7 @@ export type ProgressiveEvent<Header, Flags> =
 /**
  * A stream that broke the wire protocol's order (a repeated header or marker, an end record before the initial
  * flags, a repeated or out-of-order frame). Flags applied before it stay; the consumer treats it as a cut.
+ * @internal
  */
 export class ProgressiveProtocolError extends Error {
   constructor(message: string) {
@@ -22,6 +24,7 @@ export class ProgressiveProtocolError extends Error {
 /**
  * Yields the body as chunks. The stream is cancelled when the consumer stops reading and when `signal` aborts, which
  * also ends a read that is waiting on a stalled connection.
+ * @internal
  */
 export async function* bodyChunks(body: ReadableStream<Uint8Array>, signal?: AbortSignal): AsyncGenerator<Uint8Array> {
   const reader = body.getReader()

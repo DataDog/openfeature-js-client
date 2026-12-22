@@ -3,6 +3,41 @@ import { FlagsConfigurationSchema } from './generated/ufc_pb'
 import { MAX_FRAME_BYTES, type RulesFramesEvent, readRulesFrames } from './progressive-frames'
 import { bodyChunks, ProgressiveProtocolError } from './progressive-stream'
 
+type Chunking = 'single' | 'bytewise' | number
+// Deterministic split offsets, so a failing split can be replayed from its seed.
+function seededSizes(seed: number): () => number {
+  let state = seed
+  return () => {
+    state = (state * 1664525 + 1013904223) % 4294967296
+    return 1 + (state % 23)
+  }
+}
+let chunking: Chunking = 'single'
+function chunksOf(bytes: Uint8Array, size?: number): Uint8Array[] {
+  const out: Uint8Array[] = []
+  const next =
+    size !== undefined
+      ? () => size
+      : chunking === 'single'
+        ? () => bytes.length || 1
+        : chunking === 'bytewise'
+          ? () => 1
+          : seededSizes(chunking)
+  for (let at = 0; at < bytes.length;) {
+    const step = next()
+    out.push(bytes.subarray(at, at + step))
+    at += step
+  }
+  return out
+}
+const CHUNKINGS: Array<[string, Chunking]> = [
+  ['one chunk', 'single'],
+  ['one byte per chunk', 'bytewise'],
+  ['seeded split 1', 1],
+  ['seeded split 2', 2],
+  ['seeded split 3', 3],
+]
+
 const varint = (value: number): number[] => {
   const out: number[] = []
   let rest = value
@@ -25,10 +60,10 @@ const initial = (name: string) => frame(field(1, config(name)))
 const full = (name: string) => frame(field(2, config(name)))
 const concat = (...parts: Uint8Array[]) => Uint8Array.from(parts.flatMap((part) => [...part]))
 
-async function* split(bytes: Uint8Array, size: number): AsyncGenerator<Uint8Array> {
-  for (let at = 0; at < bytes.length; at += size) yield bytes.subarray(at, at + size)
+async function* split(bytes: Uint8Array, size?: number): AsyncGenerator<Uint8Array> {
+  for (const chunk of chunksOf(bytes, size)) yield chunk
 }
-const read = async (bytes: Uint8Array, size = 1 << 20) => {
+const read = async (bytes: Uint8Array, size?: number) => {
   const events: RulesFramesEvent[] = []
   for await (const event of readRulesFrames(split(bytes, size))) events.push(event)
   return events
@@ -37,7 +72,11 @@ const last = <T>(items: T[]): T | undefined => items[items.length - 1]
 const summary = (events: RulesFramesEvent[]) =>
   events.map((event) => (event.type === 'flags' ? `flags:${event.flags.environmentName}` : event.type))
 
-describe('readRulesFrames', () => {
+describe.each(CHUNKINGS)('readRulesFrames (%s)', (_name, plan) => {
+  beforeEach(() => {
+    chunking = plan
+  })
+
   it('reads initial_flags then full_configuration, which is the end of the stream', async () => {
     expect(summary(await read(concat(initial('first'), full('second'))))).toEqual([
       'flags:first',

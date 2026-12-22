@@ -18,6 +18,11 @@ import {
   createResponseSigningController,
   type SigningControllerOptions,
 } from '../transport/responseSigning/signingController'
+import {
+  type ProgressiveLoadingOptions,
+  type ResolvedProgressiveLoading,
+  resolveProgressiveLoading,
+} from './progressive-options'
 
 export interface EvaluationTelemetryOptOutConfiguration {
   /**
@@ -118,7 +123,8 @@ export interface FlaggingInitConfiguration
     FlaggingTrackingInitConfiguration,
     ProviderRecordingConfiguration,
     EvaluationTelemetryOptOutConfiguration,
-    ExperimentationOptOutConfiguration {
+    ExperimentationOptOutConfiguration,
+    ProgressiveLoadingOptions {
   /**
    * Initial flags configuration (precomputed flags)
    */
@@ -224,6 +230,8 @@ export interface FlaggingConfiguration extends FlaggingTrackingConfiguration {
   expireAfter?: number
   /** Milliseconds, at least 0. 0: always fetch. Infinity: reuse until staleAfter or expireAfter. */
   refetchAfter?: number
+  /** Set when `startupOptions.initialFlags` asks for progressive loading and response signing is off. */
+  progressive?: ResolvedProgressiveLoading
   fetchFlagsConfiguration: (
     context: EvaluationContext,
     options?: { signal?: AbortSignal; assignmentToken?: unknown }
@@ -379,13 +387,15 @@ export function validateAndBuildFlaggingConfiguration(
   const responseSigning = signingOptions
     ? createResponseSigningController(signingOptions, { ...initConfiguration }, debug)
     : undefined
+  const progressive = resolveProgressiveLoading(initConfiguration, !!responseSigning)
   return {
     configurationLoadingPolicy,
     staleAfter,
     expireAfter,
     refetchAfter,
     responseSigning,
-    fetchFlagsConfiguration: createFlagsConfigurationFetcher(initConfiguration, responseSigning, debug),
+    progressive,
+    fetchFlagsConfiguration: createFlagsConfigurationFetcher(initConfiguration, responseSigning, debug, progressive),
     ...trackingConfiguration,
   }
 }
