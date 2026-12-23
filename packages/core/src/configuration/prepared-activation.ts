@@ -27,6 +27,7 @@ export function prepareAllocations<T>(
 }
 
 const jsonActivations = new WeakMap<Flag, PreparedAllocations<Allocation>>()
+const preparedConfigurations = new WeakSet<UniversalFlagConfigurationV1>()
 
 /**
  * Prepare a received JSON configuration. Configurations are snapshots: replace changed
@@ -35,6 +36,9 @@ const jsonActivations = new WeakMap<Flag, PreparedAllocations<Allocation>>()
 export function prepareUniversalFlagConfiguration(
   configuration: UniversalFlagConfigurationV1
 ): UniversalFlagConfigurationV1 {
+  // Providers set one configuration object repeatedly, for example on every provider created with
+  // it. Each pass only fills caches, and evaluation prepares any flag it finds unprepared.
+  if (preparedConfigurations.has(configuration)) return configuration
   // Parsed UFC uses own data properties. Inspect descriptors so preparation does not
   // execute accessors on malformed or instrumented objects before evaluation.
   const flagsDescriptor = Object.getOwnPropertyDescriptor(configuration, 'flags')
@@ -57,6 +61,7 @@ export function prepareUniversalFlagConfiguration(
       }
     }
   }
+  preparedConfigurations.add(configuration)
   return configuration
 }
 
