@@ -37,6 +37,7 @@ import {
   bindDebugSignal,
   configurationDebugFields,
   configurationSummaryFields,
+  type DebugLogger,
   debugForSignal,
   registerDebugLogger,
 } from '../debug'
@@ -112,7 +113,7 @@ type RetrievedConfiguration = {
 
 const EXPIRED_MESSAGE = 'The flags are older than expireAfter'
 const STALE_AFTER_MESSAGE =
-  'Flags reached `staleAfter`. The client serves them with reason STALE until a new response arrives.'
+  'Flags reached `staleAfter`. The client serves them with reason STALE until newer flags replace them.'
 
 // We need to use a class here to properly implement the OpenFeature Provider interface
 // which requires class methods and properties. This is a valid exception to the no-classes rule.
@@ -152,6 +153,17 @@ export class DatadogProvider extends DatadogProviderBase {
    * reuse them: the next request without a token goes to the server.
    */
   private readonly authorizedFlags = new WeakSet<FlagsConfiguration>()
+  /** Flags downloaded with an assignment token. Unlike `authorizedFlags`, a rejection does not add flags here. */
+  private readonly tokenFlags = new WeakSet<FlagsConfiguration>()
+  /** Persisted flags of an earlier version, which does not record whether a token was used. */
+  private readonly unmarkedFlags = new WeakSet<FlagsConfiguration>()
+  /**
+   * The newest response that `NEXT_LAUNCH` stored for the evaluation context of the flags in use, with the
+   * monotonic deadlines of its age limits. It replaces the flags in use when they expire.
+   */
+  private deferred:
+    | { config: FlagsConfiguration; staleDeadline: number; expireDeadline: number; laterRefreshFailed: boolean }
+    | undefined
 
   // TODO: Migrate this manual context plumbing to a provider `before` hook once
   // @openfeature/web-sdk supports returned EvaluationContext values for web hooks.
@@ -195,6 +207,8 @@ export class DatadogProvider extends DatadogProviderBase {
   private latestContextUpdate: Promise<void> = Promise.resolve()
   #pendingContext: { key: string; assignmentToken: string | undefined } | undefined
   private contextUpdateAbortController: AbortController = new AbortController()
+  /** `clearCachedData` and `onClose` cancel the write of an accepted response. A newer context update does not. */
+  private cacheWriteAbortController = new AbortController()
 
   constructor(options: FlaggingInitConfiguration) {
     super(options)
@@ -265,6 +279,7 @@ export class DatadogProvider extends DatadogProviderBase {
       staleAfterMs: this.configuration?.staleAfter,
       expireAfterMs: this.configuration?.expireAfter,
       refetchAfterMs: this.configuration?.refetchAfter,
+      backgroundUpdates: this.configuration?.backgroundUpdates,
       signingMode: this.configuration?.responseSigning?.mode ?? 'off',
       contextRevision: this.contextRevision,
       configurationRevision: this.configurationRevision,
@@ -319,6 +334,8 @@ export class DatadogProvider extends DatadogProviderBase {
     this.#pendingContext = undefined
     this.latestContextUpdate = Promise.resolve()
     this.contextUpdateAbortController.abort()
+    this.cacheWriteAbortController.abort()
+    this.cacheWriteAbortController = new AbortController()
     try {
       await this.tracking.shutdown()
     } finally {
@@ -355,6 +372,8 @@ export class DatadogProvider extends DatadogProviderBase {
     this.latestContextUpdate = Promise.resolve()
     this.contextUpdateAbortController.abort(new DOMException('Cached flag data was cleared', 'AbortError'))
     this.contextUpdateAbortController = new AbortController()
+    this.cacheWriteAbortController.abort()
+    this.cacheWriteAbortController = new AbortController()
     clearTimeout(this.ageTimer)
     this.ageTimer = undefined
     this.expired = false
@@ -362,6 +381,7 @@ export class DatadogProvider extends DatadogProviderBase {
     this.proofExpirySignaled = false
     this.verificationError = undefined
     this.flagsConfiguration = undefined
+    this.deferred = undefined
     this.verifiedConfiguration = undefined
     // No old assignments remain, so there is no previous subject to isolate.
     this.assignmentSubjectIsolationRequired = false
@@ -488,6 +508,16 @@ export class DatadogProvider extends DatadogProviderBase {
     ): Promise<void> => {
       const obsolete = () => early && (finalResultAvailable || signal.aborted)
       if (obsolete()) return
+      if (
+        source === 'network' &&
+        !signal.aborted &&
+        // Without a context key, the contexts cannot be proven equal.
+        key !== undefined &&
+        this.keepsFlagsInUse(evaluationContext, assignmentToken)
+      ) {
+        this.deferConfiguration(config, debug)
+        return
+      }
       try {
         await this.maybeClearExposureCache(config, { signal, previous: exposureBaseline })
       } catch (error) {
@@ -498,7 +528,8 @@ export class DatadogProvider extends DatadogProviderBase {
       // Recheck admission after exposure-cache reconciliation, without changing the fetch outcome.
       if (
         early &&
-        (!(this.expireLeft(config) > 0) ||
+        ((config === this.flagsConfiguration && (this.expired || performance.now() >= this.expireDeadline)) ||
+          !(this.expireLeft(config) > 0) ||
           !this.canUseConfiguration(config, evaluationContext) ||
           (this.configuration?.responseSigning?.mode === 'required' &&
             !this.configuration.responseSigning.isVerified(config, evaluationContext)))
@@ -572,7 +603,22 @@ export class DatadogProvider extends DatadogProviderBase {
       this.proofExpirySignaled = false
       this.expired = false
       // A fallback to the flags in use keeps their soft episode; other flags start a new one.
-      if (config !== this.flagsConfiguration) this.staleReached = false
+      if (config !== this.flagsConfiguration) {
+        this.staleReached = false
+        const newest = this.deferred?.config
+        // Keep the proof of the newest response, not of the older flags that it was stored behind.
+        if (newest)
+          this.verifiedConfiguration = this.configuration?.responseSigning?.isVerified(
+            newest,
+            this.evaluationContext ?? {}
+          )
+            ? newest
+            : undefined
+        this.deferred = undefined
+      } else if (this.deferred) {
+        this.deferred.laterRefreshFailed = fromCache
+        if (rejection) this.authorizedFlags.add(this.deferred.config)
+      }
       this.configurationRevision++
       this.configurationSource = source
       this.flagsConfiguration = config
@@ -613,18 +659,7 @@ export class DatadogProvider extends DatadogProviderBase {
       )
         this.events.emit(ProviderEvents.Ready)
 
-      if (this.status === ProviderStatus.STALE) {
-        // HACK: returning from onContextChange causes the OF SDK
-        // to overwrite its knowledge of provider status to READY
-        // (even if we emit Stale event or set our own status to
-        // STALE). Schedule a macrotask to notify the OF SDK of
-        // the stale status when it's ready.
-        setTimeout(() => {
-          if (this.status === ProviderStatus.STALE) {
-            this.events.emit(ProviderEvents.Stale)
-          }
-        }, 0)
-      }
+      if (this.status === ProviderStatus.STALE) this.emitStaleAfterContextChange()
       if (early && !signal.aborted) {
         readyFromConfiguration = true
         resolveConfigurationReady()
@@ -718,6 +753,117 @@ export class DatadogProvider extends DatadogProviderBase {
   }
 
   /**
+   * Whether `NEXT_LAUNCH` keeps the flags in use instead of a response for `context`. It does not keep flags of
+   * another context, flags that are too old, or flags downloaded with a different kind of authorization than this
+   * request.
+   */
+  private keepsFlagsInUse(context: EvaluationContext, assignmentToken: string | undefined): boolean {
+    const config = this.flagsConfiguration
+    return (
+      this.configuration?.backgroundUpdates === 'NEXT_LAUNCH' &&
+      config !== undefined &&
+      // Revision 0 is `initialFlagsConfiguration` before any update installed it: the client was never ready with it.
+      this.configurationRevision > 0 &&
+      // Flags without a stored context match every context, so they cannot show that the context is the same.
+      config.precomputed?.context !== undefined &&
+      this.canUseConfiguration(config, context) &&
+      !this.unmarkedFlags.has(config) &&
+      this.tokenFlags.has(config) === (assignmentToken !== undefined) &&
+      !this.expired &&
+      this.expireLeft(config) > 0 &&
+      performance.now() < this.expireDeadline
+    )
+  }
+
+  /** Completes a context update with the flags in use. `retrieveFlagsConfiguration` started the write of the response. */
+  private deferConfiguration(config: FlagsConfiguration, debug: DebugLogger): void {
+    this.#pendingContext = undefined
+    const now = performance.now()
+    this.deferred = {
+      config,
+      staleDeadline: now + this.staleLeft(config),
+      expireDeadline: now + this.expireLeft(config),
+      laterRefreshFailed: false,
+    }
+    this.assignmentSubjectIsolationRequired = false
+    const previousState = this.status
+    const stale = this.staleReached || !(this.staleLeft() > 0)
+    if (stale && !this.staleReached) this.markStale()
+    this.status = stale ? ProviderStatus.STALE : ProviderStatus.READY
+    // `onClose` stops the timer and keeps the flags. The deadlines of the flags in use do not change.
+    this.armAgeTimer()
+    debug.event('configuration.deferred', () => ({
+      ...configurationDebugFields(config),
+      reason: 'next_launch',
+      configurationRevision: this.configurationRevision,
+    }))
+    debug.event('provider.state_changed', () => ({ previousState, state: this.status, source: 'network' }))
+    // The server accepted a request without a token for this context, so an earlier rejection no longer applies.
+    if (this.flagsConfiguration && !this.tokenFlags.has(this.flagsConfiguration))
+      this.authorizedFlags.delete(this.flagsConfiguration)
+    this.lifecycleTelemetry?.settle('ready')
+    if (stale && previousState !== ProviderStatus.STALE) this.emitStaleAfterContextChange()
+  }
+
+  /**
+   * When the flags in use are past `expireAfter`, replaces them with the newer response that `NEXT_LAUNCH`
+   * stored for the same context. Returns whether it did.
+   */
+  private useDeferredAfterExpiry(expired = false): boolean {
+    const deferred = this.deferred
+    if (!deferred || !(expired || this.expireLeft() <= 0 || performance.now() >= this.expireDeadline)) return false
+    this.deferred = undefined
+    const { config } = deferred
+    if (!(this.expireLeft(config) > 0) || !(performance.now() < deferred.expireDeadline)) return false
+    const previousCreatedAt = this.flagsConfiguration?.precomputed?.response.data.attributes.createdAt
+    if (previousCreatedAt !== undefined && previousCreatedAt !== config.precomputed?.response.data.attributes.createdAt)
+      void this.exposureCache?.clear()
+    const signing = this.configuration?.responseSigning
+    // The proof of the expired flags must not select them again.
+    this.verifiedConfiguration = signing?.isVerified(config, this.evaluationContext ?? {}) ? config : undefined
+    this.flagsConfiguration = config
+    this.configurationSource = 'network'
+    this.configurationRevision++
+    this.staleReached = false
+    this.scheduleAgeLimits()
+    // Setting the device clock back after the download does not extend the limits.
+    this.staleDeadline = Math.min(this.staleDeadline, deferred.staleDeadline)
+    this.expireDeadline = Math.min(this.expireDeadline, deferred.expireDeadline)
+    this.armAgeTimer()
+    const stale = !(this.staleLeft() > 0) || !(performance.now() < this.staleDeadline)
+    if (stale) this.markStale()
+    const previousState = this.status
+    // Other states wait for the context update in progress, or for the next one.
+    if (previousState === ProviderStatus.READY || previousState === ProviderStatus.STALE)
+      this.status = stale || deferred.laterRefreshFailed ? ProviderStatus.STALE : ProviderStatus.READY
+    const nextState = this.status
+    this.debug.event('configuration.installed', () => ({
+      ...configurationDebugFields(config),
+      source: this.configurationSource,
+      reason: 'expire_after',
+      configurationRevision: this.configurationRevision,
+      fromCache: false,
+    }))
+    this.debug.event('provider.state_changed', () => ({ previousState, state: this.status, reason: 'expire_after' }))
+    this.events.emit(ProviderEvents.ConfigurationChanged)
+    // A ConfigurationChanged handler can start a context update or clear the flags.
+    if (nextState !== previousState && this.status === nextState)
+      this.events.emit(nextState === ProviderStatus.STALE ? ProviderEvents.Stale : ProviderEvents.Ready)
+    return true
+  }
+
+  /**
+   * HACK: returning from onContextChange causes the OF SDK to overwrite its knowledge of provider status to READY
+   * (even if we emit Stale event or set our own status to STALE). Schedule a macrotask to notify the OF SDK of the
+   * stale status when it's ready.
+   */
+  private emitStaleAfterContextChange(): void {
+    setTimeout(() => {
+      if (this.status === ProviderStatus.STALE) this.events.emit(ProviderEvents.Stale)
+    }, 0)
+  }
+
+  /**
    * Tries to retrieve flags configuration for the given evaluation
    * context. Prefers network, falls back to current configuration
    * (if context matches), then to persistent cache if network request fails.
@@ -745,9 +891,12 @@ export class DatadogProvider extends DatadogProviderBase {
     const canUse = (config: FlagsConfiguration | undefined) =>
       this.canUseConfiguration(config, context, allowSameSubject) &&
       (signing?.mode !== 'required' || signing.isVerified(config, context))
-    const retainedConfig = this.flagsConfiguration
+    // `onClose` stops the timer, so the flags in use can have expired since then.
+    this.useDeferredAfterExpiry()
+    let retainedConfig = this.flagsConfiguration
+    const deferredConfig = this.deferred?.config
 
-    const memorySource = this.configurationSource === 'initial_configuration' ? 'initial_configuration' : 'memory'
+    let memorySource = this.configurationSource === 'initial_configuration' ? 'initial_configuration' : 'memory'
     // Prefer verified memory, then current config, before persistent cache.
     const verifiedMemoryEligible =
       signing?.isVerified(this.verifiedConfiguration, context) && canUse(this.verifiedConfiguration)
@@ -806,6 +955,9 @@ export class DatadogProvider extends DatadogProviderBase {
         ])
       ).finally(() => clearTimeout(budget))
       const config = read === FRESH_CACHE_READ_TIMEOUT ? undefined : read
+      // A stored response is the last download for the flags in use, so its age decides whether to fetch again.
+      const newestDownload = (flags: FlagsConfiguration | undefined) =>
+        flags === this.flagsConfiguration && this.deferred ? this.deferred.config : flags
       const freshMiss = () => {
         if (read === FRESH_CACHE_READ_TIMEOUT) return 'cache_read_timeout'
         if (!config || !canUse(config)) return 'no_eligible_configuration'
@@ -817,16 +969,25 @@ export class DatadogProvider extends DatadogProviderBase {
           (authorized === undefined && sourceOf(config) === 'indexeddb')
         )
           return 'assignment_token'
-        const age = this.cacheAge(config)
+        const latest = newestDownload(config)
+        const age = this.cacheAge(latest)
         if (age === undefined) return 'no_fetch_time'
         if (!(age < refetchAfter)) return 'too_old'
         // The flags in use keep the limits their timer reached: setting the clock back does not make them usable again.
         if (
           config === this.flagsConfiguration &&
-          !(performance.now() < Math.min(this.staleDeadline, this.expireDeadline))
+          !(
+            performance.now() <
+            Math.min(
+              this.expireDeadline,
+              latest === config ? this.staleDeadline : (this.deferred?.staleDeadline ?? Number.NEGATIVE_INFINITY)
+            )
+          )
         )
           return 'age_limit'
-        return this.staleLeft(config) > 0 && this.expireLeft(config) > 0 ? undefined : 'age_limit'
+        return this.staleLeft(latest) > 0 && this.expireLeft(latest) > 0 && this.expireLeft(config) > 0
+          ? undefined
+          : 'age_limit'
       }
       let miss = freshMiss()
       if (!miss) {
@@ -834,7 +995,7 @@ export class DatadogProvider extends DatadogProviderBase {
         await waitWithAbort(signal, this.exposureCacheReady)
         miss = freshMiss()
       }
-      const age = this.cacheAge(config)
+      const age = this.cacheAge(newestDownload(config))
       if (config && !miss) {
         debug.event('cache.fresh_hit', () => ({
           ...configurationDebugFields(config),
@@ -862,11 +1023,20 @@ export class DatadogProvider extends DatadogProviderBase {
         this.lifecycleTelemetry?.providerError()
       }
       this.requestedAt.set(config, requestedAt)
-      if (assignmentToken !== undefined) this.authorizedFlags.add(config)
+      if (assignmentToken !== undefined) {
+        this.authorizedFlags.add(config)
+        this.tokenFlags.add(config)
+      }
       const stored: StoredFlagsConfiguration = { ...config, assignmentAuthorized: assignmentToken !== undefined }
       // A response already past expireAfter is not installed, so do not persist it.
       if (this.expireLeft(config) > 0)
-        this.flagsCache?.set(stored, context, optedOut, signal, ...(debug.enabled ? ([debug] as const) : ([] as const)))
+        this.flagsCache?.set(
+          stored,
+          context,
+          optedOut,
+          this.cacheWriteAbortController.signal,
+          ...(debug.enabled ? ([debug] as const) : ([] as const))
+        )
       return { config, fromCache: false, source: 'network' }
     } catch (err) {
       const rejected = err instanceof GeneralError && err.message === ASSIGNMENT_AUTHORIZATION_FAILED
@@ -880,6 +1050,12 @@ export class DatadogProvider extends DatadogProviderBase {
         sameSubjectRequired: allowSameSubject,
         signingMode: signing?.mode ?? 'off',
       }))
+      // The stored response can replace the flags in use while this request runs. Do not fall back to the expired flags.
+      if (!signal.aborted) this.useDeferredAfterExpiry()
+      if (deferredConfig && this.flagsConfiguration === deferredConfig) {
+        retainedConfig = deferredConfig
+        memorySource = 'memory'
+      }
       // Try to recover with current/cached config
       try {
         const fallback =
@@ -891,11 +1067,13 @@ export class DatadogProvider extends DatadogProviderBase {
         const config = await waitWithAbort(signal, fallback)
         if (config && canUse(config)) {
           // Unmarked persisted flags may come from a token download by an earlier version: keep them out of reuse.
-          if (
-            rejected ||
-            (sourceOf(config) === 'indexeddb' && (config as StoredFlagsConfiguration).assignmentAuthorized !== false)
-          )
-            this.authorizedFlags.add(config)
+          const mayBeTokenBound =
+            sourceOf(config) === 'indexeddb' && (config as StoredFlagsConfiguration).assignmentAuthorized !== false
+          if (mayBeTokenBound) {
+            if ((config as StoredFlagsConfiguration).assignmentAuthorized === true) this.tokenFlags.add(config)
+            else this.unmarkedFlags.add(config)
+          }
+          if (rejected || mayBeTokenBound) this.authorizedFlags.add(config)
           debug.event('cache.fallback', () => ({
             error: err,
             requestedContext: context,
@@ -1085,6 +1263,7 @@ export class DatadogProvider extends DatadogProviderBase {
     // A rejected configuration keeps the episode: do not serve the previous flags.
     if (this.expired) return true
     if (!expired && this.expireLeft() > 0) return false
+    if (this.useDeferredAfterExpiry(true)) return false
     this.expired = true
     clearTimeout(this.ageTimer)
     this.ageTimer = undefined

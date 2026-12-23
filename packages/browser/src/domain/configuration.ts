@@ -128,6 +128,10 @@ export interface FlaggingInitConfiguration
    * Configuration loading policy (default: ConfigurationLoadingPolicy.DEFAULT).
    * CONFIGURATION permits readiness from eligible cached configuration while the refresh continues.
    * Cache matching, staleAfter, expireAfter and refetchAfter retain their existing rules.
+   *
+   * `backgroundUpdates` in the policy selects when fetched flags replace flags that are already in use.
+   * `experimentalResponseSigning` with mode 'required' always uses IMMEDIATE: it stores no flags, and the flags in use
+   * need the proof of each new response.
    */
   configurationLoadingPolicy?: ConfigurationLoadingPolicy
 
@@ -172,7 +176,8 @@ export interface FlaggingInitConfiguration
   /**
    * Age in milliseconds at which served flags become stale (default: no limit). The age counts from when the request
    * for the flags was sent, also for flags from the persisted cache. Past this age, evaluations still return the flag
-   * values, with reason STALE, and the provider changes to STALE until a new response arrives.
+   * values, with reason STALE, and the provider changes to STALE until newer flags replace them. With
+   * `backgroundUpdates: 'NEXT_LAUNCH'`, a stored response does not replace them.
    * A negative value or NaN is treated as 0. Infinity, or a value that is not a number, means no limit.
    */
   staleAfter?: number
@@ -180,8 +185,9 @@ export interface FlaggingInitConfiguration
   /**
    * Age in milliseconds at which served flags expire (default: no limit). The age counts from when the request for the
    * flags was sent, also for flags from the persisted cache. Past this age, evaluations return default values and the
-   * provider changes to ERROR until a new response arrives. The provider fetches only at initialization and on context
-   * changes, so change the context more often than this limit.
+   * provider changes to ERROR until a new response arrives. With `backgroundUpdates: 'NEXT_LAUNCH'`, the newest
+   * stored response for the same context is used instead, if there is one and it is younger than this limit. The provider
+   * fetches only at initialization and on context changes, so change the context more often than this limit.
    * A negative value or NaN is treated as 0. Infinity, or a value that is not a number, means no limit.
    */
   expireAfter?: number
@@ -193,8 +199,9 @@ export interface FlaggingInitConfiguration
    * otherwise the persisted cache. If they are younger than this age, it uses them and sends no request. Otherwise it
    * fetches as usual. The age counts from when the request for the flags was sent. Flags with no fetch time, or a fetch
    * time in the future, are always fetched again. Flags past `staleAfter` or `expireAfter` are also fetched again, so
-   * set this option lower than both, or to Infinity. Infinity reuses stored flags of any age until they reach
-   * `staleAfter` or `expireAfter`; without either limit, they are never fetched again. The provider waits at most 100 ms
+   * set this option lower than both, or to Infinity. With `backgroundUpdates: 'NEXT_LAUNCH'`, the age of the newest
+   * stored response decides this, not the age of the flags in use. Infinity reuses stored flags of any age until they
+   * reach `staleAfter` or `expireAfter`; without either limit, they are never fetched again. The provider waits at most 100 ms
    * for the persisted cache before it sends the request. Requests that carry a usable assignment token always fetch.
    * Flags the provider downloads with an assignment token are not reused this way. Flags kept after an authorization
    * rejection are not reused while the provider keeps them in memory; a later read of the same flags from the persisted
@@ -217,6 +224,8 @@ export interface FlaggingTrackingConfiguration extends Configuration {
 export interface FlaggingConfiguration extends FlaggingTrackingConfiguration {
   /** Resolved policy for the provider that manages configuration loading. */
   readonly configurationLoadingPolicy: ConfigurationLoadingPolicy
+  /** Resolved from the policy, its default and the signing mode. */
+  readonly backgroundUpdates: NonNullable<ConfigurationLoadingPolicy['backgroundUpdates']>
   responseSigning?: ResponseSigningController
   /** Milliseconds, at least 0. undefined: no limit. */
   staleAfter?: number
@@ -376,11 +385,25 @@ export function validateAndBuildFlaggingConfiguration(
   const signingOptions =
     (initConfiguration as FlaggingInitConfiguration & InternalResponseSigningInit).internalResponseSigning ??
     (initConfiguration.experimentalResponseSigning && { mode: initConfiguration.experimentalResponseSigning.mode })
+  const signingRequired = signingOptions?.mode === 'required'
+  // FETCH keeps the behavior that it had before this option existed.
+  let backgroundUpdates: FlaggingConfiguration['backgroundUpdates'] =
+    configurationLoadingPolicy.clientReadyOn === 'CONFIGURATION' && !signingRequired ? 'NEXT_LAUNCH' : 'IMMEDIATE'
+  const requestedUpdates = initConfiguration.configurationLoadingPolicy?.backgroundUpdates
+  if (requestedUpdates === 'IMMEDIATE' || requestedUpdates === 'NEXT_LAUNCH') {
+    if (!signingRequired) backgroundUpdates = requestedUpdates
+    else if (requestedUpdates === 'NEXT_LAUNCH')
+      display.warn('`configurationLoadingPolicy.backgroundUpdates` is IMMEDIATE when response signing is required.')
+  } else if (requestedUpdates !== undefined)
+    display.warn(
+      `\`configurationLoadingPolicy.backgroundUpdates\` is not IMMEDIATE or NEXT_LAUNCH, so ${backgroundUpdates} is used.`
+    )
   const responseSigning = signingOptions
     ? createResponseSigningController(signingOptions, { ...initConfiguration }, debug)
     : undefined
   return {
     configurationLoadingPolicy,
+    backgroundUpdates,
     staleAfter,
     expireAfter,
     refetchAfter,

@@ -15,7 +15,7 @@ import { checkResponse, verifySignature } from '../../../src/transport/responseS
 
 const directory = join(__dirname, '../../ffe-response-signing-v1-data/response-signing/v1')
 /**
- * ffe-system-test-data#107 at 214118a5dc3a77fda018e28f8aadf134736d677f. Update with the submodule pin, after a review of
+ * ffe-system-test-data main at 54ccf0b81cb428ea34b1bd58ce737e8dd31d0ea9 (the #107 merge commit). Update with the submodule pin, after a review of
  * the corpus changes.
  */
 const MANIFEST_SHA256 = '695ea7e66d2b7bb0bf95766024ba0fc39338e2eebe6762f3a77655a39fd9ef67'
