@@ -23,17 +23,13 @@ export interface ParsedVersion {
   prerelease: string[]
 }
 
-const versionRegex =
-  /^((?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))*)(?:-((?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
-
 /** Parse the version syntax represented by the UFC protobuf Version message. */
 export function parseVersion(value: unknown): ParsedVersion | null {
-  if (typeof value !== 'string') return null
-  const match = versionRegex.exec(value)
-  if (!match) return null
+  const parsed = parseSemver(value)
+  if (!parsed) return null
   return {
-    components: match[1].split('.'),
-    prerelease: match[2] ? match[2].split('.') : [],
+    components: parsed.parts,
+    prerelease: parsed.prerelease === '' ? [] : parsed.prerelease.split('.'),
   }
 }
 
@@ -41,7 +37,7 @@ export function parseVersion(value: unknown): ParsedVersion | null {
 export function isParsedVersion(value: ParsedVersion): boolean {
   return (
     value.components.length > 0 &&
-    value.components.every((component) => /^(?:0|[1-9]\d*)$/.test(component)) &&
+    value.components.every((component) => parseCoreIdentifier(component) !== null) &&
     value.prerelease.every(
       (identifier) =>
         /^[0-9A-Za-z-]+$/.test(identifier) &&

@@ -8,6 +8,11 @@
 
 ## @datadog/openfeature-browser@2.6.0, @datadog/flagging-core@3.8.0
 
+**Bug Fixes:**
+
+- Enforce UInt32 shard dimensions and UInt64 version core components in protobuf rules, and compute shard coordinates only for reached ranges with a bound [CORE]
+- Accept exactly representable integer rules values above `Number.MAX_SAFE_INTEGER`. Inexact protobuf int64 reads return the caller default with `TYPE_MISMATCH` while retaining the flag [CORE]
+
 **Features:**
 
 - Add `ConfigurationLoadingPolicy` with `clientReadyOn: 'FETCH' | 'CONFIGURATION'`, the immutable `ConfigurationLoadingPolicy.DEFAULT` and the `ConfigurationLoadingPolicy.create()` factory. The `DatadogProvider` `configurationLoadingPolicy` option can make the client ready after eligible cached or initial configuration and its context are installed, while fetched updates continue. `FETCH` remains the default. Loading from cache alone does not mark the provider `STALE`; existing matching, age, signing and authorisation rules still apply ([#548](https://github.com/DataDog/openfeature-js-client/pull/548)) [CORE] [BROWSER]
