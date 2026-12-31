@@ -157,6 +157,23 @@ flushAll([exposures], { maxSends: 4, onlyIfDue: true })
   the subject queues them again.
 - Pending exposures are lost when the runtime ends the isolate.
 
+`FlagEvaluationBatcher` counts evaluations in the same way, for the `flagevaluation` intake:
+
+```ts
+const evaluations = new FlagEvaluationBatcher({ send: sendEvaluations })
+
+const results = evaluateFlags(configuration, context, { flagKeys })
+exposures.add(context, results)
+evaluations.add(context, results)
+flushAll([exposures, evaluations], { maxSends: 4, onlyIfDue: true })
+```
+
+- It counts the prerequisites of each result before the result.
+- Buckets have the same identity and events as `FlagEvaluationAggregator`, including the hashed targeting key.
+  It hashes the targeting key once per `add()` call.
+- The buffer holds `maxPending` buckets (default 200). When it is full, a new bucket is dropped and counted. An
+  evaluation that matches a pending bucket is always counted. It is due at 100 buckets or after 10 000 ms.
+
 ## Evaluation telemetry
 
 `FlagEvaluationAggregator` reads `__dd_observe_full_evaluation_data` from the evaluation result.
