@@ -1,46 +1,18 @@
-import type {
-  EvaluationContext,
-  EvaluationContextValue,
-  EvaluationDetails,
-  FlagMetadata,
-  FlagValue,
-} from '@openfeature/core'
+import type { EvaluationContext, EvaluationDetails, FlagValue } from '@openfeature/core'
+import { timeStampNow } from '../time'
+import { captureEvaluationContext } from './evaluation-privacy'
 import {
-  type FeatureValue,
-  featuresWithPrefix,
-  HAS_EVALUATION_FEATURES_METADATA_KEY,
-  METADATA_EVALUATION_FEATURE_PREFIX,
-} from '../evaluation/split-features'
-import { getMD5Hash } from '../obfuscation'
-import { type TimeStamp, timeStampNow } from '../time'
-import { captureEvaluationContext, sanitizeEvaluationError } from './evaluation-privacy'
+  evaluationBucketIdentity,
+  evaluationBucketKey,
+  type FlagEvaluationBucket,
+  mergeEvaluation,
+  newEvaluationBucket,
+  observesFullEvaluationData,
+} from './flag-evaluation-aggregation'
 import { createFlagEvaluationEvent } from './flagEvaluationEvent'
 import type { FlagEvaluationEvent } from './flagEvaluationEvent.types'
 
-const EVALUATION_TIMESTAMP_METADATA_KEY = '__dd_eval_timestamp_ms'
-const ENVIRONMENT_ID_METADATA_KEY = '__dd_environment_id'
-const ENVIRONMENT_NAME_METADATA_KEY = '__dd_environment_name'
-
-type EnvironmentIdentity = {
-  id?: string
-  name: string
-}
-
-interface FlagEvaluationAggregationData {
-  environment?: EnvironmentIdentity
-  flagKey: string
-  variantKey?: string
-  allocationKey?: string
-  targetingRuleKey?: string
-  targetingKey?: string
-  targetingContext?: Record<string, EvaluationContextValue>
-  features?: Record<string, FeatureValue>
-  count: number
-  firstEvaluation: TimeStamp
-  lastEvaluation: TimeStamp
-  runtimeDefaultUsed: boolean
-  error?: string
-}
+type FlagEvaluationAggregationData = FlagEvaluationBucket
 
 export interface AggregationDiagnostic {
   type: 'add' | 'flush'
@@ -82,38 +54,15 @@ export class FlagEvaluationAggregator {
   }
 
   addEvaluation<T extends FlagValue>(context: EvaluationContext, details: EvaluationDetails<T>, error?: string): void {
-    const observeFullData = details.flagMetadata?.__dd_observe_full_evaluation_data === true
-    const capturedContext = captureEvaluationContext(context, observeFullData)
-    const sanitizedError = sanitizeEvaluationError(
-      error ?? details.errorCode ?? (details.reason === 'ERROR' ? 'GENERAL' : undefined)
-    )
-    const identity = {
-      environment: readEnvironmentIdentity(details.flagMetadata),
-      flagKey: details.flagKey,
-      variantKey: details.variant,
-      allocationKey: details.flagMetadata?.allocationKey as string | undefined,
-      targetingRuleKey: details.flagMetadata?.targetingRuleKey as string | undefined,
-      ...capturedContext,
-      features: canonicalEvaluationFeatures(details.flagMetadata),
-      error: sanitizedError,
-    }
-    // Consent keeps protected and full-data evaluations in separate buckets even
-    // when their visible fields happen to match (for example, an empty key).
-    const keyString = `${observeFullData}:${getMD5Hash(JSON.stringify(identity))}`
-    const timestamp = getEvaluationTimestamp(details)
+    const observeFullData = observesFullEvaluationData(details)
+    const identity = evaluationBucketIdentity(details, captureEvaluationContext(context, observeFullData), error)
+    const keyString = evaluationBucketKey(identity, observeFullData)
 
     const existingData = this.aggregatedData.get(keyString)
     if (existingData) {
-      existingData.count++
-      existingData.lastEvaluation = timestamp
+      mergeEvaluation(existingData, details)
     } else {
-      this.aggregatedData.set(keyString, {
-        ...identity,
-        count: 1,
-        firstEvaluation: timestamp,
-        lastEvaluation: timestamp,
-        runtimeDefaultUsed: isRuntimeDefaultUsed(details),
-      })
+      this.aggregatedData.set(keyString, newEvaluationBucket(identity, details))
     }
     this.notify(() => ({
       type: 'add',
@@ -156,42 +105,4 @@ export class FlagEvaluationAggregator {
     this.aggregatedData.clear()
     this.onFlush(events)
   }
-}
-
-function readEnvironmentIdentity(metadata: FlagMetadata | undefined): EnvironmentIdentity | undefined {
-  const id = metadata?.[ENVIRONMENT_ID_METADATA_KEY]
-  const name = metadata?.[ENVIRONMENT_NAME_METADATA_KEY]
-  if (typeof id !== 'string' || typeof name !== 'string' || (!id && !name)) return undefined
-  return { ...(id ? { id } : {}), name }
-}
-
-function readEvaluationFeatures(metadata: FlagMetadata | undefined): Record<string, FeatureValue> | undefined {
-  if (metadata?.[HAS_EVALUATION_FEATURES_METADATA_KEY] !== true) return undefined
-  return featuresWithPrefix(metadata, METADATA_EVALUATION_FEATURE_PREFIX)
-}
-
-function canonicalEvaluationFeatures(metadata: FlagMetadata | undefined): Record<string, FeatureValue> | undefined {
-  const features = readEvaluationFeatures(metadata)
-  if (features === undefined) return undefined
-  // Null prototype: a feature literally named `__proto__` must not hit the
-  // inherited setter on an ordinary object.
-  const canonical: Record<string, FeatureValue> = Object.create(null)
-  for (const key of Object.keys(features).sort()) {
-    canonical[key] = features[key]
-  }
-  return canonical
-}
-
-function getEvaluationTimestamp<T extends FlagValue>(details: EvaluationDetails<T>): TimeStamp {
-  const metadataTimestamp = details.flagMetadata?.[EVALUATION_TIMESTAMP_METADATA_KEY]
-  return Number.isFinite(metadataTimestamp) ? (metadataTimestamp as TimeStamp) : timeStampNow()
-}
-
-function isRuntimeDefaultUsed<T extends FlagValue>(details: EvaluationDetails<T>): boolean {
-  // Datadog-assigned evaluations attach a platform variation key to OpenFeature
-  // details.variant. Browser precomputed flags model variationKey as a string, and
-  // server UFC variants are keyed by string. Default/error fallback paths omit the
-  // variant, so nullish variant is the SDK-visible signal that the caller's default
-  // value was returned.
-  return details.variant == null
 }
