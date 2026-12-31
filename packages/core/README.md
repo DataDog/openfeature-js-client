@@ -128,6 +128,35 @@ const checkout = results[0].value ?? false // undefined: no variant is assigned,
   Prerequisite exposures are kept only when the flag succeeds.
 - `dependencyEvaluations` lists the prerequisite results, to count together with the flag.
 
+## Batching exposures without timers
+
+Edge runtimes limit the sub-requests of each request and have no timers between requests.
+`ExposureBatcher` buffers exposures in the isolate, and the caller decides when to send them.
+
+```ts
+const exposures = new ExposureBatcher({
+  send: (events) => fetch(intakeUrl, { method: 'POST', body: JSON.stringify(events) }),
+})
+
+exposures.add(context, evaluateFlags(configuration, context, { flagKeys }))
+// In a later handler of the same request. It starts at most 4 sends and does not wait for them.
+flushAll([exposures], { maxSends: 4, onlyIfDue: true })
+```
+
+- `add()` never throws. It copies the context and removes `dd_assignment_token`.
+- An exposure is skipped when the same flag and targeting key had the same allocation, variant and serial id.
+  Attributes are not part of this check, as in the other Datadog SDKs. The cache holds `deduplicationSize`
+  pairs (default 1000).
+- The buffer holds `maxPending` exposures (default 100). When it is full, a new exposure is dropped and counted
+  in `stats().dropped`.
+- A batcher is due at `flushAtSize` pending exposures (default 50) or when the oldest is `flushAtAgeMs` old
+  (default 10 000). It checks this only when `isDue()` or `flush({ onlyIfDue: true })` is called.
+- `flush()` and `flushAll()` remove the batches from the buffer and start the sends before they return. The promise
+  resolves when the sends settle, and never rejects. `flushAll()` shares `maxSends` across batchers in array order.
+- A failed send is not retried. Its exposures are removed from the deduplication cache, so the next request of
+  the subject queues them again.
+- Pending exposures are lost when the runtime ends the isolate.
+
 ## Evaluation telemetry
 
 `FlagEvaluationAggregator` reads `__dd_observe_full_evaluation_data` from the evaluation result.
