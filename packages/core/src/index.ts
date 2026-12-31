@@ -1,3 +1,4 @@
+export * from './batching'
 export * from './cache'
 export * from './configuration'
 export * from './configuration-loading-policy'

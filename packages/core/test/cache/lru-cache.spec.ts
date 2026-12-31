@@ -16,6 +16,15 @@ describe('LRUCache', () => {
     expect(cache.get('missing')).toBeFalsy()
   })
 
+  it('should peek without a change to the recency order', () => {
+    cache.set('a', 'apple')
+    cache.set('b', 'banana')
+    expect(cache.peek('a')).toBe('apple')
+    cache.set('c', 'cherry')
+    expect(cache.peek('a')).toBeUndefined()
+    expect(cache.peek('b')).toBe('banana')
+  })
+
   it('should overwrite existing values', () => {
     cache.set('a', 'apple')
     cache.set('a', 'avocado')

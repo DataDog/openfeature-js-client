@@ -44,6 +44,11 @@ export class LRUCache {
     return this.cache.has(key)
   }
 
+  /** Returns the value without a change to the recency order. */
+  peek(key: string): string | undefined {
+    return this.cache.get(key)
+  }
+
   get(key: string): string | undefined {
     if (!this.has(key)) {
       return undefined
