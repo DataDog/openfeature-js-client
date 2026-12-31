@@ -813,7 +813,8 @@ class DependencyEvaluationSession {
   }
 }
 
-function cloneFlagValue(value: FlagValue): FlagValue {
+/** @internal Detached copy of a flag value, without structuredClone. */
+export function cloneFlagValue(value: FlagValue): FlagValue {
   if (Array.isArray(value)) {
     return value.map(cloneFlagValue)
   }
@@ -977,6 +978,23 @@ function protobufDependencyFlag(flag: ProtobufFlagsConfiguration['flags'][string
     // The evaluator owns descriptor validation and will report PARSE_ERROR with dependency telemetry.
     return { type: 'boolean', defaultValue: false }
   }
+}
+
+/**
+ * @internal The value type of a configured flag, from its variationType, and the default for that type.
+ * Returns undefined when the configuration has no flag with this key.
+ */
+export function configuredFlagType(
+  config: UniversalFlagConfigurationV1 | ProtobufFlagsConfiguration | undefined,
+  flagKey: string
+): { type: FlagValueType; defaultValue: FlagValue } | undefined {
+  const flags: unknown = config?.flags
+  if (typeof flags !== 'object' || flags === null || !Object.prototype.hasOwnProperty.call(flags, flagKey)) {
+    return undefined
+  }
+  return isProtobufConfiguration(config!)
+    ? protobufDependencyFlag((config as ProtobufFlagsConfiguration).flags[flagKey])
+    : jsonDependencyFlag((config as UniversalFlagConfigurationV1).flags[flagKey])
 }
 
 function jsonDependencyFlag(flag: unknown): DependencyFlag {

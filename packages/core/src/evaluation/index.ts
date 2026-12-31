@@ -6,6 +6,12 @@ export {
   withEnvironmentIdentity,
 } from './environment-identity'
 export * from './errors'
+export {
+  type EvaluateFlagsOptions,
+  type ExposureCandidate,
+  evaluateFlags,
+  type FlagEvaluationResult,
+} from './evaluate-flags'
 export * from './evaluateForSubject'
 export {
   type DependencyEvaluation,

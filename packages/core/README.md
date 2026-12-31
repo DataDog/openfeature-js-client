@@ -108,6 +108,26 @@ When a present prerequisite produces no assignment, the root is terminally retur
 error. The server does not continue to a later root fallback, and the unassigned prerequisite
 does not receive a standalone top-level flag entry.
 
+## Evaluating several flags
+
+`evaluateFlags(configuration, context, { flagKeys })` evaluates the listed flags of a rules-based
+configuration for one context. It is for runtimes without a provider, such as edge workers.
+
+```ts
+const results = evaluateFlags(configuration, { targetingKey: 'user-123' }, { flagKeys: ['checkout-v2', 'banner'] })
+const checkout = results[0].value ?? false // undefined: no variant is assigned, so use your default
+```
+
+- `flagKeys` is required. Pass the flags that the caller uses. The results are in the same order, and a
+  duplicate key is evaluated once.
+- The type of each flag comes from its `variationType`. `value` is `undefined` when no variant is assigned,
+  for example for a disabled flag or an error. A key that is not in the configuration gives `FLAG_NOT_FOUND`.
+- Object values are detached copies.
+- Prerequisites come from the full configuration, also when they are not in `flagKeys`.
+- `exposures` lists the exposures to log for a result: its prerequisites in evaluation order, then the flag.
+  Prerequisite exposures are kept only when the flag succeeds.
+- `dependencyEvaluations` lists the prerequisite results, to count together with the flag.
+
 ## Evaluation telemetry
 
 `FlagEvaluationAggregator` reads `__dd_observe_full_evaluation_data` from the evaluation result.
