@@ -2,7 +2,7 @@ import { registerRulesBasedGlobal } from './register-rules-based-global'
 
 registerRulesBasedGlobal()
 
-export type { ClientFingerprint } from '@datadog/flagging-core'
+export type { ClientFingerprint, InitialFlags, ProviderReadyWhen, StartupOptions } from '@datadog/flagging-core'
 export type { FlagsConfigurationWire } from '@datadog/flagging-core/rules-based'
 export {
   configurationFromString,
@@ -17,4 +17,6 @@ export type {
   RulesConfigurationFetchOptions,
 } from './transport/fetchConfiguration'
 export { fetchPrecomputedConfiguration } from './transport/fetchConfiguration'
-export { fetchRulesConfiguration } from './transport/fetchRulesConfiguration'
+export type { ProgressiveRulesConfigurationFetchOptions } from './transport/fetchRulesConfiguration'
+export { fetchRulesConfiguration, fetchRulesConfigurationProgressively } from './transport/fetchRulesConfiguration'
+export type { ProgressiveRulesFetch } from './transport/progressiveRules'
